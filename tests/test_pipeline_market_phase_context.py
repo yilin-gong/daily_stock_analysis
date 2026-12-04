@@ -261,6 +261,48 @@ class PipelineMarketPhaseContextTestCase(unittest.TestCase):
         self.assertNotIn("daily_market_context_summary", snapshot["enhanced_context"])
         self.assertNotIn("avg_cost", str(snapshot))
 
+    def test_us_volume_profile_is_captured_at_report_time_and_exposed_in_details(self):
+        from api.v1.schemas.history import ReportDetails
+
+        pipeline = _make_pipeline()
+        report_time = "2026-03-27T11:30:00-04:00"
+        profile = {
+            "stock_code": "MSFT",
+            "status": "available",
+            "source": "akshare_eastmoney",
+            "method": "minute_close",
+            "provider_symbol": "105.MSFT",
+            "bar_interval_minutes": 1,
+            "session_timezone": "America/New_York",
+            "window_start": "2026-03-27T09:30:00-04:00",
+            "window_end": "2026-03-27T11:29:00-04:00",
+            "bar_count": 120,
+            "session_count": 1,
+            "includes_current_partial_session": True,
+            "total_volume": 10000,
+            "bins": [{"price_low": 410.0, "price_high": 414.0, "volume": 10000, "volume_percent": 100.0}],
+        }
+        with patch("src.services.us_volume_profile.get_us_volume_profile", return_value=profile) as fetch:
+            snapshot = pipeline._build_context_snapshot(
+                enhanced_context={"code": "MSFT"},
+                news_content=None,
+                realtime_quote=None,
+                chip_data=None,
+                volume_profile_code="MSFT",
+                market_phase_context={"market": "us", "market_local_time": report_time},
+            )
+            self.assertIsNone(pipeline._collect_us_volume_profile("SPX", {"market": "us"}))
+            self.assertIsNone(pipeline._collect_us_volume_profile("600519", {"market": "cn"}))
+
+        fetch.assert_called_once_with("MSFT", as_of=datetime.fromisoformat(report_time))
+        details = ReportDetails(context_snapshot=snapshot)
+        self.assertEqual(details.us_volume_profile.bins[0].volume, 10000)
+        self.assertEqual(details.model_dump()["us_volume_profile"]["window_end"], profile["window_end"])
+        self.assertNotIn("us_volume_profile", details.context_snapshot)
+        self.assertIs(snapshot["us_volume_profile"], profile)
+        self.assertIsNone(ReportDetails(context_snapshot={"us_volume_profile": {"status": "available"}}).us_volume_profile)
+        self.assertIsNone(ReportDetails(context_snapshot={}).us_volume_profile)
+
     def test_agent_analysis_artifacts_helper_maps_initial_context_zero_fetch(self):
         pipeline = _make_pipeline(agent_mode=True, save_context_snapshot=True)
         pipeline.query_source = "system"

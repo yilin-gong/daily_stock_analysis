@@ -9,9 +9,10 @@
 2. 定义分析报告完整模型
 """
 
+from datetime import datetime
 from typing import Optional, List, Any, Dict, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, ValidationError, field_serializer, model_validator
 
 from api.v1.schemas.market_phase import MarketPhaseSummary
 from api.v1.schemas.research_artifact import ResearchArtifact
@@ -262,6 +263,51 @@ class AnalysisContextPackOverview(BaseModel):
     metadata: AnalysisContextPackOverviewMetadata = Field(default_factory=AnalysisContextPackOverviewMetadata)
 
 
+class VolumeProfileBin(BaseModel):
+    """One price interval and its share of the sampled volume."""
+
+    price_low: float = Field(gt=0, allow_inf_nan=False)
+    price_high: float = Field(gt=0, allow_inf_nan=False)
+    volume: float = Field(ge=0, allow_inf_nan=False)
+    volume_percent: float = Field(ge=0, le=100, allow_inf_nan=False)
+
+
+class UsVolumeProfile(BaseModel):
+    """An estimate of recent traded volume by minute close."""
+
+    stock_code: str = Field(min_length=1, max_length=16)
+    status: Literal["available", "unavailable"]
+    reason: Optional[Literal[
+        "unsupported_symbol", "provider_unavailable", "no_regular_session_data", "temporarily_busy",
+    ]] = None
+    source: Literal["akshare_eastmoney"]
+    method: Literal["minute_close"]
+    bar_interval_minutes: Literal[1]
+    session_timezone: Literal["America/New_York"]
+    provider_symbol: Optional[str] = Field(None, max_length=24)
+    window_start: Optional[AwareDatetime] = None
+    window_end: Optional[AwareDatetime] = None
+    session_count: int = Field(ge=0, le=5)
+    includes_current_partial_session: bool = False
+    bar_count: int = Field(ge=0, le=2000)
+    total_volume: float = Field(ge=0, allow_inf_nan=False)
+    bins: List[VolumeProfileBin] = Field(default_factory=list, max_length=16)
+
+    @field_serializer("window_start", "window_end")
+    def serialize_sample_time(self, stamp: Optional[datetime]) -> Optional[str]:
+        return stamp.isoformat() if stamp is not None else None
+
+    @model_validator(mode="after")
+    def validate_sample(self) -> "UsVolumeProfile":
+        if self.status == "available" and (
+            self.window_start is None or self.window_end is None or self.window_start > self.window_end
+            or self.bar_count == 0 or self.session_count == 0 or self.total_volume <= 0 or not self.bins
+            or any(bucket.price_high < bucket.price_low for bucket in self.bins)
+        ):
+            raise ValueError("available profile requires a valid minute sample and price intervals")
+        return self
+
+
 class ReportDetails(BaseModel):
     """报告详情区"""
 
@@ -282,9 +328,18 @@ class ReportDetails(BaseModel):
     sector_rankings: Optional[Any] = Field(None, description="板块涨跌榜（结构 {top, bottom}）")
     concept_rankings: Optional[Any] = Field(None, description="概念板块涨跌榜（结构 {top, bottom}）")
     market_structure: Optional[Any] = Field(None, description="市场结构上下文（题材层 + 个股位置层）")
+    us_volume_profile: Optional[UsVolumeProfile] = Field(None, description="美股分时成交量分布估算")
 
     @model_validator(mode="after")
     def populate_context_derived_details(self) -> "ReportDetails":
+        if isinstance(self.context_snapshot, dict) and "us_volume_profile" in self.context_snapshot:
+            self.context_snapshot = dict(self.context_snapshot)
+            profile = self.context_snapshot.pop("us_volume_profile")
+            if self.us_volume_profile is None and isinstance(profile, dict):
+                try:
+                    self.us_volume_profile = UsVolumeProfile.model_validate(profile)
+                except ValidationError:
+                    pass
         if self.concept_rankings is None and self.context_snapshot is not None:
             try:
                 from src.utils.data_processing import extract_board_detail_fields

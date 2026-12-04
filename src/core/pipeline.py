@@ -118,7 +118,7 @@ from src.core.trading_calendar import (
     infer_market_phase,
     is_market_open,
 )
-from data_provider.us_index_mapping import is_us_stock_code
+from data_provider.us_index_mapping import is_us_index_code, is_us_stock_code
 from bot.models import BotMessage
 
 
@@ -1012,6 +1012,8 @@ class StockAnalysisPipeline:
                         chip_data=chip_data,
                         analysis_context_pack_overview=analysis_context_pack_overview,
                         market_phase_summary=market_phase_summary,
+                        volume_profile_code=code,
+                        market_phase_context=market_phase_context_dict,
                     )
                     result.diagnostic_context_snapshot = context_snapshot
                     saved_history_id = self.db.save_analysis_history(
@@ -1964,6 +1966,8 @@ class StockAnalysisPipeline:
                         chip_data=chip_data,
                         analysis_context_pack_overview=analysis_context_pack_overview,
                         market_phase_summary=market_phase_summary,
+                        volume_profile_code=code,
+                        market_phase_context=market_phase_context,
                     )
                     result.diagnostic_context_snapshot = agent_context_snapshot
                     agent_context_snapshot["stock_name"] = resolved_stock_name
@@ -2971,6 +2975,8 @@ class StockAnalysisPipeline:
         news_result_count: Optional[int] = None,
         analysis_context_pack_overview: Optional[Dict[str, Any]] = None,
         market_phase_summary: Optional[Dict[str, Any]] = None,
+        volume_profile_code: Optional[str] = None,
+        market_phase_context: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         """
         构建分析上下文快照
@@ -2992,12 +2998,35 @@ class StockAnalysisPipeline:
             snapshot["analysis_context_pack_overview"] = analysis_context_pack_overview
         if market_phase_summary is not None:
             snapshot[MARKET_PHASE_SUMMARY_KEY] = market_phase_summary
+        if volume_profile_code:
+            volume_profile = self._collect_us_volume_profile(volume_profile_code, market_phase_context)
+            if volume_profile is not None:
+                snapshot["us_volume_profile"] = volume_profile
         diagnostic_snapshot = current_diagnostic_snapshot()
         if diagnostic_snapshot is not None:
             snapshot["diagnostics"] = diagnostic_snapshot
         if self.analysis_skills is not None:
             snapshot["skills"] = list(self.analysis_skills)
         return snapshot
+
+    @staticmethod
+    def _collect_us_volume_profile(
+        code: str, market_phase_context: Optional[Dict[str, Any]],
+    ) -> Optional[Dict[str, Any]]:
+        phase = market_phase_context or {}
+        market = phase.get("market") or get_market_for_stock(normalize_stock_code(code))
+        if market != "us" or is_us_index_code(code):
+            return None
+
+        try:
+            from src.services.us_volume_profile import get_us_volume_profile
+
+            observed_at = phase.get("market_local_time")
+            as_of = datetime.fromisoformat(observed_at) if isinstance(observed_at, str) else None
+            return get_us_volume_profile(code, as_of=as_of)
+        except Exception:
+            logger.warning("US volume profile could not be attached to the report", exc_info=True)
+            return None
 
     def _persist_skill_opinion_samples_after_history_save(
         self,

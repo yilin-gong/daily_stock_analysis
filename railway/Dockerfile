@@ -225,6 +225,7 @@ COPY --chmod=0444 watchlist_app.py /app/api/app.py
 COPY --chmod=0444 watchlist_stocks.py /app/api/v1/endpoints/stocks.py
 COPY --chmod=0444 repairs/api/v1/endpoints/analysis.py /app/api/v1/endpoints/analysis.py
 COPY --chmod=0444 repairs/api/v1/endpoints/history.py /app/api/v1/endpoints/history.py
+COPY --chmod=0444 repairs/api/v1/schemas/history.py /app/api/v1/schemas/history.py
 COPY --chmod=0444 repairs/data_provider/alphavantage_fetcher.py /app/data_provider/alphavantage_fetcher.py
 COPY --chmod=0444 repairs/data_provider/base.py /app/data_provider/base.py
 COPY --chmod=0444 repairs/data_provider/finnhub_fetcher.py /app/data_provider/finnhub_fetcher.py
@@ -245,6 +246,7 @@ COPY --chmod=0444 repairs/src/services/decision_signal_outcome_service.py /app/s
 COPY --chmod=0444 repairs/src/services/decision_signal_us_prices.py /app/src/services/decision_signal_us_prices.py
 COPY --chmod=0444 repairs/src/services/run_diagnostics.py /app/src/services/run_diagnostics.py
 COPY --chmod=0444 repairs/src/services/run_flow.py /app/src/services/run_flow.py
+COPY --chmod=0444 repairs/src/services/us_volume_profile.py /app/src/services/us_volume_profile.py
 COPY --chown=dsa:dsa web-static/ /app/static/
 RUN ln -s /app/data/codex /home/dsa/.codex
 COPY --chmod=0444 railway_start.py /app/railway_start.py

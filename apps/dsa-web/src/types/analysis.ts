@@ -360,6 +360,37 @@ export interface AnalysisContextPackOverview {
   metadata: AnalysisContextPackOverviewMetadata;
 }
 
+export interface UsVolumeProfileBin {
+  priceLow: number;
+  priceHigh: number;
+  volume: number;
+  volumePercent: number;
+}
+
+export type UsVolumeProfileUnavailableReason =
+  | 'unsupported_symbol'
+  | 'provider_unavailable'
+  | 'no_regular_session_data'
+  | 'temporarily_busy';
+
+export interface UsVolumeProfile {
+  stockCode: string;
+  status: 'available' | 'unavailable';
+  reason: UsVolumeProfileUnavailableReason | null;
+  source: 'akshare_eastmoney';
+  method: 'minute_close';
+  barIntervalMinutes: 1;
+  sessionTimezone: 'America/New_York';
+  providerSymbol: string | null;
+  windowStart: string | null;
+  windowEnd: string | null;
+  sessionCount: number;
+  includesCurrentPartialSession: boolean;
+  barCount: number;
+  totalVolume: number;
+  bins: UsVolumeProfileBin[];
+}
+
 /** Details section */
 export interface ReportDetails {
   newsContent?: string;
@@ -367,6 +398,7 @@ export interface ReportDetails {
   rawResult?: Record<string, unknown>;
   contextSnapshot?: Record<string, unknown> & { marketReviewPayload?: MarketReviewPayload };
   analysisContextPackOverview?: AnalysisContextPackOverview | null;
+  usVolumeProfile?: UsVolumeProfile | null;
   financialReport?: Record<string, unknown>;
   dividendMetrics?: Record<string, unknown>;
   belongBoards?: RelatedBoard[];

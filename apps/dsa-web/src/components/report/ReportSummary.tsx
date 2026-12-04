@@ -7,6 +7,7 @@ import { ReportDetails } from './ReportDetails';
 import { ReportDiagnostics } from './ReportDiagnostics';
 import { AnalysisContextSummary } from './AnalysisContextSummary';
 import { MarketReviewReportView } from './MarketReviewReportView';
+import { ReportUsVolumeProfile } from './ReportUsVolumeProfile';
 import { getReportText, normalizeReportLanguage } from '../../utils/reportLanguage';
 
 interface ReportSummaryProps {
@@ -73,6 +74,10 @@ export const ReportSummary: React.FC<ReportSummaryProps> = ({
 
       {/* 资讯区 */}
       <ReportNews recordId={recordId} limit={8} language={reportLanguage} />
+
+      {details?.usVolumeProfile ? (
+        <ReportUsVolumeProfile profile={details.usVolumeProfile} language={reportLanguage} />
+      ) : null}
 
       {/* 输入数据块低敏摘要 */}
       <AnalysisContextSummary
