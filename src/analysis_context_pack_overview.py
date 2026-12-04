@@ -148,21 +148,20 @@ def _legacy_quote_provider(snapshot: Mapping[str, Any], quote: Mapping[str, Any]
     return _LEGACY_US_QUOTE_PROVIDERS.get(str(successful[0].get("provider") or "").casefold())
 
 
-def _snapshot_news_sources(snapshot: Mapping[str, Any], enhanced: Mapping[str, Any]) -> list[str]:
+def _snapshot_news_sources(snapshot: Mapping[str, Any], enhanced: Mapping[str, Any], code: str) -> list[str]:
+    channels = {"Codex 网页新闻": "Codex Web", "本地资讯证据池": "Local intelligence"}
     sources: dict[str, None] = {}
     for content in (snapshot.get("news_retrieval_content"), snapshot.get("news_content"), enhanced.get("news_context")):
         if not isinstance(content, str):
             continue
         evidence_channel = None
+        evidence_row = False
         search_provider = None
         for line in content.splitlines():
             if line.startswith("## "):
-                evidence_channel = next((
-                    channel for prefix, channel in (
-                        ("## Codex 网页新闻（", "Codex Web"),
-                        ("## 本地资讯证据池（", "Local intelligence"),
-                    ) if line.startswith(prefix) and line.endswith("）")
-                ), None)
+                header = re.fullmatch(r"## (Codex 网页新闻|本地资讯证据池)（.+/([^/]+)）", line)
+                evidence_channel = channels[header[1]] if header and header[2].casefold() == code.casefold() else None
+                evidence_row = False
                 search_provider = None
             elif line.startswith(("📰 最新消息 ", "📋 公司公告 ", "📈 机构分析 ", "⚠️ 风险排查 ", "📊 业绩预期 ", "🏭 行业分析 ")):
                 provider = re.search(r" \(来源: ([^\n()]+)\):$", line)
@@ -171,7 +170,9 @@ def _snapshot_news_sources(snapshot: Mapping[str, Any], enhanced: Mapping[str, A
             elif search_provider and re.match(r"^  1\. \S", line):
                 sources[search_provider] = None
                 search_provider = None
-            elif evidence_channel and line.startswith("   来源："):
+            elif evidence_channel and re.match(r"^[1-9][0-9]*\. \S", line):
+                evidence_row = evidence_channel != "Codex Web" or "（Codex Web · " in line
+            elif evidence_row and evidence_channel and line.startswith("   来源："):
                 try:
                     url = urlsplit(line.removeprefix("   来源：").strip())
                     valid = url.scheme in {"http", "https"} and url.hostname and url.username is None
@@ -259,7 +260,7 @@ def _restore_recorded_provenance(overview: Dict[str, Any], snapshot: Mapping[str
 
     news = blocks.get("news")
     if news and news["status"] == "available" and not news["source"]:
-        sources = _snapshot_news_sources(snapshot, enhanced)
+        sources = _snapshot_news_sources(snapshot, enhanced, subject["code"])
         if sources:
             news["source"] = " + ".join(sources)
             historical = True

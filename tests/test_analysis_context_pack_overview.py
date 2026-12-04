@@ -432,7 +432,7 @@ def test_report_view_recovers_only_provenance_from_its_own_historical_snapshot()
             {"data_type": "realtime_quote", "operation": "get_realtime_quote", "success": True, "provider": "YfinanceFetcher"},
         ]},
         "news_retrieval_content": (
-            "## Codex 网页新闻（Apple/AAPL）\n1. Results\n   来源：https://example.test/apple\n"
+            "## Codex 网页新闻（Apple/AAPL）\n1. Results（Codex Web · Apple / 2026-12-01）\n   来源：https://example.test/apple\n"
             "## 本地资讯证据池（Apple/AAPL）\n1. Filing\n   来源：https://example.test/filing\n"
         ),
     }
@@ -476,7 +476,10 @@ def test_report_view_does_not_infer_a_quote_provider_from_ambiguous_fetches() ->
             {"data_type": "realtime_quote", "operation": "get_realtime_quote", "success": True, "provider": provider}
             for provider in ("YfinanceFetcher", "FinnhubFetcher")
         ]},
-        "news_retrieval_content": "## Codex 网页新闻（Microsoft/MSFT）\n   来源：javascript:alert(1)",
+        "news_retrieval_content": (
+            "## Codex 网页新闻（Apple/AAPL）\n1. Results（Codex Web · Apple / 2026-12-01）\n   来源：https://example.test/apple\n"
+            "## Codex 网页新闻（Microsoft/MSFT）\n1. Results（Codex Web · Microsoft / 2026-12-01）\n   来源：javascript:alert(1)"
+        ),
     }
 
     shown = extract_analysis_context_pack_overview(snapshot, restore_historical_provenance=True)
