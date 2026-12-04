@@ -22,7 +22,7 @@ from src.config import get_config
 from src.notification import NotificationService
 from src.market_analyzer import MarketAnalyzer
 from src.report_language import normalize_report_language
-from src.search_service import SearchService
+from src.search_service import SearchService, search_budget
 from src.analyzer import AnalysisResult, GeminiAnalyzer
 from src.llm.generation_backend import GenerationError
 from src.services.run_diagnostics import (
@@ -175,6 +175,7 @@ def _resolve_market_review_regions(raw_region: Optional[str]) -> list[str]:
     return normalized.split(",")
 
 
+@search_budget()
 def run_market_review(
     notifier: NotificationService,
     analyzer: Optional[GeminiAnalyzer] = None,

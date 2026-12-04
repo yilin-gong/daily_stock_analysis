@@ -70,6 +70,7 @@ from src.agent.stream_events import stream_event
 from src.agent.tools.registry import ToolRegistry
 from src.config import AGENT_MAX_STEPS_DEFAULT, get_config
 from src.report_language import normalize_report_language
+from src.search_service import search_budget
 
 if TYPE_CHECKING:
     from src.agent.executor import AgentResult
@@ -581,6 +582,7 @@ class AgentOrchestrator:
     # Pipeline execution
     # -----------------------------------------------------------------
 
+    @search_budget()
     def _execute_pipeline(
         self,
         ctx: AgentContext,

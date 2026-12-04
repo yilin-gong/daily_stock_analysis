@@ -77,6 +77,7 @@ WEB_SETTINGS_HIDDEN_FROM_UI = {
     # Railway selects these deployment features through process variables.
     "DSA_WATCHLIST_AUTO_QUOTES_ENABLED",
     "DSA_US_SIGNAL_OUTCOME_REFILL_ENABLED",
+    "DSA_TAVILY_DAILY_REQUEST_LIMIT",
     "DATABASE_PATH",
     "SQLITE_WAL_ENABLED",
     "SQLITE_BUSY_TIMEOUT_MS",

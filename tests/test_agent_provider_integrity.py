@@ -1,5 +1,5 @@
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import pytest
 
@@ -12,8 +12,9 @@ from src.agent.llm_adapter import LLMResponse, LLMToolAdapter, ToolCall
 from src.agent.orchestrator import OrchestratorResult
 from src.agent.protocols import AgentRunStats, StageResult
 from src.agent.runner import run_agent_loop
-from src.agent.tools.registry import ToolDefinition, ToolRegistry
+from src.agent.tools.registry import ToolDefinition, ToolParameter, ToolRegistry
 from src.llm.errors import call_litellm_with_param_recovery
+from src.search_service import SearchResponse, SearchService, TavilySearchProvider, search_budget
 
 
 def _adapter(models):
@@ -22,6 +23,42 @@ def _adapter(models):
     adapter._backend_error = None
     adapter._route_resolution = AgentLiteLLMRouteResolution(True, models[0], models)
     return adapter
+
+
+def test_parallel_legacy_agent_searches_share_one_fallback_with_nested_runs(monkeypatch):
+    monkeypatch.delenv("DSA_CODEX_NEWS_ENABLED", raising=False)
+    service = SearchService(tavily_keys=["synthetic"])
+    # Represent a Codex-first service whose only available fallback is Tavily.
+    service.prefers_codex_web = True
+    fallback = Mock(side_effect=lambda query, **_: SearchResponse(query, [], "Tavily", success=False))
+    monkeypatch.setattr(TavilySearchProvider, "search_once", fallback)
+    registry = ToolRegistry()
+    registry.register(ToolDefinition(
+        name="search_topic",
+        description="Search recent news about a topic",
+        parameters=[ToolParameter(name="topic", type="string", description="Search topic")],
+        handler=lambda topic: {"success": service.search_topic_news(topic).success},
+    ))
+
+    def run(topic):
+        model = "openai/synthetic"
+        adapter = SimpleNamespace(call_with_tools=Mock(side_effect=[
+            LLMResponse(model=model, provider="openai", tool_calls=[
+                ToolCall("first", "search_topic", {"topic": topic + " A"}),
+                ToolCall("second", "search_topic", {"topic": topic + " B"}),
+            ]),
+            LLMResponse(model=model, provider="openai", content="No confirmed sources."),
+        ]))
+        result = run_agent_loop(messages=[{"role": "user", "content": "Review the news"}],
+                                tool_registry=registry, llm_adapter=adapter, max_steps=2)
+        assert result.success and len(result.tool_calls_log) == 2
+
+    with search_budget():
+        run("semiconductor")
+        run("cloud services")
+    assert fallback.call_count == 1
+    run("earnings")
+    assert fallback.call_count == 2
 
 
 def test_fallback_replays_tool_pair_without_foreign_signatures():

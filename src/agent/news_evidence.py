@@ -2,10 +2,7 @@
 """Agent 运行期实际消费的新闻证据计数。
 
 empty-news disclosure 必须反映「本次分析真正用到的新闻证据」。Agent 模式下情报
-由 Agent 自己调用搜索工具取得，因此计数只能来自这些工具的真实返回，不能用分析
-结束后补打的一次 `search_stock_news()` 代替：那次补查与 Agent 消费的证据无关，
-两个方向都会失真——Agent 明明用了新闻却因补查失败而被标成「未纳入新闻面证据」，
-或 Agent 没拿到新闻却因补查有结果而被错误地不提示。
+由 Agent 自己调用搜索工具取得，因此计数和报告历史的查询归属都来自这些工具的真实返回。
 
 用法：pipeline 在 `executor.run()` 前后开启并读取作用域；搜索工具在返回结果时
 记录本次真正交给 Agent 的条数。工具在 ThreadPoolExecutor 中执行，
@@ -27,9 +24,10 @@ logger = logging.getLogger(__name__)
 class NewsEvidenceAccumulator:
     """线程安全地累计 Agent 本次分析实际消费的新闻条数。"""
 
-    def __init__(self) -> None:
+    def __init__(self, *, query_context: Optional[dict[str, str]] = None) -> None:
         self._lock = threading.Lock()
         self._total = 0
+        self.query_context = dict(query_context) if query_context else None
 
     def record(self, count: int) -> None:
         """记录一次搜索工具真实返回的条数；零命中也必须记录（记 0）。"""
@@ -68,9 +66,9 @@ _CURRENT_ACCUMULATOR: ContextVar[Optional[NewsEvidenceAccumulator]] = ContextVar
 )
 
 
-def activate_news_evidence_scope() -> Token:
+def activate_news_evidence_scope(*, query_context: Optional[dict[str, str]] = None) -> Token:
     """开启一次 Agent 运行的证据作用域，返回重置令牌。"""
-    return _CURRENT_ACCUMULATOR.set(NewsEvidenceAccumulator())
+    return _CURRENT_ACCUMULATOR.set(NewsEvidenceAccumulator(query_context=query_context))
 
 
 def get_current_news_evidence() -> Optional[NewsEvidenceAccumulator]:

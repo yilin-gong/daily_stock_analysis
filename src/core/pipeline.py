@@ -51,7 +51,7 @@ from src.report_language import (
     localize_trend_prediction,
     normalize_report_language,
 )
-from src.search_service import SearchService
+from src.search_service import SearchResponse, SearchService
 from src.analysis_context_pack_prompt import format_analysis_context_pack_prompt_section
 from src.analysis_context_pack_overview import render_analysis_context_pack_overview
 from src.market_phase_summary import MARKET_PHASE_SUMMARY_KEY, render_market_phase_summary
@@ -736,52 +736,26 @@ class StockAnalysisPipeline:
 
             # Step 4: 多维度情报搜索（最新消息+风险排查+业绩预期）
             news_context = None
-            news_sources: List[str] = []
-            has_ticker_news = False
             news_result_count: Optional[int] = None
             self._emit_progress(46, f"{stock_name}：正在检索新闻与舆情")
             search_available = bool(self.search_service is not None and self.search_service.is_available)
-            if search_available:
-                logger.info(f"{stock_name}({code}) 开始多维度情报搜索...")
-
+            intel_results, persisted_intelligence_context, news_sources = self._search_legacy_report_news(
+                code=code, stock_name=stock_name, market=market or "cn", is_index=is_index,
+                search_available=search_available,
+            )
+            if intel_results is not None:
                 # 检索已发起：此后即使一条都没拿到，也是「执行了但零命中」而非
                 # 「未执行检索」。若停留在 None，搜索源全线失败这一最该提示的场景
                 # 反而不会提示。
-                news_result_count = 0
-
-                # 使用多维度搜索（最多5次搜索）
-                # 指数目标：查询 subject 仅用注册表中文名称，不把 canonical code /
-                # 六码机器码带入查询（Story 1.5 V7）。
-                intel_results = self.search_service.search_comprehensive_intel(
-                    stock_code=("" if is_index else code),
-                    stock_name=stock_name,
-                    max_searches=5
+                news_result_count = sum(
+                    len(response.results) for response in intel_results.values() if response.success
                 )
-
-                # 格式化情报报告
-                if intel_results:
-                    has_ticker_news = market == "us" and any(
-                        getattr(item, "relevance_category", None) == "direct_company_news"
-                        and public_report_news_url(getattr(item, "url", None))
-                        and report_news_published_at(getattr(item, "published_date", None))
-                        for name, response in intel_results.items()
-                        if name in {"latest_news", "announcements", "risk_check"} and response.success
-                        for item in response.results
+                if news_result_count:
+                    news_context = self.search_service.format_intel_report(intel_results, stock_name)
+                    news_sources.extend(
+                        response.provider for response in intel_results.values()
+                        if response.success and response.results
                     )
-                    total_results = sum(
-                        len(r.results) for r in intel_results.values() if r.success
-                    )
-                    news_result_count = total_results
-                    if total_results:
-                        news_context = self.search_service.format_intel_report(intel_results, stock_name)
-                        news_sources.extend(
-                            response.provider
-                            for response in intel_results.values()
-                            if response.success and response.results
-                        )
-                    logger.info(f"{stock_name}({code}) 情报搜索完成: 共 {total_results} 条结果")
-                    logger.debug(f"{stock_name}({code}) 情报搜索结果:\n{news_context}")
-
                     # 保存新闻情报到数据库（用于后续复盘与查询）
                     try:
                         query_context = self._build_query_context(query_id=query_id)
@@ -797,16 +771,8 @@ class StockAnalysisPipeline:
                                 )
                     except Exception as e:
                         logger.warning(f"{stock_name}({code}) 保存新闻情报失败: {e}")
-            else:
-                logger.info(f"{stock_name}({code}) 搜索服务不可用，跳过情报搜索")
-
-            persisted_intelligence_context, supplemental_sources = self._load_report_intelligence_context(
-                code=code,
-                stock_name=stock_name,
-                market=market or "cn",
-                has_ticker_news=has_ticker_news,
-            )
-            news_sources = [*supplemental_sources, *news_sources]
+                logger.info(f"{stock_name}({code}) 情报搜索完成: 共 {news_result_count} 条结果")
+                logger.debug(f"{stock_name}({code}) 情报搜索结果:\n{news_context}")
 
             # Step 4.5: Social sentiment intelligence (US stocks only)
             social_evidence_context: Optional[str] = None
@@ -1720,10 +1686,8 @@ class StockAnalysisPipeline:
             else:
                 message = f"请分析股票 {code} ({stock_name})，并生成决策仪表盘报告。"
             llm_started_at = time.monotonic()
-            # Agent 自己调用搜索工具取证，所以披露计数只能来自这些工具的真实返回；
-            # 分析结束后补打的 search_stock_news() 与 Agent 消费的证据无关。
-            # 累加器对象在这里持有引用，reset 之后仍可安全读取。
-            news_evidence_token = activate_news_evidence_scope()
+            # Agent 工具的真实返回同时提供证据计数和报告关联。
+            news_evidence_token = activate_news_evidence_scope(query_context=self._build_query_context(query_id=query_id))
             news_evidence = get_current_news_evidence()
             try:
                 record_llm_run_started(
@@ -1958,33 +1922,6 @@ class StockAnalysisPipeline:
                 )
 
             resolved_stock_name = result.name if result and result.name else stock_name
-
-            # 保存新闻情报到数据库（Agent 工具结果仅用于 LLM 上下文，未持久化，Fixes #396）
-            # 使用 search_stock_news（与 Agent 工具调用逻辑一致），仅 1 次 API 调用，无额外延迟
-            if self.search_service is not None and self.search_service.is_available:
-                try:
-                    news_response = self.search_service.search_stock_news(
-                        stock_code=("" if is_index else code),
-                        stock_name=resolved_stock_name,
-                        max_results=5
-                    )
-                    # 这次补查只为持久化新闻情报（Fixes #396），刻意不写
-                    # result.news_result_count：它发生在分析结束之后，与 Agent 实际
-                    # 消费的证据无关，用它做披露判定会两个方向都失真。真正的计数在
-                    # executor.run() 的证据作用域里收集（见上文）。
-                    if news_response.success and news_response.results:
-                        query_context = self._build_query_context(query_id=query_id)
-                        self.db.save_news_intel(
-                            code=code,
-                            name=resolved_stock_name,
-                            dimension="latest_news",
-                            query=news_response.query,
-                            response=news_response,
-                            query_context=query_context
-                        )
-                        logger.info(f"[{code}] Agent 模式: 新闻情报已保存 {len(news_response.results)} 条")
-                except Exception as e:
-                    logger.warning(f"[{code}] Agent 模式保存新闻情报失败: {e}")
 
             # 保存分析历史记录
             if result and result.success:
@@ -3253,6 +3190,32 @@ class StockAnalysisPipeline:
         if status == "not_searched" and channel_configured and not search_available:
             return "error"
         return status
+
+    def _search_legacy_report_news(
+        self, *, code: str, stock_name: str, market: str, is_index: bool, search_available: bool,
+    ) -> Tuple[Optional[Dict[str, SearchResponse]], Optional[str], List[str]]:
+        """Gather sources before the legacy report's shared formatting and persistence."""
+        intel_results = None
+        if search_available:
+            logger.info(f"{stock_name}({code}) 开始多维度情报搜索...")
+            # Index names are safe search subjects without their canonical machine codes.
+            intel_results = self.search_service.search_comprehensive_intel(
+                stock_code="" if is_index else code, stock_name=stock_name, max_searches=5,
+            ) or {}
+        else:
+            logger.info(f"{stock_name}({code}) 搜索服务不可用，跳过情报搜索")
+        has_ticker_news = market == "us" and any(
+            getattr(item, "relevance_category", None) == "direct_company_news"
+            and public_report_news_url(getattr(item, "url", None))
+            and report_news_published_at(getattr(item, "published_date", None))
+            for name, response in (intel_results or {}).items()
+            if name in {"latest_news", "announcements", "risk_check"} and response.success
+            for item in response.results
+        )
+        context, sources = self._load_report_intelligence_context(
+            code=code, stock_name=stock_name, market=market, has_ticker_news=has_ticker_news,
+        )
+        return intel_results, context, sources
 
     def _load_report_intelligence_context(
         self, *, code: str, stock_name: str, market: str, has_ticker_news: bool = False,

@@ -22,6 +22,7 @@ const CALL_TYPE_LABEL_KEYS: Record<string, UiTextKey> = {
   agent: 'usage.callType.agent',
   market_review: 'usage.callType.marketReview',
   report_news: 'usage.callType.reportNews',
+  web_search: 'usage.callType.webSearch',
   backend_smoke: 'usage.callType.backendSmoke',
 };
 

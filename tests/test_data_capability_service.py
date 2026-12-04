@@ -994,7 +994,7 @@ def test_disabled_runtime_features_surface_dataset_quality_warnings() -> None:
     assert _dataset(overview, "news.events")["source"] is None
 
 
-def test_news_events_distinguishes_configured_channels_from_observations() -> None:
+def test_news_events_distinguishes_configured_channels_from_observations(tmp_path: Path) -> None:
     from src.storage import DatabaseManager
 
     private_key = "tavily-private-key-value"
@@ -1008,8 +1008,19 @@ def test_news_events_distinguishes_configured_channels_from_observations() -> No
         fetcher_manager=_FetcherManager([]),
     )
 
-    with patch.dict("os.environ", {"DSA_CODEX_NEWS_ENABLED": "true"}):
-        overview = service.get_overview()
+    # Evidence loading can initialize the storage singleton. Bind both views
+    # to an empty test database so existing RSS subscriptions cannot leak in.
+    with patch.object(DatabaseManager, "_instance", None):
+        DatabaseManager(db_url=f"sqlite:///{tmp_path / 'news-capability.db'}")
+        try:
+            with patch.dict("os.environ", {"DSA_CODEX_NEWS_ENABLED": "true"}):
+                overview = service.get_overview()
+            with patch.dict("os.environ", {"DSA_CODEX_NEWS_ENABLED": "false"}):
+                unconfigured_overview = DataCapabilityService(
+                    config=_config(), fetcher_manager=_FetcherManager([]),
+                ).get_overview()
+        finally:
+            DatabaseManager.reset_instance()
 
     quality = _dataset(overview, "news.events")
     expected = ["intelligence", "codex_web", "tavily", "searxng"]
@@ -1023,14 +1034,7 @@ def test_news_events_distinguishes_configured_channels_from_observations() -> No
     assert private_key not in json.dumps(overview)
     assert private_url not in json.dumps(overview)
 
-    with patch.dict("os.environ", {"DSA_CODEX_NEWS_ENABLED": "false"}), patch.object(
-        DatabaseManager, "_instance", None
-    ):
-        quality = _dataset(
-            DataCapabilityService(config=_config(), fetcher_manager=_FetcherManager([])).get_overview(),
-            "news.events",
-        )
-
+    quality = _dataset(unconfigured_overview, "news.events")
     assert quality["status"] == "unconfigured"
     assert quality["coverage"]["configured_sources"] == []
     assert quality["warnings"] == ["news_sources_unconfigured"]

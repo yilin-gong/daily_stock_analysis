@@ -13,6 +13,7 @@ from data_provider.us_index_mapping import is_us_stock_code
 from src.llm.generation_backend import GenerationError
 from src.llm.local_cli_backend import CODEX_CLI_PRESET, LocalCliGenerationBackend
 from src.search_service import SearchResult, SearchService
+from src.services.news_article_metadata import get_article_metadata
 from src.services.report_news_evidence import (
     CODEX_NEWS_SECTION,
     LINK_ONLY,
@@ -28,6 +29,7 @@ from src.storage import persist_llm_usage
 logger = logging.getLogger(__name__)
 _SCHEMA_NAME = "news-output-schema.json"
 _MAX_SEARCH_SECONDS = 60
+_MAX_METADATA_SECONDS = 4
 _MAX_ARTICLES = 4
 _MAX_CANDIDATES = 12
 _US_MARKET_TZ = ZoneInfo("America/New_York")
@@ -128,6 +130,7 @@ def _issuer_headline(title: str, *, symbol: str, stock_name: str) -> bool:
 def _verified_articles(
     rows: list, observed_urls: set[str], since: date, today: date, *,
     symbol: str, stock_name: str, saved_sources: list[dict[str, str]],
+    publisher_sources: list[dict[str, str]] | None = None,
 ) -> list[_Article]:
     articles = []
     opened_urls = {_public_article_url(url) for url in observed_urls}
@@ -135,6 +138,8 @@ def _verified_articles(
         normalize_report_news_url(source["url"]): source for source in saved_sources
         if source.get("source_channel") == "Local intelligence" and source.get("published_at") and source.get("url")
     }
+    for source in publisher_sources or ():
+        corroboration.setdefault(normalize_report_news_url(source["url"]), source)
     seen = set()
     for row in rows[:_MAX_CANDIDATES]:
         if not isinstance(row, dict) or not all(isinstance(row.get(name), str) for name in _ARTICLE_FIELDS):
@@ -233,10 +238,25 @@ def get_report_news_context(
             _record_news_retrieval(started_at, error_type="InvalidResponse")
             return None
         rows = payload["articles"]
+        saved_sources = stored_report_news_sources(saved_context, report_code)
         articles = _verified_articles(
-            rows, observed_urls, since, today, symbol=symbol, stock_name=stock_name,
-            saved_sources=stored_report_news_sources(saved_context, report_code),
+            rows, observed_urls, since, today, symbol=symbol, stock_name=stock_name, saved_sources=saved_sources,
         )
+        deadline = min(started_at + _MAX_SEARCH_SECONDS, monotonic() + _MAX_METADATA_SECONDS)
+        publisher_sources = []
+        for article in articles:
+            if monotonic() >= deadline:
+                break
+            if article.verification != LINK_ONLY:
+                continue
+            source = get_article_metadata(article.url, deadline=deadline)
+            if source and _public_article_url(source["url"]) == article.url:
+                publisher_sources.append(source)
+        if publisher_sources:
+            articles = _verified_articles(
+                rows, observed_urls, since, today, symbol=symbol, stock_name=stock_name,
+                saved_sources=saved_sources, publisher_sources=publisher_sources,
+            )
     except GenerationError as error:
         _record_news_retrieval(started_at, error_type=error.error_code.value)
         logger.info("Codex report news unavailable for %s (%s)", symbol, error.error_code.value)

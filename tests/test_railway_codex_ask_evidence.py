@@ -14,6 +14,13 @@ def test_ask_links_only_local_news_and_completed_web_open_url():
     opened_url = "https://publisher.example.com/News/Item?topic=stock&year=2026"
     unopened_url = "https://publisher.example.com/news/item?topic=stock&year=2026"
     local_url = "https://news.example.com/company-release"
+    local_repo = SimpleNamespace(list_items=Mock(return_value=([SimpleNamespace(
+        id=1, source_id=2, source_name="Local publisher", source_type="rss", title="Local item",
+        summary="Local summary", url=local_url, source="Local publisher", published_at=None,
+        fetched_at=None, scope_type="symbol", scope_value="AAPL", market="us",
+    )], 1)))
+    config = SimpleNamespace(tavily_api_keys=["unused-fixture"])
+    intel = codex_ask.IntelligenceService(repository=local_repo, config=config)
 
     def generate(prompt, *_args, audit_context, **_kwargs):
         evidence = json.loads(prompt)["stock_evidence"][0]
@@ -42,19 +49,28 @@ def test_ask_links_only_local_news_and_completed_web_open_url():
     request = AgentRunRequest("", [], "What is the current price?", "synthetic", scope, 1, 5)
     with (
         patch.object(codex_ask, "DataFetcherManager"),
-        patch.object(codex_ask, "IntelligenceService"),
+        patch.object(codex_ask, "IntelligenceService", return_value=intel),
         patch.object(codex_ask, "HistoryService"),
+        patch.object(intel, "refresh_auto_sources", side_effect=AssertionError("Ask must use stored news")) as refresh,
+        patch("src.search_service.get_search_service", side_effect=AssertionError("Ask must use Codex Web")) as search,
         patch.object(codex_ask, "_quote", return_value={
             "price": 101.25, "currency": "USD", "source": "synthetic quote provider",
             "quote_date": "2026-12-01", "fetched_at": "2026-12-02", "is_stale": True,
         }),
         patch.object(codex_ask, "_latest_report", return_value={"generated_at": "2026-11-20", "summary": "Historical view"}),
-        patch.object(codex_ask, "_news", return_value=[{"title": "Local item", "url": local_url}]),
-        patch.object(codex_ask, "_CodexAskCli", return_value=SimpleNamespace(generate=Mock(side_effect=generate))),
+        patch.object(
+            codex_ask, "_CodexAskCli", return_value=SimpleNamespace(generate=Mock(side_effect=generate)),
+        ) as cli,
     ):
-        result = codex_ask.CodexAskBackend(None).run(request)
+        result = codex_ask.CodexAskBackend(config).run(request)
 
     assert result.success and result.total_steps == 1
+    search.assert_not_called()
+    refresh.assert_not_called()
+    local_repo.list_items.assert_called_once_with(
+        scope_type="symbol", scope_value="AAPL", market="us", published_days=3, page=1, page_size=60,
+    )
+    assert 'web_search="live"' in cli.call_args.kwargs["preset"].argv
     assert f"[W1](<{opened_url.replace('&', '&amp;')}>)" in result.final_answer
     assert f"[N1](<{local_url}>)" in result.final_answer
     assert "Q1 — AAPL Quote observation · 101\\.25 USD · synthetic quote provider" in result.final_answer

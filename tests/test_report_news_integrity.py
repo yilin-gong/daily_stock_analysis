@@ -6,13 +6,14 @@ import sys
 from datetime import date, datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
-from typing import List, Optional, Tuple
-from unittest.mock import Mock
+from typing import Dict, List, Optional, Tuple
+from unittest.mock import Mock, call
 
 import pytest
 
 from railway import codex_news
 from railway.patch_codex_news import patch_pipeline
+from src.search_service import SearchResponse
 from src.services.empty_news import classify_news_search, empty_news_disclosure_from_stored
 from src.services.report_news_evidence import (
     LINK_ONLY,
@@ -75,7 +76,8 @@ def test_codex_article_must_be_opened_and_relevant_and_uses_the_recorded_date():
     assert partial.verification == LINK_ONLY
 
 
-def test_open_only_codex_results_are_display_only_and_excluded_from_success(monkeypatch):
+@pytest.mark.parametrize("publisher_date", [None, "2026-12-03", "2026-10-01"])
+def test_report_uses_publisher_metadata_or_marks_open_only_links(monkeypatch, publisher_date):
     class Frozen(datetime):
         @classmethod
         def now(cls, tz=None):
@@ -92,6 +94,14 @@ def test_open_only_codex_results_are_display_only_and_excluded_from_success(monk
     monkeypatch.setattr(codex_news._CodexNewsBackend, "generate", generate)
     persist = Mock()
     monkeypatch.setattr(codex_news, "persist_llm_usage", persist)
+    metadata = Mock(return_value={
+        "title": "Apple releases publisher earnings statement",
+        "publisher": "Example Publisher",
+        "summary": "Publisher's description of earnings.",
+        "published_at": publisher_date,
+        "url": _OPEN_ONLY,
+    } if publisher_date else None)
+    monkeypatch.setattr(codex_news, "get_article_metadata", metadata)
     config = SimpleNamespace(get_effective_news_window_days=lambda: 4)
     token = activate_run_diagnostic_context(trace_id="fixed", stock_code="AAPL")
     try:
@@ -104,6 +114,23 @@ def test_open_only_codex_results_are_display_only_and_excluded_from_success(monk
         {}, "synthetic-model", call_type="report_news", stock_code="AAPL",
         attempt_kind="initial", backend="codex_cli",
     )
+    assert metadata.call_args.args == (_OPEN_ONLY,)
+    assert metadata.call_args.kwargs["deadline"] > 0
+    if publisher_date == "2026-12-03":
+        row = stored_report_news_sources(context, "AAPL")[0]
+        assert row["verification"] == SOURCE_METADATA
+        assert row["published_at"] == publisher_date
+        assert row["publisher"] == "Example Publisher"
+        assert row["summary"] == "Publisher's description of earnings."
+        assert report_news_context_for_analysis(context) == context
+        assert snapshot["provider_runs"][0]["record_count"] == 1
+        assert classify_news_search(snapshot, configured=True) == "results"
+        return
+    if publisher_date:
+        assert context is None
+        assert classify_news_search(snapshot, configured=True) == "filtered"
+        return
+
     assert "2026-12-04" not in context
     assert stored_report_news_sources(context, "AAPL")[0]["verification"] == LINK_ONLY
     assert report_news_context_for_analysis(context) is None
@@ -145,26 +172,32 @@ def test_report_classifies_actual_retrieval_states(provider_runs, configured, co
         assert "channel is configured" not in disclosure
 
 
-def test_railway_gate_prefers_public_ticker_and_finnhub_links(monkeypatch):
+def _patched_pipeline_method(name, **namespace):
     root = Path(__file__).resolve().parent.parent
     source = patch_pipeline((root / "src/core/pipeline.py").read_text())
     method = next(
         node for node in ast.walk(ast.parse(source))
-        if isinstance(node, ast.FunctionDef) and node.name == "_load_report_intelligence_context"
+        if isinstance(node, ast.FunctionDef) and node.name == name
     )
+    namespace.update(
+        Dict=Dict, List=List, Optional=Optional, Tuple=Tuple, SearchResponse=SearchResponse,
+        combine_report_news_context=combine_report_news_context,
+    )
+    exec(compile(ast.Module(body=[method], type_ignores=[]), "patched-pipeline", "exec"), namespace)
+    return namespace[method.name]
+
+
+def test_railway_gate_prefers_public_ticker_and_finnhub_links(monkeypatch):
     finnhub = Mock(return_value=None)
     web = Mock(return_value="web evidence")
     monkeypatch.setitem(
         sys.modules, "src.services.codex_news",
         SimpleNamespace(get_report_news_context=web),
     )
-    namespace = dict(
-        List=List, Optional=Optional, Tuple=Tuple,
-        combine_report_news_context=combine_report_news_context,
+    load = _patched_pipeline_method(
+        "_load_report_intelligence_context",
         get_finnhub_company_news_context=finnhub,
     )
-    exec(compile(ast.Module(body=[method], type_ignores=[]), "patched-pipeline", "exec"), namespace)
-    load = namespace[method.name]
     instance = SimpleNamespace(config=SimpleNamespace(), _load_persisted_intelligence_context=Mock())
     symbol = dict(code="AAPL", stock_name="Apple", market="us")
 
@@ -191,3 +224,87 @@ def test_railway_gate_prefers_public_ticker_and_finnhub_links(monkeypatch):
     finnhub.return_value = None
     assert "web evidence" in load(instance, **symbol)[0]
     web.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    ("ticker_rss", "web_kind", "finnhub", "search_available", "fallback_configured", "expected_calls"),
+    [
+        (True, None, None, True, True, ["local"]),
+        (False, "confirmed", None, True, True, ["local", "web"]),
+        (False, LINK_ONLY, None, True, True, ["local", "web", "finnhub"]),
+        (False, LINK_ONLY, "structured", True, True, ["local", "web", "finnhub"]),
+        (False, None, "structured", True, True, ["local", "web", "finnhub"]),
+        (False, None, None, True, True, ["local", "web", "finnhub", "tavily"]),
+        (False, None, None, True, False, ["local", "web", "finnhub", "tavily"]),
+        (False, None, None, False, False, ["local", "web", "finnhub"]),
+    ],
+)
+def test_railway_us_legacy_news_limits_tavily_to_last_resort(
+    monkeypatch, ticker_rss, web_kind, finnhub, search_available, fallback_configured, expected_calls,
+):
+    callbacks = Mock()
+
+    def local(**kwargs):
+        if ticker_rss:
+            kwargs["symbol_links"].add(_OBSERVED)
+        return "Existing RSS section"
+
+    callbacks.local.side_effect = local
+    web_context = (
+        f"## Codex 网页新闻（AAPL/AAPL）\n1. Apple earnings story\n"
+        f"   来源：{_OPEN_ONLY}\n   核验：{web_kind}"
+        if web_kind else None
+    )
+    callbacks.web.return_value = web_context
+    callbacks.finnhub.return_value = finnhub
+    fallback = SimpleNamespace(success=True, results=[object()]) if fallback_configured else None
+    callbacks.tavily.return_value = fallback
+    monkeypatch.setitem(sys.modules, "src.services.codex_news", SimpleNamespace(get_report_news_context=callbacks.web))
+    collect = _patched_pipeline_method(
+        "_search_legacy_report_news",
+        get_finnhub_company_news_context=callbacks.finnhub,
+        report_news_context_for_analysis=report_news_context_for_analysis,
+        is_us_stock_code=lambda symbol: symbol == "AAPL",
+    )
+    search = SimpleNamespace(
+        search_report_tavily_fallback=callbacks.tavily,
+        search_comprehensive_intel=Mock(),
+    )
+    instance = SimpleNamespace(config=object(), search_service=search, _load_persisted_intelligence_context=callbacks.local)
+
+    results, context, sources = collect(
+        instance, code="AAPL", stock_name="Apple", market="us", is_index=False, search_available=search_available,
+    )
+    assert [entry[0] for entry in callbacks.mock_calls] == expected_calls
+    assert "Existing RSS section" in context
+    assert "Local intelligence" in sources
+    assert results == ({"latest_news": fallback} if "tavily" in expected_calls and fallback else None)
+    search.search_comprehensive_intel.assert_not_called()
+    if "tavily" in expected_calls:
+        assert callbacks.tavily.call_args_list == [call("AAPL", "Apple")]
+    if web_kind:
+        assert _OPEN_ONLY in context
+        if web_kind == LINK_ONLY:
+            assert _OPEN_ONLY not in (report_news_context_for_analysis(context) or "")
+            assert "Codex Web" not in sources
+
+
+@pytest.mark.parametrize(("code", "market", "is_index"), [("600519", "cn", False), ("^GSPC", "us", True)])
+def test_railway_legacy_news_preserves_other_markets_and_indexes(code, market, is_index):
+    collect = _patched_pipeline_method(
+        "_search_legacy_report_news",
+        is_us_stock_code=lambda symbol: False,
+        logger=Mock(),
+    )
+    search = SimpleNamespace(search_comprehensive_intel=Mock(return_value={}), search_report_tavily_fallback=Mock())
+    instance = SimpleNamespace(
+        search_service=search,
+        _load_report_intelligence_context=Mock(return_value=("Original supplement", [])),
+    )
+    assert collect(
+        instance, code=code, stock_name="Name", market=market, is_index=is_index, search_available=True,
+    ) == ({}, "Original supplement", [])
+    search.search_comprehensive_intel.assert_called_once_with(
+        stock_code="" if is_index else code, stock_name="Name", max_searches=5,
+    )
+    search.search_report_tavily_fallback.assert_not_called()

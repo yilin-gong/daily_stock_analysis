@@ -1904,8 +1904,8 @@ class TestAnalyzeWithAgentStockName(unittest.TestCase):
             )
             self.assertIsNone(signal_payload)
 
-    def test_analyze_with_agent_uses_resolved_name_for_news_persistence(self):
-        """Should use resolved stock name from dashboard for search and DB persistence."""
+    def test_analyze_with_agent_persists_only_news_returned_by_its_tools(self):
+        """Attach real tool evidence without launching a second news search."""
         with patch('src.core.pipeline.get_config') as mock_config, \
              patch('src.core.pipeline.get_db'), \
              patch('src.core.pipeline.DataFetcherManager'), \
@@ -1913,7 +1913,8 @@ class TestAnalyzeWithAgentStockName(unittest.TestCase):
              patch('src.core.pipeline.NotificationService'), \
              patch('src.core.pipeline.SearchService'), \
              patch('src.agent.factory.build_agent_executor') as mock_build_executor, \
-             patch('src.agent.executor.AgentExecutor.run') as mock_agent_run:
+             patch('src.agent.tools.search_tools._get_db') as mock_tool_db, \
+             patch('src.agent.tools.search_tools._get_search_service') as mock_tool_search:
 
             mock_cfg = MagicMock()
             mock_cfg.max_workers = 2
@@ -1935,8 +1936,12 @@ class TestAnalyzeWithAgentStockName(unittest.TestCase):
 
             from src.core.pipeline import StockAnalysisPipeline
             from src.agent.executor import AgentResult
+            from src.agent.tools.search_tools import _handle_search_stock_news
             from src.enums import ReportType
+            from src.search_service import SearchResponse, SearchResult
             pipeline = StockAnalysisPipeline(config=mock_cfg)
+            mock_tool_db.return_value = pipeline.db
+            mock_tool_search.return_value = pipeline.search_service
 
             agent_result = AgentResult(
                 success=True,
@@ -1950,17 +1955,20 @@ class TestAnalyzeWithAgentStockName(unittest.TestCase):
                 },
                 provider="gemini",
             )
-            mock_executor = MagicMock()
-            mock_executor.run.return_value = agent_result
-            mock_build_executor.return_value = mock_executor
-            mock_agent_run.return_value = agent_result
-
-            news_response = MagicMock()
-            news_response.success = True
-            news_response.results = [{"title": "test"}]
-            news_response.query = "test query"
+            news_response = SearchResponse(
+                query="test query", provider="Codex Web", success=True,
+                results=[SearchResult("Actual tool result", "Summary", "https://example.com/article", "Example")],
+            )
             pipeline.search_service.is_available = True
             pipeline.search_service.search_stock_news.return_value = news_response
+
+            def run_with_news(*args, **kwargs):
+                self.assertTrue(_handle_search_stock_news("588200", "股票588200")["success"])
+                return agent_result
+
+            mock_executor = MagicMock()
+            mock_executor.run.side_effect = run_with_news
+            mock_build_executor.return_value = mock_executor
 
             result = pipeline._analyze_with_agent(
                 code="588200",
@@ -1973,14 +1981,24 @@ class TestAnalyzeWithAgentStockName(unittest.TestCase):
 
             self.assertIsNotNone(result)
             self.assertEqual(result.name, "科创芯片ETF")
-            pipeline.search_service.search_stock_news.assert_called_once_with(
-                stock_code="588200",
-                stock_name="科创芯片ETF",
-                max_results=5
-            )
+            self.assertEqual(result.news_result_count, 1)
+            pipeline.search_service.search_stock_news.assert_called_once_with("588200", "股票588200", max_results=5)
             pipeline.db.save_news_intel.assert_called_once()
             saved_kwargs = pipeline.db.save_news_intel.call_args.kwargs
-            self.assertEqual(saved_kwargs["name"], "科创芯片ETF")
+            self.assertIs(saved_kwargs["response"], news_response)
+            self.assertEqual(saved_kwargs["query_context"]["query_id"], "q-news")
+
+            pipeline.search_service.search_stock_news.reset_mock()
+            pipeline.db.save_news_intel.reset_mock()
+            mock_executor.run.side_effect = None
+            mock_executor.run.return_value = agent_result
+            result = pipeline._analyze_with_agent(
+                code="588200", report_type=ReportType.SIMPLE, query_id="q-no-news",
+                stock_name="股票588200", realtime_quote=None, chip_data=None,
+            )
+            self.assertIsNotNone(result)
+            pipeline.search_service.search_stock_news.assert_not_called()
+            pipeline.db.save_news_intel.assert_not_called()
 
     def test_analyze_with_agent_keeps_dashboard_top_level_fields_after_stability(self):
         """Decision stability downgrade in agent flow should sync dashboard and top-level decision fields."""

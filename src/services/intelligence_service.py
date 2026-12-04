@@ -553,15 +553,18 @@ class IntelligenceService:
             raise IntelligenceServiceError("feed response is too large")
         return content
 
-    def _get_with_validated_dns(self, raw_url: str, **kwargs: Any) -> requests.Response:
+    @classmethod
+    def _get_with_validated_dns(
+        cls, raw_url: str, *, session: Optional[requests.Session] = None, **kwargs: Any
+    ) -> requests.Response:
         parsed = urlparse(raw_url)
-        target_hostname = self._normalize_hostname(parsed.hostname)
+        target_hostname = cls._normalize_hostname(parsed.hostname)
         original_getaddrinfo = socket.getaddrinfo
 
         def guarded_getaddrinfo(host: Any, port: Any, *args: Any, **inner_kwargs: Any) -> Any:
             addrinfos = original_getaddrinfo(host, port, *args, **inner_kwargs)
-            if self._normalize_hostname(host) == target_hostname:
-                self._validate_addrinfos(addrinfos)
+            if cls._normalize_hostname(host) == target_hostname:
+                cls._validate_addrinfos(addrinfos)
             return addrinfos
 
         with _DNS_GUARD_LOCK:
@@ -569,7 +572,8 @@ class IntelligenceService:
             try:
                 request_kwargs = dict(kwargs)
                 request_kwargs.setdefault("proxies", _DISABLE_REQUEST_PROXIES)
-                return requests.get(raw_url, **request_kwargs)
+                get = session.get if session is not None else requests.get
+                return get(raw_url, **request_kwargs)
             finally:
                 socket.getaddrinfo = original_getaddrinfo
 

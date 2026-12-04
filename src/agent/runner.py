@@ -43,6 +43,7 @@ from src.agent.tools.execution import (
     serialize_tool_result,
 )
 from src.agent.stock_scope import StockScope
+from src.search_service import search_budget
 from src.utils.data_processing import normalize_report_signal_attribution
 from src.storage import persist_llm_usage as _persist_usage
 
@@ -323,6 +324,7 @@ def _build_budget_guard_result(
 # Core loop
 # ============================================================
 
+@search_budget()
 def run_agent_loop(
     *,
     messages: List[Dict[str, Any]],

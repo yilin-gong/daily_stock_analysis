@@ -417,8 +417,27 @@ describe('AnalysisContextSummary', () => {
     expect(screen.getByText('来源: Yahoo Finance')).toBeInTheDocument();
     expect(screen.getByText(/历史快照没有完整记录行情切换过程/)).toBeInTheDocument();
     expect(screen.queryByText(/本次分析使用备用行情/)).not.toBeInTheDocument();
-    expect(screen.getByText('来源: Codex Web · 本地资讯池')).toBeInTheDocument();
+    expect(screen.getByText('来源: Codex Web Search · 本地资讯池')).toBeInTheDocument();
     expect(screen.getByText('来源: 行情衍生估值')).toBeInTheDocument();
+  });
+
+  it('omits an unrelated legacy zero count when the report records available Codex evidence', () => {
+    const { rerender } = render(<AnalysisContextSummary historical overview={{
+      ...overview,
+      metadata: { ...overview.metadata, newsResultCount: 0 },
+      blocks: [{ ...overview.blocks[1], source: 'codex_web + searxng', status: 'available', warnings: [], missingReasons: [] }],
+    }} />);
+
+    fireEvent.click(screen.getAllByText('输入数据块')[0]);
+    expect(screen.getByText('来源: Codex Web Search · SearXNG')).toBeInTheDocument();
+    expect(screen.queryByText('新闻结果数: 0')).not.toBeInTheDocument();
+
+    rerender(<AnalysisContextSummary historical overview={{
+      ...overview,
+      metadata: { ...overview.metadata, newsResultCount: 0 },
+      blocks: [overview.blocks[1]],
+    }} />);
+    expect(screen.getAllByText('新闻结果数: 0').length).toBeGreaterThan(0);
   });
 
   it('does not render raw values or unexpected sensitive fields', () => {

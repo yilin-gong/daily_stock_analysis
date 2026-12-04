@@ -207,6 +207,8 @@ const WARNING_DETAILS: Record<ReportLanguage, Record<string, string>> = {
   },
 };
 
+const CODEX_WEB_SOURCE_NAMES = new Set(['codex_web', 'codex web', 'codex web search']);
+
 const PROVIDER_NAMES: Record<string, string> = {
   alphavantage: 'Alpha Vantage',
   alphavantagefetcher: 'Alpha Vantage',
@@ -224,6 +226,8 @@ const PROVIDER_NAMES: Record<string, string> = {
   futufetcher: 'Futu',
   tushare: 'Tushare',
   tusharefetcher: 'Tushare',
+  searxng: 'SearXNG',
+  tavily: 'Tavily',
 };
 
 const formatSource = (value: string, text: (typeof TEXT)[ReportLanguage]): string => {
@@ -235,6 +239,7 @@ const formatSource = (value: string, text: (typeof TEXT)[ReportLanguage]): strin
     if (name === 'realtime_quote') return text.quoteDerivedFundamentals;
     if (name === 'Local intelligence') return text.localIntelligence;
     if (name === 'Social sentiment') return text.socialSentiment;
+    if (CODEX_WEB_SOURCE_NAMES.has(name.toLowerCase())) return 'Codex Web Search';
     return PROVIDER_NAMES[name.toLowerCase()] || name;
   };
   return [...new Set(value.split(' + ').map((source) => {
@@ -407,11 +412,13 @@ export const AnalysisContextSummary: React.FC<AnalysisContextSummaryProps> = ({
   const summaryCounts = STATUS_ORDER
     .map((status) => ({ status, value: getCount(overview, status) }))
     .filter((item) => item.status === 'available' || item.status === 'missing' || item.value > 0);
-  const metadataItems = [
-    typeof overview.metadata?.newsResultCount === 'number'
-      ? `${text.newsResultCount}: ${overview.metadata.newsResultCount}`
-      : null,
-  ].filter((item): item is string => Boolean(item));
+  const newsResultCount = overview.metadata?.newsResultCount;
+  // Older report snapshots counted the independent search results separately from Codex evidence.
+  const hasRecordedCodexNews = overview.blocks.some((block) => block.key === 'news' && block.status === 'available'
+    && block.source?.split(' + ').some((source) => CODEX_WEB_SOURCE_NAMES.has(source.trim().toLowerCase())));
+  const metadataItems = typeof newsResultCount === 'number' && (newsResultCount !== 0 || !hasRecordedCodexNews)
+    ? [`${text.newsResultCount}: ${newsResultCount}`]
+    : [];
   const triggerSource = overview.metadata?.triggerSource?.trim();
   const quality = overview.dataQuality;
   const qualityLevel = quality?.level || undefined;

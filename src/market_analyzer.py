@@ -37,11 +37,13 @@ from src.llm.generation_backend import GenerationError, GenerationResult
 from src.schemas.market_light import MARKET_LIGHT_REGIONS, MarketLightSnapshot
 from src.services.run_diagnostics import record_llm_run, record_llm_run_started
 from src.services.intelligence_service import IntelligenceService
+from src.services.report_news_evidence import normalize_report_news_url, public_report_news_url
 from data_provider.base import DataFetcherManager
 
 logger = logging.getLogger(__name__)
 
 _LEGACY_ANALYZER_BACKEND_ID = "legacy_analyzer"
+_MARKET_NEWS_TARGET = 3
 
 _ENGLISH_SECTION_PATTERNS = {
     "market_summary": r"###\s*(?:1\.\s*)?Market Summary",
@@ -752,7 +754,7 @@ Focus on index trend, liquidity, and sector rotation to shape the next-session t
     #     except Exception as e:
     #         logger.warning(f"[大盘] 获取北向资金失败: {e}")
     
-    def search_market_news(self) -> List[Dict]:
+    def search_market_news(self, *, max_results: int = _MARKET_NEWS_TARGET) -> List[Dict]:
         """
         搜索市场新闻
         
@@ -785,6 +787,14 @@ Focus on index trend, liquidity, and sector rotation to shape the next-session t
             
             # 根据 region 设置搜索上下文名称，避免美股搜索被解读为 A 股语境
             market_name = market_names.get(self.region, "大盘")
+            if getattr(self.search_service, "prefers_codex_web", False) is True:
+                # Combine the market's related queries into one evidence lookup.
+                query = " ".join(dict.fromkeys(" ".join(search_queries).split()))
+                response = self.search_service.search_topic_news(
+                    market_name, max_results=max_results, focus_keywords=[query],
+                )
+                return response.results if response and response.success else []
+
             for query in search_queries:
                 response = self.search_service.search_stock_news(
                     stock_code="market",
@@ -2108,8 +2118,19 @@ Market conditions can change quickly. The data above is for reference only and d
         overview = self.get_market_overview()
 
         # 2. 搜索市场新闻
-        news = self.search_market_news()
-        news = self._merge_persisted_market_intelligence(news)
+        if getattr(self.search_service, "prefers_codex_web", False) is True:
+            local_news = self._merge_persisted_market_intelligence([])
+            verified_urls = {
+                normalize_report_news_url(url)
+                for item in local_news
+                if self._get_news_field(item, "published_date")
+                and (url := public_report_news_url(self._get_news_field(item, "url")))
+            }
+            missing = _MARKET_NEWS_TARGET - len(verified_urls)
+            search_news = self.search_market_news(max_results=missing) if missing > 0 else []
+            news = self._mix_market_news(local_news, search_news)
+        else:
+            news = self._merge_persisted_market_intelligence(self.search_market_news())
 
         # 3. 生成复盘报告
         report = self.generate_market_review(overview, news)
@@ -2165,6 +2186,20 @@ Market conditions can change quickly. The data above is for reference only and d
                 })
         except Exception as exc:
             logger.debug("[大盘] %s action=load_local_intelligence status=failed error=%s", self._log_context(), exc)
+        return self._mix_market_news(merged_local, search_news)
+
+    @classmethod
+    def _mix_market_news(cls, merged_local: List, search_news: List) -> List:
+        local_urls = {
+            normalize_report_news_url(url)
+            for item in merged_local
+            if (url := public_report_news_url(cls._get_news_field(item, "url")))
+        }
+        search_news = [
+            item for item in search_news
+            if not (url := public_report_news_url(cls._get_news_field(item, "url")))
+            or normalize_report_news_url(url) not in local_urls
+        ]
         merged_news = []
         merged_local_index = 0
         merged_search_index = 0

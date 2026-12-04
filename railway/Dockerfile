@@ -62,7 +62,7 @@ PY
 RUN python - <<'PY'
 from pathlib import Path
 
-source = Path('/app/src/services/intelligence_service.py').read_text(encoding='utf-8')
+source = Path('/tmp/dsa-source/src/services/intelligence_service.py').read_text(encoding='utf-8')
 replacements = (
     ('def fetch_enabled_sources(self)', 'def fetch_enabled_sources(self, *, market: Optional[str] = None)'),
     ('self.repo.list_sources(enabled=True, page=', 'self.repo.list_sources(enabled=True, market=market, page='),
@@ -171,6 +171,7 @@ ENV ENV_FILE=/app/data/runtime.env \
     TZ=America/New_York \
     NEWS_INTEL_AUTO_FETCH_ENABLED=true \
     DSA_CODEX_ASK_ENABLED=true \
+    DSA_TAVILY_DAILY_REQUEST_LIMIT=3 \
     DSA_CODEX_NEWS_ENABLED=true \
     DSA_US_SIGNAL_OUTCOME_REFILL_ENABLED=true \
     DSA_WATCHLIST_AUTO_QUOTES_ENABLED=true \

@@ -409,11 +409,11 @@ const settingsHelpZhCN: SettingsHelpMap = {
   },
   'settings.data_source.search_api_keys': {
     title: '搜索服务 API Key',
-    summary: '配置新闻与搜索增强所需的第三方搜索服务密钥。',
-    usage: '多 Key 字段使用英文逗号分隔；系统会按现有搜索优先级和可用性选择服务。',
+    summary: '可选。接入第三方搜索服务，用于获取新闻和网页资料。',
+    usage: '多个密钥使用英文逗号分隔。系统按使用场景和渠道可用性选择服务。',
     valueNotes: ['搜索结果用于补充新闻、公告和市场信息上下文。'],
     impact: ['影响新闻检索覆盖度、时效性和 Agent/报告中的外部信息。'],
-    notes: ['搜索服务可能有额度、限流和地区可用性差异。'],
+    notes: ['已启用的 Codex 网页搜索使用 Codex CLI 自带的搜索渠道。', '第三方搜索服务的额度、限流和地区可用性各不相同。'],
   },
   'settings.data_source.SEARXNG_BASE_URLS': {
     title: 'SearXNG 实例地址',
@@ -1658,11 +1658,11 @@ const settingsHelpEnUS: SettingsHelpMap = {
   },
   'settings.data_source.search_api_keys': {
     title: 'Search API Keys',
-    summary: 'Configures third-party search services for news and web context.',
-    usage: 'Multi-key fields use English commas.',
+    summary: 'Optional credentials for third-party news and web search providers.',
+    usage: 'Separate multiple keys with commas. Provider selection depends on the workflow and availability.',
     valueNotes: ['Search results enrich news, announcements, and market context.'],
     impact: ['Affects news coverage and external information in reports or Agent flows.'],
-    notes: ['Search services can differ in quota, rate limits, and regional availability.'],
+    notes: ['When enabled, Codex web search uses the built-in Codex CLI search channel.', 'Third-party search providers have different quotas, rate limits, and regional availability.'],
   },
   'settings.data_source.SEARXNG_BASE_URLS': {
     title: 'SearXNG URLs',
