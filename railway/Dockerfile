@@ -79,10 +79,11 @@ Path('/tmp/intelligence_service.py').write_text(source, encoding='utf-8')
 PY
 
 # Give each configured US ticker feed a recent item before filling by recency.
+COPY --chmod=0444 repairs/src/core/pipeline.py /tmp/pipeline_source.py
 RUN python - <<'PY'
 from pathlib import Path
 
-source = Path('/app/src/core/pipeline.py').read_text(encoding='utf-8')
+source = Path('/tmp/pipeline_source.py').read_text(encoding='utf-8')
 original = '''\
                 payload = service.list_items(published_days=days, page=1, page_size=limit, **filters)
                 for item in payload.get("items", []):
@@ -222,6 +223,9 @@ COPY --chmod=0444 us_momentum_liquidity.yaml /app/src/services/screening/strateg
 COPY --chmod=0444 watchlist_quotes.py /app/src/services/watchlist_quotes.py
 COPY --chmod=0444 watchlist_app.py /app/api/app.py
 COPY --chmod=0444 watchlist_stocks.py /app/api/v1/endpoints/stocks.py
+COPY --chmod=0444 repairs/data_provider/realtime_types.py /app/data_provider/realtime_types.py
+COPY --chmod=0444 repairs/data_provider/yfinance_fetcher.py /app/data_provider/yfinance_fetcher.py
+COPY --chmod=0444 repairs/src/services/analysis_context_builder.py /app/src/services/analysis_context_builder.py
 COPY --chmod=0444 repairs/src/services/portfolio_market_quotes.py /app/src/services/portfolio_market_quotes.py
 COPY --chmod=0444 repairs/src/services/portfolio_service.py /app/src/services/portfolio_service.py
 COPY --chmod=0444 repairs/src/services/portfolio_risk_service.py /app/src/services/portfolio_risk_service.py

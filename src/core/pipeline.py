@@ -20,6 +20,7 @@ import uuid
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import date, datetime, timedelta, timezone
+from math import isfinite
 from types import SimpleNamespace
 from typing import List, Dict, Any, Optional, Tuple, Callable
 
@@ -100,10 +101,12 @@ from src.services.decision_signal_summary import summarize_decision_signal
 from src.enums import ReportType
 from src.stock_analyzer import StockTrendAnalyzer, TrendAnalysisResult
 from src.core.trading_calendar import (
+    MarketPhase,
     build_market_phase_context,
     get_effective_trading_date,
     get_market_for_stock,
     get_market_now,
+    infer_market_phase,
     is_market_open,
 )
 from data_provider.us_index_mapping import is_us_stock_code
@@ -639,6 +642,8 @@ class StockAnalysisPipeline:
 
             # Step 3: 趋势分析（基于交易理念）— 在 Agent 分支之前执行，供两条路径共用
             trend_result: Optional[TrendAnalysisResult] = None
+            technical_daily_sources: Optional[List[str]] = None
+            technical_overlay_source: Optional[str] = None
             try:
                 from src.services.history_loader import get_frozen_target_date
                 _mkt = get_market_for_stock(normalize_stock_code(code))
@@ -648,11 +653,19 @@ class StockAnalysisPipeline:
                 historical_bars = self.db.get_data_range(code, start_date, end_date)
                 if historical_bars:
                     df = pd.DataFrame([bar.to_dict() for bar in historical_bars])
+                    technical_daily_sources = list(dict.fromkeys(
+                        source.strip() for source in df.get('data_source', ())
+                        if isinstance(source, str) and source.strip()
+                    ))
                     # Issue #234: Augment with realtime for intraday MA calculation
                     if self.config.enable_realtime_quote and realtime_quote:
-                        df = self._augment_historical_with_realtime(
+                        augmented = self._augment_historical_with_realtime(
                             df, realtime_quote, code, market=market
                         )
+                        if market == 'us' and augmented is not df:
+                            source = getattr(realtime_quote, 'source', None)
+                            technical_overlay_source = str(getattr(source, 'value', source) or 'unknown')
+                        df = augmented
                     trend_result = self.trend_analyzer.analyze(df, code)
                     logger.info(f"{stock_name}({code}) 趋势分析: {trend_result.trend_status.value}, "
                               f"买入信号={trend_result.buy_signal.value}, 评分={trend_result.signal_score}")
@@ -677,6 +690,8 @@ class StockAnalysisPipeline:
                     portfolio_context=portfolio_context,
                     market_structure_context=market_structure_context,
                     analysis_target=analysis_target,
+                    technical_daily_sources=technical_daily_sources,
+                    technical_overlay_source=technical_overlay_source,
                 )
 
             # Step 4: 多维度情报搜索（最新消息+风险排查+业绩预期）
@@ -817,6 +832,7 @@ class StockAnalysisPipeline:
                     news_result_count=news_result_count,
                     query_id=query_id,
                     portfolio_context=portfolio_context,
+                    technical_daily_sources=technical_daily_sources,
                 ),
                 report_language=report_language,
                 code=code,
@@ -1101,15 +1117,18 @@ class StockAnalysisPipeline:
         # 防护条件：trend_result.ma5 > 0 表示 MA 计算已成功且数据量充足。
         if realtime_quote and trend_result and trend_result.ma5 > 0:
             price = getattr(realtime_quote, 'price', None)
-            if price is not None and price > 0:
+            phase_ctx = market_phase_context if isinstance(market_phase_context, dict) else {}
+            market_code = phase_ctx.get('market') or get_market_for_stock(normalize_stock_code(enhanced.get('code', '')))
+            market_now = get_market_now(market_code)
+            if (
+                price is not None and isfinite(price) and price > 0
+                and self._can_apply_realtime_technical_overlay(realtime_quote, market_code, market_now)
+            ):
                 yesterday_close = None
                 if enhanced.get('yesterday') and isinstance(enhanced['yesterday'], dict):
                     yesterday_close = enhanced['yesterday'].get('close')
                 orig_today = enhanced.get('today') or {}
-                market_code = get_market_for_stock(normalize_stock_code(enhanced.get('code', '')))
-                market_now = get_market_now(market_code)
                 market_today = market_now.date().isoformat()
-                phase_ctx = market_phase_context if isinstance(market_phase_context, dict) else {}
                 session_started = (
                     phase_ctx.get('is_trading_day') is True
                     and phase_ctx.get('phase') in (
@@ -1496,6 +1515,8 @@ class StockAnalysisPipeline:
         portfolio_context: Optional[Dict[str, Any]] = None,
         market_structure_context: Optional[Dict[str, Any]] = None,
         analysis_target: Optional[AnalysisTarget] = None,
+        technical_daily_sources: Optional[List[str]] = None,
+        technical_overlay_source: Optional[str] = None,
     ) -> Optional[AnalysisResult]:
         """
         使用 Agent 模式分析单只股票。
@@ -1607,6 +1628,8 @@ class StockAnalysisPipeline:
                     query_id=query_id,
                     base_context=analysis_context,
                     portfolio_context=portfolio_context,
+                    technical_daily_sources=technical_daily_sources,
+                    technical_overlay_source=technical_overlay_source,
                 ),
                 report_language=report_language,
                 code=code,
@@ -2795,6 +2818,25 @@ class StockAnalysisPipeline:
         else:
             return "震荡整理 ↔️"
 
+    def _can_apply_realtime_technical_overlay(
+        self, realtime_quote: Any, market: Optional[str], market_now: datetime
+    ) -> bool:
+        if not getattr(self.config, 'enable_realtime_technical_indicators', True):
+            return False
+        if market != 'us':
+            return True
+        if getattr(realtime_quote, 'is_stale', None) is True:
+            return False
+        if infer_market_phase(market, current_time=market_now) not in {
+            MarketPhase.INTRADAY, MarketPhase.CLOSING_AUCTION,
+        }:
+            return False
+        return self._is_realtime_quote_for_session(
+            realtime_quote,
+            session_date=market_now.date().isoformat(),
+            market_tz=market_now.tzinfo,
+        )
+
     def _augment_historical_with_realtime(
         self,
         df: pd.DataFrame,
@@ -2811,19 +2853,16 @@ class StockAnalysisPipeline:
         if realtime_quote is None:
             return df
         price = getattr(realtime_quote, 'price', None)
-        if price is None or not (isinstance(price, (int, float)) and price > 0):
+        if not isinstance(price, (int, float)) or not isfinite(price) or price <= 0:
             return df
 
-        # 非交易日可跳过实时补齐；异常情况下保持失败开放。
-        enable_realtime_tech = getattr(
-            self.config, 'enable_realtime_technical_indicators', True
-        )
-        if not enable_realtime_tech:
-            return df
         if market is None:
             market = get_market_for_stock(code)
-        market_today = get_market_now(market).date()
-        if market and not is_market_open(market, market_today):
+        market_now = get_market_now(market)
+        market_today = market_now.date()
+        if not self._can_apply_realtime_technical_overlay(realtime_quote, market, market_now):
+            return df
+        if market and market != 'us' and not is_market_open(market, market_today):
             return df
 
         last_val = df['date'].max()
@@ -2831,6 +2870,8 @@ class StockAnalysisPipeline:
             last_val.date() if hasattr(last_val, 'date') else
             (last_val if isinstance(last_val, date) else pd.Timestamp(last_val).date())
         )
+        if market == 'us' and last_date > market_today:
+            return df
         yesterday_close = float(df.iloc[-1]['close']) if len(df) > 0 else price
         open_p = getattr(realtime_quote, 'open_price', None) or getattr(
             realtime_quote, 'pre_close', None
@@ -3151,6 +3192,7 @@ class StockAnalysisPipeline:
         news_result_count: Optional[int],
         query_id: str,
         portfolio_context: Optional[Dict[str, Any]] = None,
+        technical_daily_sources: Optional[List[str]] = None,
     ) -> PipelineAnalysisArtifacts:
         return PipelineAnalysisArtifacts(
             code=code,
@@ -3168,6 +3210,7 @@ class StockAnalysisPipeline:
             metadata={
                 "query_id": query_id,
                 "trigger_source": self.query_source,
+                **({"technical_daily_sources": technical_daily_sources} if technical_daily_sources is not None else {}),
             },
             portfolio_context=dict(portfolio_context) if isinstance(portfolio_context, dict) else None,
         )
@@ -3184,6 +3227,8 @@ class StockAnalysisPipeline:
         query_id: str,
         base_context: Optional[Dict[str, Any]] = None,
         portfolio_context: Optional[Dict[str, Any]] = None,
+        technical_daily_sources: Optional[List[str]] = None,
+        technical_overlay_source: Optional[str] = None,
     ) -> PipelineAnalysisArtifacts:
         context_candidate = base_context
         if not isinstance(context_candidate, dict):
@@ -3208,7 +3253,11 @@ class StockAnalysisPipeline:
             market=market,
             phase=phase,
             base_context=daily_context,
-            enhanced_context={},
+            enhanced_context={"today": {
+                "data_source": f"realtime:{technical_overlay_source}",
+                "is_partial_bar": True,
+                "is_estimated": True,
+            }} if technical_overlay_source else {},
             realtime_quote=initial_context.get("realtime_quote"),
             trend_result=initial_context.get("trend_result"),
             chip_data=initial_context.get("chip_distribution"),
@@ -3218,6 +3267,7 @@ class StockAnalysisPipeline:
             metadata={
                 "query_id": query_id,
                 "trigger_source": self.query_source,
+                **({"technical_daily_sources": technical_daily_sources} if technical_daily_sources is not None else {}),
             },
             portfolio_context=dict(portfolio_context) if isinstance(portfolio_context, dict) else None,
         )

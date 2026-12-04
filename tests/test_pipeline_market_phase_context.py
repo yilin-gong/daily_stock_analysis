@@ -565,8 +565,8 @@ class PipelineMarketPhaseContextTestCase(unittest.TestCase):
             "code": "600519",
             "stock_name": "贵州茅台",
             "date": "2026-06-02",
-            "today": {"date": "2026-06-02", "close": 6.67, "volume": 1000.0},
-            "yesterday": {"date": "2026-06-01", "close": 6.78, "volume": 900.0},
+            "today": {"date": "2026-06-02", "close": 6.67, "volume": 1000.0, "data_source": "TushareFetcher"},
+            "yesterday": {"date": "2026-06-01", "close": 6.78, "volume": 900.0, "data_source": "TushareFetcher"},
         }
 
         from src.agent.executor import AgentResult
@@ -613,7 +613,7 @@ class PipelineMarketPhaseContextTestCase(unittest.TestCase):
             block for block in overview["blocks"] if block["key"] == "daily_bars"
         )
         self.assertEqual(daily_block["status"], "available")
-        self.assertEqual(daily_block["source"], "storage.get_analysis_context")
+        self.assertEqual(daily_block["source"], "TushareFetcher")
         self.assertEqual(daily_block["missing_reasons"], [])
         self.assertEqual(save_kwargs["context_snapshot"]["market_phase_summary"]["phase"], "intraday")
 

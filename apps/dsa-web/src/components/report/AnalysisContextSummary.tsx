@@ -69,6 +69,9 @@ const TEXT = {
     counts: '状态计数',
     source: '来源',
     sourceUnavailable: '未记录输入来源',
+    sourceNotApplicable: '当前数据源不提供',
+    dailySource: '日线',
+    overlaySource: '盘中报价',
     warnings: '告警',
     missingReasons: '说明',
     diagnosticCode: '诊断码',
@@ -101,6 +104,9 @@ const TEXT = {
     counts: 'Status Counts',
     source: 'Source',
     sourceUnavailable: 'Input source not recorded',
+    sourceNotApplicable: 'Not offered by current providers',
+    dailySource: 'Daily bars',
+    overlaySource: 'Intraday quote',
     warnings: 'Warnings',
     missingReasons: 'Details',
     diagnosticCode: 'Diagnostic code',
@@ -133,6 +139,9 @@ const TEXT = {
     counts: '상태 카운트',
     source: '출처',
     sourceUnavailable: '입력 출처 기록 없음',
+    sourceNotApplicable: '현재 데이터 제공처에서 지원하지 않음',
+    dailySource: '일봉',
+    overlaySource: '장중 시세',
     warnings: '경고',
     missingReasons: '설명',
     diagnosticCode: '진단 코드',
@@ -160,6 +169,53 @@ const TEXT = {
     },
   },
 } as const;
+
+const WARNING_DETAILS: Record<ReportLanguage, Record<string, string>> = {
+  zh: {
+    intraday_realtime_overlay: '技术输入含盘中估算字段，指标可能随收盘行情调整。',
+    realtime_provider_fallback: '本次分析使用备用行情。请查看行情来源和时间。',
+    quote_stale: '行情更新时间较早，分析可能未反映最新价格。',
+  },
+  en: {
+    intraday_realtime_overlay: 'Technical inputs include intraday estimates. Indicators may change at the close.',
+    realtime_provider_fallback: 'The analysis used a fallback quote. Review its source and timestamp.',
+    quote_stale: 'The quote is older and the analysis may miss the latest price.',
+  },
+  ko: {
+    intraday_realtime_overlay: '기술 분석에 장중 추정값이 포함되어 종가 확정 후 지표가 달라질 수 있습니다.',
+    realtime_provider_fallback: '대체 시세를 사용했습니다. 출처와 시각을 확인하세요.',
+    quote_stale: '갱신 시각이 지난 시세로 최신 가격이 반영되지 않았을 수 있습니다.',
+  },
+};
+
+const PROVIDER_NAMES: Record<string, string> = {
+  yfinance: 'Yahoo Finance',
+  yfinancefetcher: 'Yahoo Finance',
+  akshare: 'AkShare',
+  aksharefetcher: 'AkShare',
+  akshare_em: 'AkShare (East Money)',
+  longbridge: 'Longbridge',
+  longbridgefetcher: 'Longbridge',
+  futu: 'Futu',
+  futufetcher: 'Futu',
+  tushare: 'Tushare',
+  tusharefetcher: 'Tushare',
+};
+
+const formatSource = (value: string, text: (typeof TEXT)[ReportLanguage]): string => {
+  const labelProvider = (provider: string) => {
+    const name = provider.trim();
+    if (['unknown', 'fallback', 'storage.get_analysis_context'].includes(name.toLowerCase())) {
+      return text.sourceUnavailable;
+    }
+    return PROVIDER_NAMES[name.toLowerCase()] || name;
+  };
+  return [...new Set(value.split(' + ').map((source) => {
+    if (source.startsWith('daily_bars:')) return `${text.dailySource}: ${labelProvider(source.slice('daily_bars:'.length))}`;
+    if (source.startsWith('realtime:')) return `${text.overlaySource}: ${labelProvider(source.slice('realtime:'.length))}`;
+    return labelProvider(source);
+  }))].join(' · ');
+};
 
 const MISSING_REASON_LABELS: Record<ReportLanguage, Record<string, string>> = {
   zh: {
@@ -332,6 +388,9 @@ export const AnalysisContextSummary: React.FC<AnalysisContextSummaryProps> = ({
   const qualityStyle = qualityLevel ? QUALITY_STYLE[qualityLevel] : undefined;
   const qualityLabel = qualityLevel ? text.qualityLevel[qualityLevel] : undefined;
   const limitations = quality?.limitations?.map((item) => formatLimitation(item, reportLanguage, text)) || [];
+  const warningDetails = WARNING_DETAILS[reportLanguage];
+  const blockWarningCodes = new Set(overview.blocks.flatMap((block) => block.warnings || []));
+  const overviewWarnings = [...new Set(overview.warnings || [])].filter((code) => !blockWarningCodes.has(code));
 
   return (
     <Card variant="bordered" padding="none" className="home-panel-card">
@@ -429,10 +488,10 @@ export const AnalysisContextSummary: React.FC<AnalysisContextSummaryProps> = ({
             </div>
           ) : null}
 
-          {overview.warnings?.length ? (
+          {overviewWarnings.length ? (
             <div className="mb-3 home-subpanel p-3 text-xs leading-5 text-warning">
               <span className="font-medium">{text.warnings}: </span>
-              {overview.warnings.join(', ')}
+              {overviewWarnings.map((code) => warningDetails[code] || code).join(' ')}
             </div>
           ) : null}
 
@@ -440,6 +499,8 @@ export const AnalysisContextSummary: React.FC<AnalysisContextSummaryProps> = ({
             {overview.blocks.map((block) => {
               const style = STATUS_STYLE[block.status] || STATUS_STYLE.missing;
               const hasMissingReasons = Boolean(block.missingReasons?.length);
+              const warnings = [...new Set(block.warnings || [])];
+              const estimateOnly = warnings.length === 1 && warnings[0] === 'intraday_realtime_overlay';
               const detail = hasMissingReasons
                 ? block.missingReasons
                   ?.map((reason) => formatMissingReason(
@@ -448,14 +509,14 @@ export const AnalysisContextSummary: React.FC<AnalysisContextSummaryProps> = ({
                     block.status,
                   ))
                   .join('; ')
-                : STATUS_FALLBACK_GUIDANCE[reportLanguage][block.status];
+                : warnings.some((code) => warningDetails[code]) ? undefined : STATUS_FALLBACK_GUIDANCE[reportLanguage][block.status];
               return (
                 <div key={block.key} className="home-subpanel p-3">
                   <div className="flex items-start justify-between gap-3">
                     <div className="min-w-0">
                       <p className="truncate text-sm font-medium text-foreground">{block.label}</p>
-                      <p className="mt-1 truncate text-xs text-secondary-text">
-                        {text.source}: {block.source || text.sourceUnavailable}
+                      <p className="mt-1 break-words text-xs leading-5 text-secondary-text">
+                        {text.source}: {block.source ? formatSource(block.source, text) : block.status === 'not_supported' ? text.sourceNotApplicable : text.sourceUnavailable}
                       </p>
                     </div>
                     <Badge variant={style.variant} className="shrink-0 gap-1.5 shadow-none">
@@ -464,9 +525,9 @@ export const AnalysisContextSummary: React.FC<AnalysisContextSummaryProps> = ({
                     </Badge>
                   </div>
 
-                  {block.warnings?.length ? (
-                    <p className="mt-2 text-xs leading-5 text-warning">
-                      {text.warnings}: {block.warnings.join(', ')}
+                  {warnings.length ? (
+                    <p className={`mt-2 text-xs leading-5 ${estimateOnly ? 'text-secondary-text' : 'text-warning'}`}>
+                      {estimateOnly ? text.missingReasons : text.warnings}: {warnings.map((code) => warningDetails[code] || code).join(' ')}
                     </p>
                   ) : null}
                   {detail ? (

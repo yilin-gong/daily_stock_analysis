@@ -29,6 +29,10 @@ WATCHLIST_SOURCES = {
 }
 REPAIR_SOURCES = (
     "api/v1/schemas/portfolio.py",
+    "data_provider/realtime_types.py",
+    "data_provider/yfinance_fetcher.py",
+    "src/core/pipeline.py",
+    "src/services/analysis_context_builder.py",
     "src/services/portfolio_market_quotes.py",
     "src/services/portfolio_service.py",
     "src/services/portfolio_risk_service.py",

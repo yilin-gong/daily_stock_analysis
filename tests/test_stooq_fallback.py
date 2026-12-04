@@ -2,6 +2,7 @@
 import unittest
 from unittest.mock import patch, MagicMock, PropertyMock
 
+from data_provider.base import DataFetcherManager
 from data_provider.yfinance_fetcher import YfinanceFetcher
 from data_provider.realtime_types import RealtimeSource
 
@@ -51,10 +52,23 @@ class TestStooqFallback(unittest.TestCase):
         self.assertEqual(quote.low, 179.80)
         self.assertEqual(quote.volume, 50000000)
         self.assertEqual(quote.source, RealtimeSource.STOOQ)
+        self.assertEqual(quote.fallback_from, RealtimeSource.YFINANCE.value)
+        self.assertEqual(quote.quote_date, "2026-03-10")
+        self.assertIsNone(quote.provider_timestamp)
         self.assertEqual(quote.pre_close, 179.00)
         self.assertAlmostEqual(quote.change_amount, 5.45, places=2)
         self.assertAlmostEqual(quote.change_pct, 3.04, places=2)
         self.assertAlmostEqual(quote.amplitude, 3.02, places=2)
+
+        manager = DataFetcherManager(fetchers=[self.fetcher])
+        self.assertEqual(
+            manager._enrich_realtime_quote(quote).fallback_from,
+            RealtimeSource.YFINANCE.value,
+        )
+        self.assertEqual(
+            manager._enrich_realtime_quote(quote, fallback_from="longbridge").fallback_from,
+            "longbridge",
+        )
 
     @unittest.skipUnless(HAS_YFINANCE, "yfinance is required for this test")
     @patch('yfinance.Ticker')

@@ -16,7 +16,7 @@ YfinanceFetcher - 兜底数据源 (Priority 4)
 
 import csv
 import logging
-from datetime import datetime
+from datetime import date, datetime
 from io import StringIO
 from typing import Optional, List, Dict, Any
 from urllib.error import HTTPError, URLError
@@ -649,6 +649,11 @@ class YfinanceFetcher(BaseFetcher):
             price = float(normalized_row[price_index])
             volume = int(float(normalized_row[volume_index]))
 
+            try:
+                quote_date = date.fromisoformat(normalized_row[1]).isoformat()
+            except ValueError:
+                quote_date = None
+
             prev_close = _fetch_prev_close()
             change_amount = None
             change_pct = None
@@ -662,6 +667,8 @@ class YfinanceFetcher(BaseFetcher):
                 code=symbol,
                 name=STOCK_NAME_MAP.get(symbol, ''),
                 source=RealtimeSource.STOOQ,
+                quote_date=quote_date,
+                fallback_from=RealtimeSource.YFINANCE.value,
                 price=price,
                 change_pct=round(change_pct, 2) if change_pct is not None else None,
                 change_amount=round(change_amount, 4) if change_amount is not None else None,
@@ -707,6 +714,7 @@ class YfinanceFetcher(BaseFetcher):
         try:
             logger.debug(f"[Yfinance] 获取美股指数 {user_code} ({yf_symbol}) 实时行情")
             ticker = yf.Ticker(yf_symbol)
+            quote_date = None
 
             try:
                 info = ticker.fast_info
@@ -726,6 +734,7 @@ class YfinanceFetcher(BaseFetcher):
                     return None
                 today = hist.iloc[-1]
                 prev = hist.iloc[-2] if len(hist) > 1 else today
+                quote_date = pd.Timestamp(hist.index[-1]).date().isoformat()
                 price = float(today['Close'])
                 prev_close = float(prev['Close'])
                 open_price = float(today['Open'])
@@ -763,7 +772,8 @@ class YfinanceFetcher(BaseFetcher):
             quote = UnifiedRealtimeQuote(
                 code=user_code,
                 name=index_name or user_code,
-                source=RealtimeSource.FALLBACK,
+                source=RealtimeSource.YFINANCE,
+                quote_date=quote_date,
                 market="us",
                 currency=str(ticker_info.get("currency") or "").upper() or None,
                 data_quality="partial" if missing_fields else "ok",
@@ -832,7 +842,6 @@ class YfinanceFetcher(BaseFetcher):
             logger.debug(f"[Yfinance] 获取 {symbol} 实时行情")
 
             ticker = yf.Ticker(symbol)
-            provider_timestamp = None
             quote_date = None
             used_fast_info = False
 
@@ -945,7 +954,7 @@ class YfinanceFetcher(BaseFetcher):
             quote = UnifiedRealtimeQuote(
                 code=symbol,
                 name=name,
-                source=RealtimeSource.FALLBACK,
+                source=RealtimeSource.YFINANCE,
                 market=suffix_market or ("hk" if _is_hk_market(stock_code) else "us" if is_us_symbol else None),
                 currency=str(ticker_info.get("currency") or "").upper() or None,
                 data_quality="partial" if missing_fields else "ok",
@@ -966,7 +975,6 @@ class YfinanceFetcher(BaseFetcher):
                 pb_ratio=pb_ratio,
                 total_mv=market_cap,
                 circ_mv=None,
-                provider_timestamp=provider_timestamp,
                 quote_date=quote_date,
             )
 

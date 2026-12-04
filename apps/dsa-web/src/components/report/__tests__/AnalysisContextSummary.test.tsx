@@ -141,7 +141,8 @@ describe('AnalysisContextSummary', () => {
     expect(screen.getByText('行情')).toBeInTheDocument();
     expect(screen.getByText('来源: mock_quote')).toBeVisible();
     expect(screen.getByText('告警:')).toBeInTheDocument();
-    expect(screen.getByText(/intraday_realtime_overlay/)).toBeInTheDocument();
+    expect(screen.getByText(/技术输入含盘中估算字段，指标可能随收盘行情调整/)).toBeInTheDocument();
+    expect(screen.queryByText(/intraday_realtime_overlay/)).not.toBeInTheDocument();
     expect(screen.getByText('数据限制:')).toBeInTheDocument();
     expect(screen.getByText(/基本面：抓取失败/)).toBeInTheDocument();
     expect(screen.getByText(/news_provider_timeout/)).toBeInTheDocument();
@@ -277,7 +278,34 @@ describe('AnalysisContextSummary', () => {
 
     expect(screen.getByText(/说明: 当前市场或标的不支持筹码数据，本次分析未使用该指标；请结合其他指标判断/)).toBeInTheDocument();
     expect(screen.getByText(/诊断码: chip_not_supported/)).toBeInTheDocument();
+    expect(screen.getByText('来源: 当前数据源不提供')).toBeVisible();
     expect(screen.queryByText(/^处理:/)).not.toBeInTheDocument();
+  });
+
+  it('attributes daily inputs and the verified technical overlay without duplicate warnings', () => {
+    const technicalOverview: AnalysisContextPackOverview = {
+      ...overview,
+      blocks: [
+        { key: 'daily_bars', label: '日线', status: 'available', source: 'YfinanceFetcher', warnings: [], missingReasons: [] },
+        {
+          key: 'technical',
+          label: '技术',
+          status: 'partial',
+          source: 'daily_bars:YfinanceFetcher + realtime:yfinance',
+          warnings: ['intraday_realtime_overlay'],
+          missingReasons: [],
+        },
+      ],
+      warnings: ['intraday_realtime_overlay'],
+    };
+    render(<AnalysisContextSummary overview={technicalOverview} />);
+
+    fireEvent.click(screen.getAllByText('输入数据块')[0]);
+
+    expect(screen.getByText('来源: Yahoo Finance')).toBeVisible();
+    expect(screen.getByText('来源: 日线: Yahoo Finance · 盘中报价: Yahoo Finance')).toBeVisible();
+    expect(screen.getByText('说明: 技术输入含盘中估算字段，指标可能随收盘行情调整。')).toBeVisible();
+    expect(screen.queryByText(/仅部分数据进入本次分析/)).not.toBeInTheDocument();
   });
 
   it('surfaces degraded non-zero states in the collapsed summary', () => {
