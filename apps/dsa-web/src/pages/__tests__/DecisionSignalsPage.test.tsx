@@ -33,6 +33,7 @@ vi.mock('../../api/decisionSignals', () => ({
     list: vi.fn(),
     getLatest: vi.fn(),
     getOutcomeStats: vi.fn(),
+    runOutcomes: vi.fn(),
     getSignalOutcomes: vi.fn(),
     getFeedback: vi.fn(),
     putFeedback: vi.fn(),
@@ -444,7 +445,7 @@ describe('DecisionSignalsPage', () => {
     expect(screen.getByText('贵州茅台').closest('button')).toBeNull();
     expect(screen.getByText('放量下跌风险')).toBeInTheDocument();
     expect(screen.getByText(formattedCreatedAt)).toBeInTheDocument();
-    expect(screen.getByText('当前统计为全局已复盘 outcome 口径，不等于当前可见信号数量，也不随当前股票过滤。')).toBeInTheDocument();
+    expect(screen.getByText('统计汇总全站未归档信号的复盘结果。股票筛选只影响信号列表。')).toBeInTheDocument();
     expect(screen.getByRole('heading', { name: '决策风格历史表现' })).toBeInTheDocument();
     expect(decisionSignalsApi.getOutcomeStats).toHaveBeenCalledTimes(1);
   });
@@ -478,8 +479,31 @@ describe('DecisionSignalsPage', () => {
     renderPage();
 
     expect(await screen.findByText('暂无已复盘样本')).toBeInTheDocument();
-    expect(screen.getByText('当前统计为全局已复盘 outcome 口径，不等于当前可见信号数量，也不随当前股票过滤。')).toBeInTheDocument();
+    expect(screen.getByText('统计汇总全站未归档信号的复盘结果。股票筛选只影响信号列表。')).toBeInTheDocument();
     expect(screen.queryByText('0%')).not.toBeInTheDocument();
+  });
+
+  it('runs a non-force review and reports completed, waiting, and missing prices separately', async () => {
+    const item = outcomeList.items[0];
+    vi.mocked(decisionSignalsApi.runOutcomes).mockResolvedValue({
+      items: [
+        item,
+        { ...item, id: 102, evalStatus: 'unable', unableReason: 'window_not_due' },
+        { ...item, id: 103, evalStatus: 'unable', unableReason: 'insufficient_forward_bars' },
+      ],
+      evaluated: 3,
+      created: 3,
+      updated: 0,
+      skipped: 0,
+      engineVersion: 'decision-signal-v1',
+    });
+    renderPage();
+
+    fireEvent.click(await screen.findByRole('button', { name: '运行复盘' }));
+
+    expect(await screen.findByText('本批已完成 1 条 · 等待交易日 1 条 · 行情不足 1 条 · 其他无法评估 0 条')).toBeInTheDocument();
+    expect(decisionSignalsApi.runOutcomes).toHaveBeenCalledWith({ market: undefined, force: false, limit: 100 });
+    expect(decisionSignalsApi.getOutcomeStats).toHaveBeenCalledTimes(2);
   });
 
   it('uses a source report id query parameter as an exact analysis lookup on load', async () => {
@@ -756,6 +780,7 @@ describe('DecisionSignalsPage', () => {
   it('reports an expired signal refresh separately and refreshes active views', async () => {
     const refreshedItem = makeSignal({
       id: 90,
+      createdAt: new Date().toISOString(),
       decisionProfile: 'balanced',
       sourceAgent: null,
       triggerSource: 'api',

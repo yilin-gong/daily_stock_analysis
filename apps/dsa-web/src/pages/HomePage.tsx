@@ -1,6 +1,6 @@
 import type React from 'react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { BarChart3, Check, SlidersHorizontal, X } from 'lucide-react';
+import { BarChart3, Check, History, SlidersHorizontal, Star, X } from 'lucide-react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { getParsedApiError, type ParsedApiError } from '../api/error';
 import { analysisApi, DuplicateTaskError } from '../api/analysis';
@@ -66,6 +66,8 @@ const TODAY_ANALYSIS_PAGE_SIZE = 100;
 const WATCHLIST_HISTORY_LOOKUP_CONCURRENCY = 4;
 const TASK_PANEL_COLLAPSED_STORAGE_KEY = 'dsa.home.taskPanelCollapsed';
 const SERVER_LOCAL_DATE_TIME_PATTERN = /^\d{4}-\d{2}-\d{2}[T\s]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?$/;
+const SHANGHAI_DAY = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai' });
+const NEW_YORK_DAY = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/New_York' });
 
 type BatchAnalyzeStatus = {
   variant: 'success' | 'warning' | 'danger';
@@ -117,25 +119,31 @@ async function lookupWatchlistHistory(
   return results.filter((entry): entry is WatchlistHistoryLookupResult => entry !== undefined);
 }
 
-function getShanghaiDateKey(value?: string | null): string {
-  if (!value) return '';
+function parseAnalysisTime(value: string): number {
   const trimmed = value.trim();
   const normalized = SERVER_LOCAL_DATE_TIME_PATTERN.test(trimmed)
     ? `${trimmed.replace(' ', 'T')}+08:00`
     : trimmed;
-  const date = new Date(normalized);
-  if (Number.isNaN(date.getTime())) return '';
-  return new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai' }).format(date);
+  return Date.parse(normalized);
 }
 
-function getShanghaiTimeValue(value?: string | null): number {
-  if (!value) return 0;
-  const trimmed = value.trim();
-  const normalized = SERVER_LOCAL_DATE_TIME_PATTERN.test(trimmed)
-    ? `${trimmed.replace(' ', 'T')}+08:00`
-    : trimmed;
-  const date = new Date(normalized);
-  return Number.isNaN(date.getTime()) ? 0 : date.getTime();
+function isAnalysisToday(item: StockBarItem | undefined, shanghaiDay: string, newYorkDay: string): boolean {
+  const value = item?.lastAnalysisTime?.trim();
+  if (!value) return false;
+  const time = parseAnalysisTime(value);
+  if (!Number.isFinite(time)) return false;
+
+  const market = item?.marketPhaseSummary?.market?.trim().toLowerCase();
+  const code = item?.stockCode.trim().toUpperCase();
+  const isUs = market === 'us' || (
+    (!market || market === 'unknown')
+    && !!code
+    && /^(?:\^[A-Z0-9]+|[A-Z]{1,5}(?:[.-][A-Z])?(?:\.US)?)$/.test(code)
+  );
+  // Legacy timestamps did not identify the server offset and used Shanghai dates.
+  const useNewYork = isUs && (!SERVER_LOCAL_DATE_TIME_PATTERN.test(value) || market === 'us');
+  const formatter = useNewYork ? NEW_YORK_DAY : SHANGHAI_DAY;
+  return formatter.format(time) === (useNewYork ? newYorkDay : shanghaiDay);
 }
 
 function shiftDateKey(dateKey: string, days: number): string {
@@ -220,7 +228,7 @@ async function getTodayAnalysisItems(dateKey: string): Promise<StockBarItem[]> {
   while (true) {
     const response = await historyApi.getList({
       // History dates are filtered in the server's local timezone. Query the
-      // adjacent dates too, then apply the exact Shanghai-day filter below.
+      // adjacent dates too, then apply each report's market-day filter below.
       startDate: shiftDateKey(dateKey, -1),
       endDate: shiftDateKey(dateKey, 1),
       page,
@@ -299,7 +307,7 @@ const HomePage: React.FC = () => {
   const [strategyMenuOpen, setStrategyMenuOpen] = useState(false);
   const [runFlowDrawer, setRunFlowDrawer] = useState<RunFlowDrawerState>({ open: false });
   const [duplicateBannerVisible, setDuplicateBannerVisible] = useState(false);
-  const [sidebarWorkspaceTab, setSidebarWorkspaceTab] = useState<HomeWorkspaceTab>('history');
+  const [sidebarWorkspaceTab, setSidebarWorkspaceTab] = useState<HomeWorkspaceTab | null>(null);
   const [isTaskPanelCollapsed, setIsTaskPanelCollapsed] = useState<boolean>(() => (
     readTaskPanelCollapsedPreference() ?? false
   ));
@@ -325,10 +333,62 @@ const HomePage: React.FC = () => {
   const stockBarLoadStartedRef = useRef(false);
   const taskPanelPreferenceSettledRef = useRef(readTaskPanelCollapsedPreference() !== null);
   const dashboardScrollRef = useRef<HTMLElement | null>(null);
+  const sidebarTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const sidebarCloseRef = useRef<HTMLButtonElement | null>(null);
+  const sidebarDialogRef = useRef<HTMLDivElement | null>(null);
   const strategyMenuRef = useRef<HTMLDivElement | null>(null);
   const strategyButtonRef = useRef<HTMLButtonElement | null>(null);
   const strategyItemRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const strategyInitialFocusIndexRef = useRef<number | null>(null);
+
+  const openSidebar = useCallback((tab: HomeWorkspaceTab, trigger: HTMLButtonElement) => {
+    sidebarTriggerRef.current = trigger;
+    setSidebarWorkspaceTab(tab);
+    setSidebarOpen(true);
+  }, []);
+
+  const closeSidebar = useCallback(() => {
+    setSidebarOpen(false);
+    sidebarTriggerRef.current?.focus();
+  }, []);
+
+  useEffect(() => {
+    if (!sidebarOpen) return;
+    sidebarCloseRef.current?.focus();
+    function handleSidebarKeyDown(event: KeyboardEvent) {
+      if (event.key === 'Escape') {
+        closeSidebar();
+        return;
+      }
+
+      const dialog = sidebarDialogRef.current;
+      if (event.key !== 'Tab' || !dialog) return;
+      const focusable = [...dialog.querySelectorAll<HTMLElement>('button, input, select, textarea, a[href], summary, [tabindex]')]
+        .filter((element) => (
+          element.tabIndex >= 0
+          && !element.matches(':disabled, input[type="hidden"]')
+          && !element.closest('[hidden], [inert], [aria-hidden="true"]')
+          && (element.checkVisibility?.({ visibilityProperty: true }) ?? true)
+        ));
+      const first = focusable[0];
+      const last = focusable.at(-1);
+      const active = document.activeElement;
+      if (!first || !last || active === dialog || !dialog.contains(active)
+        || (event.shiftKey ? active === first : active === last)) {
+        event.preventDefault();
+        (event.shiftKey ? last ?? dialog : first ?? dialog).focus();
+      }
+    }
+    function closeOnDesktop() {
+      if (window.innerWidth >= 768) setSidebarOpen(false);
+    }
+    window.addEventListener('keydown', handleSidebarKeyDown);
+    window.addEventListener('resize', closeOnDesktop);
+    return () => {
+      window.removeEventListener('keydown', handleSidebarKeyDown);
+      window.removeEventListener('resize', closeOnDesktop);
+    };
+  }, [closeSidebar, sidebarOpen]);
 
   const stopMarketReviewPolling = useCallback(() => {
     if (marketReviewPollTimer.current !== null) {
@@ -709,6 +769,7 @@ const HomePage: React.FC = () => {
   }, [isLoadingStockBar, stockBarItems.length]);
 
   const watchlistState = useWatchlist();
+  const activeWorkspaceTab = sidebarWorkspaceTab ?? (watchlistState.watchlistCodes.length > 0 ? 'watchlist' : 'history');
   const refreshWatchlist = watchlistState.refresh;
   const watchlistCodesByNormalized = useMemo(() => {
     const codesByNormalized = new Map<string, string>();
@@ -1104,6 +1165,7 @@ const HomePage: React.FC = () => {
   }, [marketReviewRegionOverride, notify, pollMarketReviewStatus, scrollMarketReviewFeedbackIntoView, t]);
 
   const todayDateKey = getTodayInShanghai();
+  const todayNewYorkKey = NEW_YORK_DAY.format(new Date());
   useEffect(() => {
     if (sidebarWorkspaceTab !== 'today') {
       return undefined;
@@ -1196,7 +1258,7 @@ const HomePage: React.FC = () => {
         // (e.g. `000016.SH` -> identityKey `sh000016`) without re-parsing.
         identityKey: identity.key,
         latestItem,
-        analyzedToday: !isTodayStatusLoading && !isTodayStatusUnknown && getShanghaiDateKey(latestItem?.lastAnalysisTime) === todayDateKey,
+        analyzedToday: !isTodayStatusLoading && !isTodayStatusUnknown && isAnalysisToday(latestItem, todayDateKey, todayNewYorkKey),
         isTodayStatusLoading,
         isTodayStatusUnknown,
         activeTask: key ? activeTaskByCode.get(key) : undefined,
@@ -1211,6 +1273,7 @@ const HomePage: React.FC = () => {
     getWatchlistCodeIdentity,
     stockBarItemByCode,
     todayDateKey,
+    todayNewYorkKey,
     watchlistHistoryItemsByCode,
     watchlistHistoryLookupState,
     watchlistMissingHistorySignature,
@@ -1240,7 +1303,7 @@ const HomePage: React.FC = () => {
       if (item.stockCode === 'MARKET' || item.reportType === 'market_review') {
         return;
       }
-      if (getShanghaiDateKey(item.lastAnalysisTime) !== todayDateKey) {
+      if (!isAnalysisToday(item, todayDateKey, todayNewYorkKey)) {
         return;
       }
       itemsById.set(item.id, item);
@@ -1257,11 +1320,11 @@ const HomePage: React.FC = () => {
         if (rightScore !== leftScore) {
           return rightScore - leftScore;
         }
-        const leftTime = getShanghaiTimeValue(left.lastAnalysisTime);
-        const rightTime = getShanghaiTimeValue(right.lastAnalysisTime);
+        const leftTime = parseAnalysisTime(left.lastAnalysisTime ?? '') || 0;
+        const rightTime = parseAnalysisTime(right.lastAnalysisTime ?? '') || 0;
         return rightTime - leftTime;
       });
-  }, [todayDateKey, todayHistoryItems]);
+  }, [todayDateKey, todayNewYorkKey, todayHistoryItems]);
 
   const handleAnalyzeWatchlist = useCallback(async (mode: WatchlistAnalyzeMode) => {
     // The workspace button is disabled while the registry loads, but keep this
@@ -1454,7 +1517,7 @@ const HomePage: React.FC = () => {
           onCollapsedChange={handleTaskPanelCollapsedChange}
         />
         <HomeStockWorkspace
-          activeTab={sidebarWorkspaceTab}
+          activeTab={activeWorkspaceTab}
           onTabChange={setSidebarWorkspaceTab}
           watchlistRows={watchlistRows}
           watchlistLoading={watchlistState.isLoading || !isStockIndexReady}
@@ -1502,7 +1565,7 @@ const HomePage: React.FC = () => {
       selectedReport?.meta.id,
       selectedReport?.meta.assetType,
       selectedReport?.meta.stockCode,
-      sidebarWorkspaceTab,
+      activeWorkspaceTab,
       todayAnalysisItems,
       watchlistAnalyzedTodayCount,
       watchlistRows,
@@ -1519,20 +1582,40 @@ const HomePage: React.FC = () => {
       data-testid="home-dashboard"
       className="flex h-[calc(100vh-5rem)] w-full flex-col overflow-hidden md:flex-row sm:h-[calc(100vh-5.5rem)] lg:h-[calc(100vh-2rem)]"
     >
-      <div className="flex-1 flex flex-col min-h-0 min-w-0 max-w-full lg:max-w-6xl mx-auto w-full">
-        <header className="relative z-30 flex min-w-0 flex-shrink-0 items-center overflow-visible px-3 py-3 md:px-4 md:py-4">
-          <div className="flex min-w-0 flex-1 flex-col gap-2.5 md:flex-row md:items-center">
-            <div className="flex min-w-0 flex-1 items-center gap-2.5">
+      <div className="mx-auto flex min-h-0 w-full min-w-0 max-w-[90rem] flex-1 flex-col">
+        <header className="relative z-30 flex min-w-0 shrink-0 flex-col gap-2.5 overflow-visible px-3 pb-3 pt-1 md:px-4 md:pt-2">
+          <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
+            <h1 className="text-lg font-semibold tracking-tight text-foreground md:text-2xl">
+              {t('home.workspaceTitle')}
+            </h1>
+            <div className="flex flex-wrap items-center gap-2 md:hidden">
               <button
-                onClick={() => setSidebarOpen(true)}
-                className="md:hidden -ml-1 flex-shrink-0 rounded-lg p-1.5 text-secondary-text transition-colors hover:bg-hover hover:text-foreground"
-                aria-label={t('home.historyButton')}
+                type="button"
+                onClick={(event) => openSidebar('watchlist', event.currentTarget)}
+                aria-haspopup="dialog"
+                className="home-surface-button inline-flex min-h-11 min-w-11 items-center gap-1.5 rounded-lg px-2.5 text-xs font-medium text-foreground"
               >
-                <svg className="h-5 w-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 6h16M4 12h16M4 18h16" />
-                </svg>
+                <Star className="h-4 w-4 text-primary" aria-hidden="true" />
+                {t('watchlist.title')}
               </button>
-              <div className="relative min-w-0 flex-1">
+              <button
+                type="button"
+                onClick={(event) => openSidebar('history', event.currentTarget)}
+                aria-haspopup="dialog"
+                className="home-surface-button inline-flex min-h-11 min-w-11 items-center gap-1.5 rounded-lg px-2.5 text-xs font-medium text-foreground"
+              >
+                <History className="h-4 w-4" aria-hidden="true" />
+                {t('home.historyButton')}
+              </button>
+            </div>
+          </div>
+          <div className="grid min-w-0 gap-2 lg:grid-cols-[minmax(0,1fr)_auto]">
+            <div
+              role="group"
+              aria-label={t('home.stockAnalysisControls')}
+              className="grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-2 rounded-2xl border border-subtle bg-card/65 p-2 sm:flex"
+            >
+              <div className="relative col-span-2 min-w-0 flex-1">
                 <StockAutocomplete
                   value={query}
                   onChange={setQuery}
@@ -1540,6 +1623,7 @@ const HomePage: React.FC = () => {
                     handleSubmitAnalysis(stockCode, stockName, selectionSource);
                   }}
                   placeholder={t('home.placeholder')}
+                  ariaLabel={t('home.stockSearchLabel')}
                   disabled={isAnalyzing}
                   className={inputError ? 'border-danger/50' : undefined}
                 />
@@ -1596,8 +1680,28 @@ const HomePage: React.FC = () => {
                   ) : null}
                 </div>
               ) : null}
+              <button
+                type="button"
+                onClick={() => handleSubmitAnalysis()}
+                disabled={!query || isAnalyzing}
+                className={`btn-primary flex min-h-10 items-center justify-center gap-1.5 whitespace-nowrap sm:shrink-0 ${analysisSkills.length === 0 ? 'col-span-2' : ''}`}
+              >
+                {isAnalyzing ? (
+                  <>
+                    <svg className="h-3.5 w-3.5 animate-spin" fill="none" viewBox="0 0 24 24">
+                      <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
+                      <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z" />
+                    </svg>
+                    {t('home.analyzing')}
+                  </>
+                ) : t('home.analyze')}
+              </button>
             </div>
-            <div className="flex min-w-0 flex-wrap items-center gap-2.5">
+            <div
+              role="group"
+              aria-label={t('home.marketReview')}
+              className="flex min-w-0 flex-wrap items-center gap-2 rounded-2xl border border-subtle bg-card/40 p-2 sm:flex-nowrap"
+            >
               <MarketReviewRegionSelector
                 value={marketReviewRegionOverride}
                 disabled={isSubmittingMarketReview}
@@ -1625,24 +1729,6 @@ const HomePage: React.FC = () => {
                 <BarChart3 className="h-4 w-4" aria-hidden="true" />
                 {t('home.marketReview')}
               </Button>
-              <button
-                type="button"
-                onClick={() => handleSubmitAnalysis()}
-                disabled={!query || isAnalyzing}
-                className="btn-primary flex h-10 flex-1 items-center justify-center gap-1.5 whitespace-nowrap md:flex-none"
-              >
-                {isAnalyzing ? (
-                  <>
-                    <svg className="h-3.5 w-3.5 animate-spin" fill="none" viewBox="0 0 24 24">
-                      <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
-                      <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z" />
-                    </svg>
-                    {t('home.analyzing')}
-                  </>
-                ) : (
-                  t('home.analyze')
-                )}
-              </button>
             </div>
           </div>
         </header>
@@ -1703,19 +1789,38 @@ const HomePage: React.FC = () => {
           </div>
         ) : null}
 
-        <div className="flex-1 flex min-h-0 overflow-hidden">
-          <div className="hidden min-h-0 w-64 shrink-0 flex-col overflow-hidden pl-4 pb-4 md:flex lg:w-72">
+        <div className="flex-1 flex min-h-0 overflow-hidden gap-3 px-3 pb-3 md:gap-4 md:px-4 md:pb-4">
+          <div className="hidden min-h-0 w-64 shrink-0 flex-col overflow-hidden md:flex lg:w-72 xl:w-80">
             {sidebarContent}
           </div>
 
           {sidebarOpen ? (
-            <div className="fixed inset-0 z-40 md:hidden" onClick={() => setSidebarOpen(false)}>
+            <div className="fixed inset-0 z-40 md:hidden" onClick={closeSidebar}>
               <div className="page-drawer-overlay absolute inset-0" />
               <div
-                className="dashboard-card absolute bottom-0 left-0 top-0 flex w-72 flex-col overflow-hidden !rounded-none !rounded-r-xl p-3 shadow-2xl"
+                ref={sidebarDialogRef}
+                role="dialog"
+                aria-modal="true"
+                aria-labelledby="home-mobile-workspace-title"
+                tabIndex={-1}
+                className="dashboard-card absolute inset-y-0 left-0 flex w-[min(22rem,calc(100vw-1rem))] flex-col gap-3 overflow-hidden !rounded-none !rounded-r-xl bg-card p-3 shadow-2xl"
                 onClick={(event) => event.stopPropagation()}
               >
-                {sidebarContent}
+                <div className="flex shrink-0 items-center justify-between gap-2">
+                  <h2 id="home-mobile-workspace-title" className="text-base font-semibold text-foreground">
+                    {t('home.stockPanelTitle')}
+                  </h2>
+                  <button
+                    ref={sidebarCloseRef}
+                    type="button"
+                    aria-label={t('common.closeDrawer')}
+                    onClick={closeSidebar}
+                    className="home-surface-button flex h-11 w-11 shrink-0 items-center justify-center rounded-lg text-secondary-text"
+                  >
+                    <X className="h-4 w-4" aria-hidden="true" />
+                  </button>
+                </div>
+                <div className="min-h-0 flex-1">{sidebarContent}</div>
               </div>
             </div>
           ) : null}
@@ -1723,7 +1828,8 @@ const HomePage: React.FC = () => {
           <section
             ref={dashboardScrollRef}
             data-testid="home-dashboard-scroll"
-            className="flex-1 min-w-0 min-h-0 overflow-x-auto overflow-y-auto px-3 pb-4 md:px-6 touch-pan-y"
+            aria-label={t('home.reportPanelTitle')}
+            className="min-h-0 min-w-0 flex-1 touch-pan-y overflow-auto rounded-2xl border border-subtle bg-card/40 p-3 md:p-4"
           >
             {marketReviewNotice ? (
               <div className="mb-3">
@@ -1767,73 +1873,76 @@ const HomePage: React.FC = () => {
                 <DashboardStateBlock title={t('home.loadingReport')} loading />
               </div>
             ) : !marketReviewReport && selectedReport ? (
-              <div className={isHistoryTrendOpen ? 'max-w-6xl space-y-4 pb-8' : 'max-w-4xl space-y-4 pb-8'}>
-                <div className="flex flex-wrap items-center justify-end gap-2">
-                  {!isMarketReviewHistoryReport ? (
-                    <>
+              <div className="space-y-3 pb-4">
+                <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
+                  <h2 className="text-sm font-semibold text-foreground">{t('home.reportPanelTitle')}</h2>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {!isMarketReviewHistoryReport ? (
+                      <>
+                        <Button
+                          variant="home-action-ai"
+                          size="sm"
+                          disabled={isAnalyzing || selectedReport.meta.id === undefined}
+                          onClick={handleReanalyze}
+                        >
+                          <svg className="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
+                          </svg>
+                          {t('home.reanalyze')}
+                        </Button>
+                        <Button
+                          variant="home-action-ai"
+                          size="sm"
+                          disabled={selectedReport.meta.id === undefined}
+                          onClick={handleAskFollowUp}
+                        >
+                          <svg className="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8 12h.01M12 12h.01M16 12h.01M21 12c0 4.418-4.03 8-9 8a9.863 9.863 0 01-4.255-.949L3 20l1.395-3.72C3.512 15.042 3 13.574 3 12c0-4.418 4.03-8 9-8s9 3.582 9 8z" />
+                          </svg>
+                          {t('home.askAi')}
+                        </Button>
+                      </>
+                    ) : (
                       <Button
                         variant="home-action-ai"
                         size="sm"
-                        disabled={isAnalyzing || selectedReport.meta.id === undefined}
-                        onClick={handleReanalyze}
+                        disabled={isSubmittingMarketReview}
+                        isLoading={isSubmittingMarketReview}
+                        loadingText={t('home.submitMarketReview')}
+                        onClick={() => void handleTriggerMarketReview()}
                       >
-                        <svg className="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
-                        </svg>
-                        {t('home.reanalyze')}
+                        <BarChart3 className="h-4 w-4" />
+                        {t('home.rerunMarketReview')}
                       </Button>
-                      <Button
-                        variant="home-action-ai"
-                        size="sm"
-                        disabled={selectedReport.meta.id === undefined}
-                        onClick={handleAskFollowUp}
-                      >
-                        <svg className="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8 12h.01M12 12h.01M16 12h.01M21 12c0 4.418-4.03 8-9 8a9.863 9.863 0 01-4.255-.949L3 20l1.395-3.72C3.512 15.042 3 13.574 3 12c0-4.418 4.03-8 9-8s9 3.582 9 8z" />
-                        </svg>
-                        {t('home.askAi')}
-                      </Button>
-                    </>
-                  ) : (
+                    )}
                     <Button
                       variant="home-action-ai"
                       size="sm"
-                      disabled={isSubmittingMarketReview}
-                      isLoading={isSubmittingMarketReview}
-                      loadingText={t('home.submitMarketReview')}
-                      onClick={() => void handleTriggerMarketReview()}
+                      disabled={selectedReport.meta.id === undefined || isHistoryTrendUnavailable}
+                      className={isHistoryTrendOpen ? 'border-primary/70 bg-primary/15 text-primary shadow-glow-cyan' : undefined}
+                      onClick={() => {
+                        if (isHistoryTrendOpen) {
+                          closeHistoryTrend();
+                          return;
+                        }
+                        void openHistoryTrend();
+                      }}
                     >
                       <BarChart3 className="h-4 w-4" />
-                      {t('home.rerunMarketReview')}
+                      {t('home.historyTrend')}
                     </Button>
-                  )}
-                  <Button
-                    variant="home-action-ai"
-                    size="sm"
-                    disabled={selectedReport.meta.id === undefined || isHistoryTrendUnavailable}
-                    className={isHistoryTrendOpen ? 'border-primary/70 bg-primary/15 text-primary shadow-glow-cyan' : undefined}
-                    onClick={() => {
-                      if (isHistoryTrendOpen) {
-                        closeHistoryTrend();
-                        return;
-                      }
-                      void openHistoryTrend();
-                    }}
-                  >
-                    <BarChart3 className="h-4 w-4" />
-                    {t('home.historyTrend')}
-                  </Button>
-                  <Button
-                    variant="home-action-ai"
-                    size="sm"
-                    disabled={selectedReport.meta.id === undefined}
-                    onClick={openMarkdownDrawer}
-                  >
-                    <svg className="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
-                    </svg>
-                    {t('home.fullReport')}
-                  </Button>
+                    <Button
+                      variant="home-action-ai"
+                      size="sm"
+                      disabled={selectedReport.meta.id === undefined}
+                      onClick={openMarkdownDrawer}
+                    >
+                      <svg className="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
+                      </svg>
+                      {t('home.fullReport')}
+                    </Button>
+                  </div>
                 </div>
                 {isHistoryTrendOpen ? (
                   <StockHistoryTrendDrawer

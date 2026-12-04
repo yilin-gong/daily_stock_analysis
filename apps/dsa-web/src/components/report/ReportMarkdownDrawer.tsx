@@ -105,6 +105,7 @@ export const ReportMarkdownDrawer: React.FC<ReportMarkdownDrawerProps> = ({
     <Drawer
       isOpen={isOpen}
       onClose={handleClose}
+      ariaLabel={`${text.fullReport} ${stockCode}`}
       width="max-w-3xl"
       zIndex={100}
       backdropClassName="bg-background/56 backdrop-blur-[2px]"
@@ -121,6 +122,7 @@ export const ReportMarkdownDrawer: React.FC<ReportMarkdownDrawerProps> = ({
       >
         <Suspense fallback={<ReportMarkdownLoadingState message={text.loadingReport} />}>
           <LazyReportMarkdownPanel
+            key={recordId}
             recordId={recordId}
             stockName={stockName}
             stockCode={stockCode}

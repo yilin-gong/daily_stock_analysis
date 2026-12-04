@@ -43,9 +43,11 @@ export interface PortfolioPositionItem {
   valuationCurrency: string;
   priceSource?: 'realtime_quote' | 'history_close' | 'missing' | string;
   priceProvider?: string | null;
+  priceCurrency?: string | null;
   priceDate?: string | null;
   priceStale?: boolean;
   priceAvailable?: boolean;
+  fxAvailable?: boolean;
   dataQuality?: 'ok' | 'partial' | string;
   limitations?: string[];
 }
@@ -175,6 +177,8 @@ export interface PortfolioRiskResponse {
     nearAlert: boolean;
     triggeredCount: number;
     nearCount: number;
+    evaluatedCount?: number;
+    unavailableCount?: number;
     items: PortfolioStopLossItem[];
   };
   decisionSignalRisk?: PortfolioDecisionSignalRiskBlock;

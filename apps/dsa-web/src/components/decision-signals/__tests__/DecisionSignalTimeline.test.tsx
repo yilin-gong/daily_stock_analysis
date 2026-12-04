@@ -1,5 +1,5 @@
 import type React from 'react';
-import { fireEvent, render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, within } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import { UiLanguageProvider } from '../../../contexts/UiLanguageContext';
 import type { DecisionSignalItem } from '../../../types/decisionSignals';
@@ -140,6 +140,20 @@ describe('DecisionSignalTimeline helpers', () => {
 });
 
 describe('DecisionSignalTimeline', () => {
+  it('offers a native list disclosure with focusable signal buttons', () => {
+    const { onSelect } = renderTimeline({ selectedId: baseSignal.id });
+    const disclosure = screen.getByText('按列表查看时间线');
+    const list = disclosure.closest('details');
+    expect(list).not.toBeNull();
+    fireEvent.click(disclosure);
+    const button = within(list!).getByRole('button');
+    expect(button).toHaveAttribute('aria-pressed', 'true');
+    button.focus();
+    expect(button).toHaveFocus();
+    fireEvent.click(button);
+    expect(onSelect).toHaveBeenCalledWith(baseSignal);
+  });
+
   it('shows truncated warning and opens a selected point', () => {
     const { onSelect } = renderTimeline({ truncated: true });
 

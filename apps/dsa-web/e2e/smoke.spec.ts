@@ -82,6 +82,7 @@ test.describe('web smoke', () => {
     await expect(stockInput).toBeVisible({ timeout: 10_000 });
     await expect(page.getByRole('link', { name: '首页' })).toBeVisible();
     await expect(page.getByRole('link', { name: '问股' })).toBeVisible();
+    await page.getByRole('button', { name: '历史', exact: true }).click();
     await expect(page.getByText('历史分析')).toBeVisible();
 
     await stockInput.fill('600519');

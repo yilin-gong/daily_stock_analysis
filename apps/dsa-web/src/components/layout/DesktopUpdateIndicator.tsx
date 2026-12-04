@@ -1,5 +1,5 @@
 import type React from 'react';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { Download, RefreshCw } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { useUiLanguage } from '../../contexts/UiLanguageContext';
@@ -8,6 +8,7 @@ import { useDesktopUpdate } from '../../hooks/useDesktopUpdate';
 import { cn } from '../../utils/cn';
 import { Button } from '../common/Button';
 import { StatusDot } from '../common/StatusDot';
+import { Tooltip } from '../common/Tooltip';
 
 export const DesktopUpdateIndicator: React.FC = () => {
   const { t } = useUiLanguage();
@@ -24,6 +25,7 @@ export const DesktopUpdateIndicator: React.FC = () => {
     installDownloadedUpdate,
   } = useDesktopUpdate();
   const [open, setOpen] = useState(false);
+  const descriptionId = useId();
   const containerRef = useRef<HTMLDivElement | null>(null);
   const status = state?.status;
   const busy = isBusy;
@@ -69,6 +71,8 @@ export const DesktopUpdateIndicator: React.FC = () => {
 
   return (
     <div className="relative" ref={containerRef}>
+      <span id={descriptionId} className="sr-only">{tooltip}</span>
+      <Tooltip content={tooltip} side="bottom">
       <button
         type="button"
         className={cn(
@@ -76,9 +80,9 @@ export const DesktopUpdateIndicator: React.FC = () => {
           open ? 'border-border text-foreground' : '',
         )}
         aria-label={t('layout.desktopUpdateEntry')}
+        aria-describedby={descriptionId}
         aria-expanded={open}
         aria-haspopup="dialog"
-        title={tooltip}
         onClick={() => setOpen((current) => !current)}
       >
         {busy ? (
@@ -96,6 +100,7 @@ export const DesktopUpdateIndicator: React.FC = () => {
           />
         ) : null}
       </button>
+      </Tooltip>
 
       {open ? (
         <div

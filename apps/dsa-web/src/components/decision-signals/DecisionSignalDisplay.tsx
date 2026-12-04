@@ -58,6 +58,20 @@ const OUTCOME_VARIANTS: Record<DecisionSignalOutcomeValue, BadgeVariant> = {
   neutral: 'warning',
 };
 
+const OUTCOME_REASON_KEYS: Record<string, UiTextKey> = {
+  window_not_due: 'decisionSignals.outcomeReason.waiting',
+  missing_anchor_price: 'decisionSignals.outcomeReason.anchorPrice',
+  invalid_anchor_price: 'decisionSignals.outcomeReason.anchorPrice',
+  insufficient_forward_bars: 'decisionSignals.outcomeReason.forwardPrices',
+  missing_end_close: 'decisionSignals.outcomeReason.forwardPrices',
+  invalid_end_close: 'decisionSignals.outcomeReason.forwardPrices',
+  trading_calendar_unavailable: 'decisionSignals.outcomeReason.calendar',
+  anchor_not_trading_session: 'decisionSignals.outcomeReason.nonTradingDay',
+  non_directional_action: 'decisionSignals.outcomeReason.direction',
+  unsupported_horizon: 'decisionSignals.outcomeReason.horizon',
+  missing_anchor_date: 'decisionSignals.outcomeReason.anchorDate',
+};
+
 const LOCALE_BY_LANGUAGE: Record<UiLanguage, string> = {
   zh: 'zh-CN',
   en: 'en-US',
@@ -420,7 +434,12 @@ export const DecisionSignalDetails: React.FC<DecisionSignalDetailsProps> = ({
                 <div className="mt-3 grid gap-2 sm:grid-cols-3">
                   <DetailRow label={t('decisionSignals.returnPct')} value={formatPercent(outcome.stockReturnPct)} />
                   <DetailRow label={t('decisionSignals.directionExpected')} value={outcome.directionExpected || '-'} />
-                  <DetailRow label={t('decisionSignals.unableReason')} value={outcome.unableReason || '-'} />
+                  {outcome.unableReason ? (
+                    <DetailRow
+                      label={t('decisionSignals.unableReason')}
+                      value={t(OUTCOME_REASON_KEYS[outcome.unableReason] ?? 'decisionSignals.outcome.unable')}
+                    />
+                  ) : null}
                 </div>
               </div>
             ))}

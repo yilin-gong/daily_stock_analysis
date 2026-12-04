@@ -1,5 +1,5 @@
 import type React from 'react';
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import type { ParsedApiError } from '../../api/error';
 import { getParsedApiError } from '../../api/error';
 import { ApiErrorAlert, Card } from '../common';
@@ -16,57 +16,60 @@ interface ReportNewsProps {
 
 const NEWS_SOURCE_TEXT = {
   zh: {
-    sourceLabel: '相关资讯/后续检索',
-    sourceHint: '来源：报告页补充资讯；是否用于分析以输入数据块为准。',
+    sourceLabel: '已保存',
+    sourceHint: '显示与本次报告关联的资讯。分析使用的内容见输入数据块。',
+    reload: '重新读取',
+    empty: '这份报告没有保存相关资讯。',
   },
   en: {
-    sourceLabel: 'Related news / follow-up retrieval',
-    sourceHint: 'Source: supplemental report-page news; analysis input is shown in Input Blocks.',
+    sourceLabel: 'Saved',
+    sourceHint: 'Shows news linked to this report. See Input Blocks for the evidence used in the analysis.',
+    reload: 'Reload saved news',
+    empty: 'No related news was saved with this report.',
   },
   ko: {
-    sourceLabel: '관련 뉴스 / 후속 검색',
-    sourceHint: '출처: 리포트 페이지 보충 뉴스이며, 분석 사용 여부는 입력 데이터 블록 기준입니다.',
+    sourceLabel: '저장됨',
+    sourceHint: '이 리포트에 연결된 뉴스를 표시합니다. 분석에 사용한 자료는 입력 데이터 블록에서 확인할 수 있습니다.',
+    reload: '저장된 뉴스 다시 불러오기',
+    empty: '이 리포트에 저장된 관련 뉴스가 없습니다.',
   },
 } as const;
 
 /**
  * 资讯区组件 - 终端风格
  */
-export const ReportNews: React.FC<ReportNewsProps> = ({ recordId, limit = 8, language = 'zh' }) => {
+export const ReportNews: React.FC<ReportNewsProps> = ({ recordId, limit = 8, language = 'zh' }) => (
+  recordId ? <ReportNewsPanel key={`${recordId}:${limit}`} recordId={recordId} limit={limit} language={language} /> : null
+);
+
+function ReportNewsPanel({ recordId, limit, language }: Required<ReportNewsProps>) {
   const reportLanguage = normalizeReportLanguage(language);
   const text = getReportText(reportLanguage);
   const sourceText = NEWS_SOURCE_TEXT[reportLanguage];
-  const [isLoading, setIsLoading] = useState(false);
+  const [isLoading, setIsLoading] = useState(true);
   const [items, setItems] = useState<NewsIntelItem[]>([]);
   const [error, setError] = useState<ParsedApiError | null>(null);
+  const requestGeneration = useRef(0);
 
   const fetchNews = useCallback(async () => {
-    if (!recordId) return;
+    const generation = ++requestGeneration.current;
     setIsLoading(true);
     setError(null);
 
     try {
       const response = await historyApi.getNews(recordId, limit);
-      setItems(response.items || []);
+      if (generation === requestGeneration.current) setItems(response.items || []);
     } catch (err) {
-      setError(getParsedApiError(err));
+      if (generation === requestGeneration.current) setError(getParsedApiError(err));
     } finally {
-      setIsLoading(false);
+      if (generation === requestGeneration.current) setIsLoading(false);
     }
   }, [recordId, limit]);
 
   useEffect(() => {
-    setItems([]);
-    setError(null);
-
-    if (recordId) {
-      fetchNews();
-    }
-  }, [recordId, fetchNews]);
-
-  if (!recordId) {
-    return null;
-  }
+    void fetchNews();
+    return () => { requestGeneration.current += 1; };
+  }, [fetchNews]);
 
   return (
     <Card variant="bordered" padding="md" className="home-panel-card">
@@ -84,10 +87,10 @@ export const ReportNews: React.FC<ReportNewsProps> = ({ recordId, limit = 8, lan
             <button
               type="button"
               onClick={() => void fetchNews()}
-              className="home-accent-link text-xs"
-              aria-label={text.refresh}
+              disabled={isLoading}
+              className="home-accent-link min-h-8 text-xs disabled:opacity-65"
             >
-              {text.refresh}
+              {sourceText.reload}
             </button>
           </div>
         )}
@@ -105,7 +108,7 @@ export const ReportNews: React.FC<ReportNewsProps> = ({ recordId, limit = 8, lan
         />
       )}
 
-      {isLoading && !error && (
+      {isLoading && items.length === 0 && (
         <DashboardStateBlock
           compact
           loading
@@ -117,7 +120,7 @@ export const ReportNews: React.FC<ReportNewsProps> = ({ recordId, limit = 8, lan
         <DashboardStateBlock
           compact
           title={text.noNews}
-          description={text.noNewsDescription}
+          description={sourceText.empty}
           icon={(
             <svg className="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M19 14l-7-7m0 0l-7 7m7-7v18" />
@@ -126,8 +129,8 @@ export const ReportNews: React.FC<ReportNewsProps> = ({ recordId, limit = 8, lan
         />
       )}
 
-      {!isLoading && !error && items.length > 0 && (
-        <div className="space-y-3 text-left">
+      {items.length > 0 && (
+        <div aria-busy={isLoading} className="space-y-3 text-left">
           {items.map((item, index) => (
             <div
               key={`${item.title}-${index}`}
@@ -150,7 +153,7 @@ export const ReportNews: React.FC<ReportNewsProps> = ({ recordId, limit = 8, lan
                     target="_blank"
                     rel="noopener noreferrer"
                     className="home-accent-pill-link shrink-0 whitespace-nowrap px-2.5 py-1 text-xs"
-                    aria-label={text.openLink}
+                    aria-label={`${text.openLink} ${item.title}`}
                   >
                     {text.openLink}
                     <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -171,4 +174,4 @@ export const ReportNews: React.FC<ReportNewsProps> = ({ recordId, limit = 8, lan
       )}
     </Card>
   );
-};
+}

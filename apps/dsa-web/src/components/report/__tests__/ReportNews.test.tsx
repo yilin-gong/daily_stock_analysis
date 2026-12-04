@@ -29,13 +29,13 @@ describe('ReportNews', () => {
     const { container } = render(<ReportNews recordId={1} />);
 
     expect(await screen.findByText('茅台发布最新经营数据')).toBeInTheDocument();
-    expect(screen.getByRole('link', { name: '跳转' })).toHaveAttribute('href', 'https://example.com/news');
-    expect(screen.getByText('相关资讯/后续检索')).toBeVisible();
-    expect(screen.getByText('来源：报告页补充资讯；是否用于分析以输入数据块为准。')).toBeVisible();
+    expect(screen.getByRole('link', { name: '跳转 茅台发布最新经营数据' })).toHaveAttribute('href', 'https://example.com/news');
+    expect(screen.getByText('已保存')).toBeVisible();
+    expect(screen.getByText('显示与本次报告关联的资讯。分析使用的内容见输入数据块。')).toBeVisible();
     expect(container.querySelector('.home-panel-card')).toBeTruthy();
     expect(container.querySelector('.home-subpanel')).toBeTruthy();
 
-    fireEvent.click(screen.getByRole('button', { name: '刷新' }));
+    fireEvent.click(screen.getByRole('button', { name: '重新读取' }));
 
     await waitFor(() => {
       expect(historyApi.getNews).toHaveBeenCalledTimes(2);
@@ -51,7 +51,7 @@ describe('ReportNews', () => {
     render(<ReportNews recordId={1} />);
 
     expect(await screen.findByText('暂无相关资讯')).toBeInTheDocument();
-    expect(screen.getByText('可稍后刷新以获取最新资讯。')).toBeInTheDocument();
+    expect(screen.getByText('这份报告没有保存相关资讯。')).toBeInTheDocument();
   });
 
   it('localizes the empty state description for english reports', async () => {
@@ -63,8 +63,8 @@ describe('ReportNews', () => {
     render(<ReportNews recordId={1} language="en" />);
 
     expect(await screen.findByText('No related news')).toBeInTheDocument();
-    expect(screen.getByText('Refresh later to check for the latest updates.')).toBeInTheDocument();
-    expect(screen.getByText('Related news / follow-up retrieval')).toBeVisible();
+    expect(screen.getByText('No related news was saved with this report.')).toBeInTheDocument();
+    expect(screen.getByText('Saved')).toBeVisible();
   });
 
   it('renders the error state and supports retry', async () => {
@@ -88,5 +88,21 @@ describe('ReportNews', () => {
     fireEvent.click(screen.getByRole('button', { name: '重试' }));
 
     expect(await screen.findByText('重试成功')).toBeInTheDocument();
+  });
+
+  it('ignores news that resolves after switching to a different report', async () => {
+    const response = (title: string) => ({ total: 1, items: [{ title, snippet: '', url: 'https://example.com/news' }] });
+    let finishFirst!: (value: ReturnType<typeof response>) => void;
+    vi.mocked(historyApi.getNews)
+      .mockReturnValueOnce(new Promise((resolve) => { finishFirst = resolve; }))
+      .mockResolvedValueOnce(response('当前报告资讯'));
+
+    const { rerender } = render(<ReportNews recordId={1} />);
+    rerender(<ReportNews recordId={2} />);
+    expect(await screen.findByText('当前报告资讯')).toBeInTheDocument();
+
+    finishFirst(response('第一份报告的延迟资讯'));
+    await waitFor(() => expect(screen.getByText('当前报告资讯')).toBeInTheDocument());
+    expect(screen.queryByText('第一份报告的延迟资讯')).not.toBeInTheDocument();
   });
 });

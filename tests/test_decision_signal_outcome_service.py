@@ -6,11 +6,16 @@ from __future__ import annotations
 import json
 import os
 from datetime import date, datetime
+from types import SimpleNamespace
 
+import pandas as pd
 import pytest
+import yfinance
 
 from src.config import Config
+from src.core.trading_calendar import MarketPhase
 from src.services.decision_signal_outcome_service import DecisionSignalOutcomeService
+from src.services import decision_signal_us_prices
 from src.storage import DatabaseManager, DecisionSignalOutcomeRecord, DecisionSignalRecord, StockDaily
 
 
@@ -181,6 +186,92 @@ def _set_outcome_updated_at(
         )
         row.created_at = updated_at
         row.updated_at = updated_at
+
+
+def _set_us_review_session(monkeypatch, completed: date) -> None:
+    monkeypatch.setenv("DSA_US_SIGNAL_OUTCOME_REFILL_ENABLED", "true")
+    monkeypatch.setattr(
+        decision_signal_us_prices,
+        "build_market_phase_context",
+        lambda **_: SimpleNamespace(phase=MarketPhase.POSTMARKET, effective_daily_bar_date=completed, warnings=[]),
+    )
+
+
+def test_us_review_only_evaluates_the_exact_mature_window_from_one_source(isolated_db, monkeypatch) -> None:
+    _set_us_review_session(monkeypatch, date(2024, 1, 10))
+    signal_id = _add_signal(
+        isolated_db, code="BRK.B", market="us", session_date="2024-01-05", horizon="3d",
+    )
+    with isolated_db.session_scope() as session:
+        session.add(StockDaily(code="BRK.B", date=date(2024, 1, 5), close=200))
+    downloads = []
+
+    def history(**kwargs):
+        downloads.append(kwargs)
+        dates = pd.DatetimeIndex(["2024-01-05", "2024-01-06", "2024-01-08", "2024-01-09", "2024-01-10", "2024-01-11"])
+        prices = [100, 500, 103, 105, 107, 600]
+        return pd.DataFrame({"Close": prices, "High": prices, "Low": prices}, index=dates)
+
+    def make_ticker(symbol):
+        assert symbol == "BRK-B"
+        return SimpleNamespace(history=history)
+
+    monkeypatch.setattr(yfinance, "Ticker", make_ticker)
+    service = DecisionSignalOutcomeService(db_manager=isolated_db)
+    outcome = service.run_outcomes(signal_id=signal_id)["items"][0]
+    assert outcome["horizon"] == "3d"
+    assert outcome["eval_status"] == "completed"
+    assert outcome["start_price"] == 100
+    assert outcome["end_close"] == 107
+    assert outcome["max_high"] == 107
+    assert len(downloads) == 1
+    assert downloads[0]["end"] == "2024-01-11"
+    assert service.stock_repo.get_daily_on_date(code="BRK.B", target_date=date(2024, 1, 5)).close == 200
+
+
+def test_us_review_waits_for_the_session_close_and_retries_when_due(isolated_db, monkeypatch) -> None:
+    _set_us_review_session(monkeypatch, date(2024, 1, 9))
+    signal_id = _add_signal(isolated_db, code="AAPL", market="us", session_date="2024-01-05", horizon="3d")
+    # An already-present or partial bar on the current trading date must not
+    # turn a waiting signal into a completed result.
+    with isolated_db.session_scope() as session:
+        for day, close in [(5, 100), (8, 102), (9, 103), (10, 106)]:
+            session.add(StockDaily(code="AAPL", date=date(2024, 1, day), close=close))
+
+    def unexpected_provider(_):
+        pytest.fail("The waiting or fully cached signal should not request Yahoo Finance")
+
+    monkeypatch.setattr(yfinance, "Ticker", unexpected_provider)
+    service = DecisionSignalOutcomeService(db_manager=isolated_db)
+    waiting = service.run_outcomes(signal_id=signal_id)["items"][0]
+    assert waiting["eval_status"] == "unable"
+    assert waiting["unable_reason"] == "window_not_due"
+    _set_us_review_session(monkeypatch, date(2024, 1, 10))
+    completed = service.run_outcomes(signal_id=signal_id)["items"][0]
+    assert completed["eval_status"] == "completed"
+    assert completed["end_close"] == 106
+
+
+def test_us_review_never_shifts_a_missing_session_and_caps_yahoo_refills(isolated_db, monkeypatch) -> None:
+    _set_us_review_session(monkeypatch, date(2024, 1, 12))
+    codes = ["AAPL", "MSFT", "META", "NVDA"]
+    for code in codes:
+        _add_signal(isolated_db, code=code, market="us", session_date="2024-01-05", horizon="3d")
+    with isolated_db.session_scope() as session:
+        for code in codes:
+            for day in [5, 8, 10, 11]:
+                session.add(StockDaily(code=code, date=date(2024, 1, day), close=100 + day))
+    downloads = []
+
+    def make_ticker(symbol):
+        downloads.append(symbol)
+        return SimpleNamespace(history=lambda **_: pd.DataFrame())
+
+    monkeypatch.setattr(yfinance, "Ticker", make_ticker)
+    outcomes = DecisionSignalOutcomeService(db_manager=isolated_db).run_outcomes(market="us")["items"]
+    assert len(outcomes) == 4
+    assert {row["unable_reason"] for row in outcomes} == {"insufficient_forward_bars"}
+    assert len(set(downloads)) == 3
 
 
 def test_run_outcomes_evaluates_supported_horizons_and_stats(isolated_db) -> None:

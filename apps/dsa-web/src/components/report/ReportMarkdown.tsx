@@ -1,6 +1,7 @@
 import type React from 'react';
 import { useCallback, useState } from 'react';
 import type { ReportLanguage } from '../../types/analysis';
+import { getReportText } from '../../utils/reportLanguage';
 import { Drawer } from '../common/Drawer';
 import { ReportMarkdownPanel } from './ReportMarkdownPanel';
 
@@ -34,6 +35,7 @@ export const ReportMarkdown: React.FC<ReportMarkdownProps> = ({
     <Drawer
       isOpen={isOpen}
       onClose={handleClose}
+      ariaLabel={`${getReportText(reportLanguage).fullReport} ${stockCode}`}
       width="max-w-3xl"
       zIndex={100}
       backdropClassName="bg-background/56 backdrop-blur-[2px]"

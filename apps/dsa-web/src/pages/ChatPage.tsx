@@ -2,11 +2,12 @@ import React, { useState, useRef, useEffect, useCallback } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import Markdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
-import { ChevronDown, SlidersHorizontal } from 'lucide-react';
+import { ChevronDown, SlidersHorizontal, X } from 'lucide-react';
 import { cn } from '../utils/cn';
 import { agentApi } from '../api/agent';
 import { systemConfigApi } from '../api/systemConfig';
 import { ApiErrorAlert, Badge, Button, ConfirmDialog, EmptyState, InlineAlert, ScrollArea, Tooltip } from '../components/common';
+import { useModalFocus } from '../components/common/useModalFocus';
 import { createParsedApiError, getParsedApiError } from '../api/error';
 import type { AgentStatusResponse, SkillInfo } from '../api/agent';
 import { DashboardStateBlock } from '../components/dashboard';
@@ -33,21 +34,22 @@ import {
 } from '../utils/stockCode';
 import { useStockIndex } from '../hooks/useStockIndex';
 import { useUiLanguage } from '../contexts/UiLanguageContext';
+import type { UiTextKey } from '../i18n/uiText';
 
 // Quick question examples shown on empty state
 type ActiveStockContext = Pick<ChatFollowUpContext, 'stock_code' | 'stock_name'>;
 
 const QUICK_QUESTIONS: Array<{
-  label: string;
+  labelKey: UiTextKey;
   skill: string;
   stockContext?: ActiveStockContext;
 }> = [
-  { label: '用缠论分析茅台', skill: 'chan_theory', stockContext: { stock_code: '600519', stock_name: '贵州茅台' } },
-  { label: '波浪理论看宁德时代', skill: 'wave_theory', stockContext: { stock_code: '300750', stock_name: '宁德时代' } },
-  { label: '分析比亚迪趋势', skill: 'bull_trend', stockContext: { stock_code: '002594', stock_name: '比亚迪' } },
-  { label: '用箱体震荡分析 A 股中芯国际 688981', skill: 'box_oscillation', stockContext: { stock_code: '688981', stock_name: '中芯国际' } },
-  { label: '分析腾讯 hk00700', skill: 'bull_trend', stockContext: { stock_code: 'HK00700', stock_name: '腾讯控股' } },
-  { label: '用情绪周期分析东方财富', skill: 'emotion_cycle', stockContext: { stock_code: '300059', stock_name: '东方财富' } },
+  { labelKey: 'chat.quickMoutai', skill: 'chan_theory', stockContext: { stock_code: '600519', stock_name: '贵州茅台' } },
+  { labelKey: 'chat.quickCatl', skill: 'wave_theory', stockContext: { stock_code: '300750', stock_name: '宁德时代' } },
+  { labelKey: 'chat.quickByd', skill: 'bull_trend', stockContext: { stock_code: '002594', stock_name: '比亚迪' } },
+  { labelKey: 'chat.quickSmic', skill: 'box_oscillation', stockContext: { stock_code: '688981', stock_name: '中芯国际' } },
+  { labelKey: 'chat.quickTencent', skill: 'bull_trend', stockContext: { stock_code: 'HK00700', stock_name: '腾讯控股' } },
+  { labelKey: 'chat.quickEastMoney', skill: 'emotion_cycle', stockContext: { stock_code: '300059', stock_name: '东方财富' } },
 ];
 
 const MAX_SELECTED_SKILLS = 3;
@@ -81,7 +83,7 @@ const getPipelineBudgetSkippedLabel = (step: ProgressStep): string => {
 };
 
 const ChatPage: React.FC = () => {
-  const { t } = useUiLanguage();
+  const { language, t } = useUiLanguage();
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   const [input, setInput] = useState('');
@@ -126,9 +128,20 @@ const ChatPage: React.FC = () => {
   const shouldStickToBottomRef = useRef(true);
   const pendingScrollBehaviorRef = useRef<ScrollBehavior>('auto');
   const agentStatusRequestIdRef = useRef(0);
+  const historyDialogRef = useRef<HTMLDivElement>(null);
+  const historyCloseRef = useRef<HTMLButtonElement>(null);
+  useModalFocus(sidebarOpen, historyDialogRef, () => setSidebarOpen(false), historyCloseRef);
 
-  // Get localized text (default to Chinese)
-  const text = getReportText('zh');
+  const text = getReportText(language);
+
+  useEffect(() => {
+    if (!sidebarOpen) return;
+    const closeDesktopHistory = () => {
+      if (window.innerWidth >= 768) setSidebarOpen(false);
+    };
+    window.addEventListener('resize', closeDesktopHistory);
+    return () => window.removeEventListener('resize', closeDesktopHistory);
+  }, [sidebarOpen]);
 
   // Cleanup timers on unmount
   useEffect(() => {
@@ -147,8 +160,8 @@ const ChatPage: React.FC = () => {
 
   // Set page title
   useEffect(() => {
-    document.title = '问股 - DSA';
-  }, []);
+    document.title = `${t('layout.route.chat.title')} - DSA`;
+  }, [t]);
 
   useEffect(() => {
     isMountedRef.current = true;
@@ -415,7 +428,16 @@ const ChatPage: React.FC = () => {
   );
 
   const availableSkillIds = new Set(skills.map((skill) => skill.id));
-  const quickQuestions = QUICK_QUESTIONS.filter((question) => availableSkillIds.size === 0 || availableSkillIds.has(question.skill));
+  const isCodexCli = agentStatus?.backend === 'codex_cli';
+  const quickQuestions = isCodexCli
+    ? [
+        { label: t('chat.quickUsNews'), skill: null, stockContext: { stock_code: 'AAPL', stock_name: 'Apple' } },
+        { label: t('chat.quickUsEarnings'), skill: null, stockContext: { stock_code: 'NVDA', stock_name: 'NVIDIA' } },
+        { label: t('chat.quickUsPrice'), skill: null, stockContext: { stock_code: 'MSFT', stock_name: 'Microsoft' } },
+      ]
+    : QUICK_QUESTIONS
+      .filter((question) => availableSkillIds.size === 0 || availableSkillIds.has(question.skill))
+      .map(({ labelKey, ...question }) => ({ ...question, label: t(labelKey) }));
   const selectedSkillIdSet = new Set(selectedSkillIds);
   const skillLimitReached = selectedSkillIds.length >= MAX_SELECTED_SKILLS;
   const agentConfirmedUnavailable = Boolean(agentStatus && !agentStatus.available);
@@ -572,7 +594,7 @@ const ChatPage: React.FC = () => {
       const usedSkillIds = normalizeSelectedSkillIds(
         requestedSkillIds ?? selectedSkillIds,
       );
-      const usedSkillNames = usedSkillIds.length > 0 ? getSkillNames(usedSkillIds) : ['通用'];
+      const usedSkillNames = isCodexCli ? [] : usedSkillIds.length > 0 ? getSkillNames(usedSkillIds) : [t('chat.generalSkill')];
       // Only report/shortcut hints accompany this request. Ordinary follow-ups
       // rely on the server's accepted state, not a replay or a client-selected fact.
       const contextForSend = overrideStockContext ?? followUpContextRef.current ?? undefined;
@@ -598,19 +620,20 @@ const ChatPage: React.FC = () => {
         },
       });
     },
-    [agentAvailable, agentStatus, getSkillNames, input, loading, normalizeSelectedSkillIds, requestScrollToBottom, selectedSkillIds, sessionId, sessionSelectedSkillIds, startStream],
+    [agentAvailable, agentStatus, getSkillNames, input, isCodexCli, loading, normalizeSelectedSkillIds, requestScrollToBottom, selectedSkillIds, sessionId, sessionSelectedSkillIds, startStream, t],
   );
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
-    if (e.key === 'Enter' && !e.shiftKey) {
+    if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing && e.keyCode !== 229) {
       e.preventDefault();
       handleSend();
     }
   };
 
-  const handleQuickQuestion = (q: (typeof QUICK_QUESTIONS)[0]) => {
-    setSelectedSkillIds([q.skill]);
-    handleSend(q.label, [q.skill], q.stockContext);
+  const handleQuickQuestion = (q: (typeof quickQuestions)[number]) => {
+    const selected = q.skill ? [q.skill] : [];
+    setSelectedSkillIds(selected);
+    handleSend(q.label, selected, q.stockContext);
   };
 
   const showSendFeedback = useCallback((nextToast: { type: 'success' | 'error'; message: string }, durationMs: number) => {
@@ -670,13 +693,13 @@ const ChatPage: React.FC = () => {
   }, []);
 
   const getCurrentStage = (steps: ProgressStep[]): string => {
-    if (steps.length === 0) return '正在连接...';
+    if (steps.length === 0) return t('chat.progressConnecting');
     const last = steps[steps.length - 1];
-    if (last.type === 'thinking') return last.message || 'AI 正在思考...';
+    if (last.type === 'thinking') return last.message || t('chat.progressThinking');
     if (last.type === 'tool_start')
       return `${last.display_name || last.tool}...`;
     if (last.type === 'tool_done')
-      return `${last.display_name || last.tool} 完成`;
+      return t('chat.progressToolDone', { tool: last.display_name || last.tool || '' });
     if (last.type === 'stage_start')
       return last.message || `Starting ${last.stage || 'stage'}...`;
     if (last.type === 'stage_done')
@@ -686,8 +709,8 @@ const ChatPage: React.FC = () => {
     if (last.type === 'pipeline_budget_skipped')
       return getPipelineBudgetSkippedLabel(last);
     if (last.type === 'generating')
-      return last.message || '正在生成最终分析...';
-    return '处理中...';
+      return last.message || t('chat.progressGenerating');
+    return t('chat.progressWorking');
   };
 
   const renderThinkingBlock = (msg: Message) => {
@@ -698,11 +721,12 @@ const ChatPage: React.FC = () => {
       (sum, s) => sum + (s.duration || 0),
       0,
     );
-    const summary = `${toolSteps.length} 个工具调用 · ${totalDuration.toFixed(1)}s`;
+    const summary = t('chat.toolCallSummary', { count: toolSteps.length, duration: totalDuration.toFixed(1) });
 
     return (
       <button
         onClick={() => toggleThinking(msg.id)}
+        aria-expanded={isExpanded}
         className="flex items-center gap-2 text-xs text-muted-text hover:text-secondary-text transition-colors mb-2 w-full text-left"
       >
         <svg
@@ -719,7 +743,7 @@ const ChatPage: React.FC = () => {
           />
         </svg>
         <span className="flex items-center gap-1.5">
-          <span className="opacity-60">思考过程</span>
+          <span className="opacity-60">{t('chat.thinkingDetails')}</span>
           <span className="text-muted-text/50">·</span>
           <span className="opacity-50">{summary}</span>
         </span>
@@ -782,20 +806,21 @@ const ChatPage: React.FC = () => {
     </div>
   );
 
-  const sidebarContent = (
+  const renderSidebar = (mobile: boolean) => (
     <>
       <div className="flex items-center justify-between border-b border-white/5 bg-white/2 p-3.5">
         <h2 className="text-sm font-semibold text-cyan uppercase tracking-[0.2em] flex items-center gap-2">
           <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z" />
           </svg>
-          历史对话
+          {t('chat.historyTitle')}
         </h2>
-        <button
-          onClick={handleStartNewChat}
-          className="rounded-lg p-1.5 text-muted-text transition-all hover:bg-white/10 hover:text-foreground"
-          aria-label="开启新对话"
-        >
+        <div className="flex shrink-0 items-center gap-1">
+          <button
+            onClick={handleStartNewChat}
+            className="inline-flex h-11 w-11 items-center justify-center rounded-lg text-muted-text transition-all hover:bg-white/10 hover:text-foreground"
+            aria-label={t('chat.newConversation')}
+          >
           <svg
             className="w-4 h-4"
             fill="none"
@@ -809,21 +834,33 @@ const ChatPage: React.FC = () => {
               d="M12 4v16m8-8H4"
             />
           </svg>
-        </button>
+          </button>
+          {mobile && (
+            <button
+              ref={historyCloseRef}
+              type="button"
+              className="inline-flex h-11 w-11 items-center justify-center rounded-lg text-muted-text hover:bg-hover hover:text-foreground"
+              aria-label={t('common.close')}
+              onClick={() => setSidebarOpen(false)}
+            >
+              <X className="h-5 w-5" aria-hidden="true" />
+            </button>
+          )}
+        </div>
       </div>
       <ScrollArea testId="chat-session-list-scroll" viewportClassName="p-3">
         {sessionsLoading ? (
           <DashboardStateBlock
             loading
             compact
-            title="加载对话中..."
+            title={t('chat.historyLoading')}
             className="rounded-2xl border border-dashed border-border/50 bg-surface/30"
           />
         ) : sessions.length === 0 ? (
           <DashboardStateBlock
             compact
-            title="暂无历史对话"
-            description="开始提问后，这里会保留会话记录。"
+            title={t('chat.historyEmpty')}
+            description={t('chat.historyEmptyDescription')}
             className="rounded-2xl border border-dashed border-border/50 bg-surface/30"
           />
         ) : (
@@ -834,7 +871,7 @@ const ChatPage: React.FC = () => {
                   type="button"
                   onClick={() => handleSwitchSession(s.session_id)}
                   className={`session-item ${s.session_id === sessionId ? 'active' : ''}`}
-                  aria-label={`切换到对话 ${s.title}`}
+                  aria-label={t('chat.switchConversation', { title: s.title })}
                   aria-current={s.session_id === sessionId ? 'page' : undefined}
                 >
                   <div className="indicator" />
@@ -842,13 +879,13 @@ const ChatPage: React.FC = () => {
                     <span className="title">{s.title}</span>
                     <div className="mt-0.5 flex items-center gap-2">
                       <span className="meta">
-                        {s.message_count} 条对话
+                        {t('chat.conversationMessages', { count: s.message_count })}
                       </span>
                       {s.last_active && (
                         <>
                           <span className="separator" />
                           <span className="meta">
-                            {new Date(s.last_active).toLocaleDateString('zh-CN', { month: 'short', day: 'numeric' })}
+                            {new Date(s.last_active).toLocaleDateString(language === 'zh' ? 'zh-CN' : 'en-US', { month: 'short', day: 'numeric' })}
                           </span>
                         </>
                       )}
@@ -858,10 +895,11 @@ const ChatPage: React.FC = () => {
                 <button
                   type="button"
                   className="delete-btn"
-                  onClick={() => {
+                  onClick={(event) => {
+                    event.currentTarget.focus();
                     setDeleteConfirmId(s.session_id);
                   }}
-                  aria-label={`删除对话 ${s.title}`}
+                  aria-label={t('chat.deleteConversation', { title: s.title })}
                 >
                   <svg
                     className="w-3.5 h-3.5"
@@ -887,7 +925,7 @@ const ChatPage: React.FC = () => {
 
   const selectedSkillSummary = selectedSkillIds.length > 0
     ? getSkillNames(selectedSkillIds).join('、')
-    : '通用分析';
+    : t('chat.generalAnalysis');
 
   return (
     <div
@@ -896,7 +934,7 @@ const ChatPage: React.FC = () => {
     >
       {/* Desktop sidebar */}
       <div className="hidden h-full w-64 flex-shrink-0 flex-col overflow-hidden rounded-[1.25rem] border border-white/8 bg-card/82 shadow-soft-card md:flex">
-        {sidebarContent}
+        {renderSidebar(false)}
       </div>
 
       {/* Mobile sidebar overlay */}
@@ -907,10 +945,15 @@ const ChatPage: React.FC = () => {
         >
           <div className="page-drawer-overlay absolute inset-0" />
           <div
+            ref={historyDialogRef}
+            role="dialog"
+            aria-modal="true"
+            aria-label={t('chat.historyTitle')}
+            tabIndex={-1}
             className="absolute left-0 top-0 bottom-0 w-72 flex flex-col glass-card overflow-hidden border-r border-white/10 bg-card/90 shadow-2xl"
             onClick={(e) => e.stopPropagation()}
           >
-            {sidebarContent}
+            {renderSidebar(true)}
           </div>
         </div>
       )}
@@ -918,10 +961,10 @@ const ChatPage: React.FC = () => {
       {/* Delete confirmation dialog */}
       <ConfirmDialog
         isOpen={Boolean(deleteConfirmId)}
-        title="删除对话"
-        message="删除后，该对话将不可恢复，确认删除吗？"
-        confirmText="删除"
-        cancelText="取消"
+        title={t('chat.deleteTitle')}
+        message={t('chat.deleteConfirmation')}
+        confirmText={t('common.delete')}
+        cancelText={t('common.cancel')}
         isDanger
         onConfirm={confirmDelete}
         onCancel={() => setDeleteConfirmId(null)}
@@ -930,12 +973,17 @@ const ChatPage: React.FC = () => {
       {/* Main chat area */}
       <div className="flex h-full min-w-0 flex-1 flex-col overflow-hidden">
         <header className="mb-4 flex-shrink-0 space-y-3">
-          <div className="flex items-start justify-between gap-4">
-            <h1 className="text-2xl font-bold text-foreground flex items-center gap-2">
+          <div className="flex flex-wrap items-start justify-between gap-2 sm:gap-4">
+            <div className="flex min-w-0 flex-wrap items-center gap-2">
               <button
-                onClick={() => setSidebarOpen(true)}
-                className="md:hidden p-1.5 -ml-1 rounded-lg hover:bg-hover transition-colors text-secondary-text hover:text-foreground"
-                aria-label="历史对话"
+                onClick={(event) => {
+                  event.currentTarget.focus();
+                  setSidebarOpen(true);
+                }}
+                className="inline-flex h-11 w-11 shrink-0 items-center justify-center -ml-1 rounded-lg hover:bg-hover transition-colors text-secondary-text hover:text-foreground md:hidden"
+                aria-label={t('chat.historyTitle')}
+                aria-haspopup="dialog"
+                aria-expanded={sidebarOpen}
               >
                 <svg
                   className="w-5 h-5"
@@ -951,38 +999,42 @@ const ChatPage: React.FC = () => {
                   />
                 </svg>
               </button>
-              <svg
-                className="w-6 h-6 text-cyan"
-                fill="none"
-                stroke="currentColor"
-                viewBox="0 0 24 24"
-              >
-                <path
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  strokeWidth={2}
-                  d="M9.663 17h4.673M12 3v1m6.364 1.636l-.707.707M21 12h-1M4 12H3m3.343-5.657l-.707-.707m2.828 9.9a5 5 0 117.072 0l-.548.547A3.374 3.374 0 0014 18.469V19a2 2 0 11-4 0v-.531c0-.895-.356-1.754-.988-2.386l-.548-.547z"
-                />
-              </svg>
-              问股
+              <h1 className="flex items-center gap-2 text-2xl font-bold text-foreground">
+                <svg
+                  className="w-6 h-6 text-cyan"
+                  aria-hidden="true"
+                  fill="none"
+                  stroke="currentColor"
+                  viewBox="0 0 24 24"
+                >
+                  <path
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    strokeWidth={2}
+                    d="M9.663 17h4.673M12 3v1m6.364 1.636l-.707.707M21 12h-1M4 12H3m3.343-5.657l-.707-.707m2.828 9.9a5 5 0 117.072 0l-.548.547A3.374 3.374 0 0014 18.469V19a2 2 0 11-4 0v-.531c0-.895-.356-1.754-.988-2.386l-.548-.547z"
+                  />
+                </svg>
+                {t('layout.route.chat.title')}
+              </h1>
               {agentStatus ? (
                 <Badge
                   variant={agentStatus.errorCode === 'backend_removed' ? 'warning' : 'history'}
                   size="sm"
                 >
-                  {t(agentStatus.errorCode === 'backend_removed' ? 'settings.agentBackendRemovedLabel' : 'chat.defaultBackendBadge')}
+                  {t(agentStatus.errorCode === 'backend_removed' ? 'settings.agentBackendRemovedLabel'
+                    : isCodexCli ? 'chat.codexCliBackendBadge' : 'chat.defaultBackendBadge')}
                 </Badge>
               ) : null}
-            </h1>
+            </div>
             {messages.length > 0 && (
               <div className="flex flex-shrink-0 flex-wrap items-center justify-end gap-2">
-                <Tooltip content="导出会话为 Markdown 文件">
+                <Tooltip content={t('chat.exportSessionLabel')}>
                   <span className="inline-flex">
                     <Button
                       variant="action-primary"
                       size="sm"
                       onClick={() => downloadSession(messages)}
-                      aria-label="导出会话为 Markdown 文件"
+                      aria-label={t('chat.exportSessionLabel')}
                     >
                       <svg
                         className="w-4 h-4"
@@ -997,11 +1049,11 @@ const ChatPage: React.FC = () => {
                           d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4"
                         />
                       </svg>
-                      导出会话
+                      {t('chat.exportSession')}
                     </Button>
                   </span>
                 </Tooltip>
-                <Tooltip content="发送到已配置的通知机器人/邮箱">
+                <Tooltip content={t('chat.sendSessionLabel')}>
                   <span className="inline-flex">
                     <Button
                       variant="action-primary"
@@ -1014,18 +1066,18 @@ const ChatPage: React.FC = () => {
                         try {
                           const content = formatSessionAsMarkdown(messages);
                           await agentApi.sendChat(content);
-                          showSendFeedback({ type: 'success', message: '已发送到通知渠道' }, 3000);
+                          showSendFeedback({ type: 'success', message: t('chat.sendSessionSucceeded') }, 3000);
                         } catch (err) {
                           const parsed = getParsedApiError(err);
                           showSendFeedback({
                             type: 'error',
-                            message: parsed.message || '发送失败',
+                            message: parsed.message || t('chat.sendFailed'),
                           }, 5000);
                         } finally {
                           setSending(false);
                         }
                       }}
-                      aria-label="发送到已配置的通知机器人/邮箱"
+                      aria-label={t('chat.sendSessionLabel')}
                     >
                       {sending ? (
                         <svg
@@ -1062,7 +1114,7 @@ const ChatPage: React.FC = () => {
                           />
                         </svg>
                       )}
-                      发送
+                      {t('chat.send')}
                     </Button>
                   </span>
                 </Tooltip>
@@ -1070,12 +1122,12 @@ const ChatPage: React.FC = () => {
             )}
           </div>
           <p className="text-secondary-text text-sm">
-            {t('chat.introDefault')}
+            {t(isCodexCli ? 'chat.introCodexCli' : 'chat.introDefault')}
           </p>
           {sendToast ? (
             <InlineAlert
               variant={sendToast.type === 'success' ? 'success' : 'danger'}
-              title={sendToast.type === 'success' ? '发送成功' : '发送失败'}
+              title={t(sendToast.type === 'success' ? 'chat.sendSucceeded' : 'chat.sendFailed')}
               message={sendToast.message}
               className="max-w-md rounded-xl px-3 py-2 text-xs shadow-none"
             />
@@ -1094,8 +1146,8 @@ const ChatPage: React.FC = () => {
             {messages.length === 0 && !loading ? (
               <div className="flex h-full items-center justify-center">
                 <EmptyState
-                  title="开始问股"
-                  description={t('chat.emptyDescriptionDefault')}
+                  title={t('chat.emptyTitle')}
+                  description={t(isCodexCli ? 'chat.emptyDescriptionCodexCli' : 'chat.emptyDescriptionDefault')}
                   className="max-w-2xl border-dashed bg-card/55"
                   icon={(
                     <svg
@@ -1119,7 +1171,7 @@ const ChatPage: React.FC = () => {
                           key={i}
                           onClick={() => handleQuickQuestion(q)}
                           disabled={!agentAvailable}
-                          className="quick-question-btn disabled:cursor-not-allowed disabled:opacity-60"
+                          className="quick-question-btn min-h-11 disabled:cursor-not-allowed disabled:opacity-60"
                         >
                           {q.label}
                         </button>
@@ -1128,8 +1180,14 @@ const ChatPage: React.FC = () => {
                   )}
                 />
               </div>
-            ) : (
-              messages.map((msg) => {
+            ) : null}
+            <div
+              role="log"
+              aria-label={t('chat.transcriptLabel')}
+              aria-relevant="additions text"
+              className={messages.length > 0 ? 'space-y-6' : 'sr-only'}
+            >
+              {messages.map((msg) => {
                 const skillLabel = getMessageSkillLabel(msg);
                 return (
                 <div
@@ -1170,7 +1228,8 @@ const ChatPage: React.FC = () => {
                         </Badge> : null}
                         {msg.backend ? (
                           <Badge variant={msg.backend === 'codex_app_server' ? 'warning' : 'history'} size="sm">
-                            {t(msg.backend === 'codex_app_server' ? 'chat.historicalCodexBackendBadge' : 'chat.defaultBackendBadge')}
+                            {t(msg.backend === 'codex_app_server' ? 'chat.historicalCodexBackendBadge'
+                              : msg.backend === 'codex_cli' ? 'chat.codexCliBackendBadge' : 'chat.defaultBackendBadge')}
                           </Badge>
                         ) : null}
                       </div>
@@ -1195,9 +1254,9 @@ const ChatPage: React.FC = () => {
                             type="button"
                             onClick={() => downloadMessageAsMarkdown(msg)}
                             className="chat-copy-btn"
-                            aria-label="导出此条消息为 Markdown"
+                            aria-label={t('chat.exportMessageLabel')}
                           >
-                            导出
+                            {t('chat.exportMessage')}
                           </button>
                         </div>
                         <div className="chat-prose pr-20 sm:pr-24">
@@ -1221,27 +1280,27 @@ const ChatPage: React.FC = () => {
                   </div>
                 </div>
                 );
-              })
-            )}
+              })}
+            </div>
 
-            {loading && (
-              <div className="flex gap-4">
-                <div className="w-8 h-8 rounded-full bg-elevated text-foreground flex items-center justify-center flex-shrink-0 text-xs font-bold">
+            <div role="status" aria-atomic="true" className={loading ? 'flex gap-4' : 'sr-only'}>
+              {loading && <>
+                <div aria-hidden="true" className="w-8 h-8 rounded-full bg-elevated text-foreground flex items-center justify-center flex-shrink-0 text-xs font-bold">
                   AI
                 </div>
                 <div className="min-w-[200px] max-w-[min(100%,48rem)] overflow-hidden rounded-2xl rounded-tl-sm border border-white/6 bg-card/72 px-5 py-4">
                   <div className="flex items-center gap-2.5 text-sm text-secondary-text">
-                    <div className="relative w-4 h-4 flex-shrink-0">
+                    <div aria-hidden="true" className="relative w-4 h-4 flex-shrink-0">
                       <div className="absolute inset-0 rounded-full border-2 border-cyan/20" />
-                      <div className="absolute inset-0 rounded-full border-2 border-cyan border-t-transparent animate-spin" />
+                      <div className="absolute inset-0 rounded-full border-2 border-cyan border-t-transparent motion-safe:animate-spin" />
                     </div>
                     <span className="text-secondary-text">
                       {getCurrentStage(progressSteps)}
                     </span>
                   </div>
                 </div>
-              </div>
-            )}
+              </>}
+            </div>
 
             <div ref={messagesEndRef} />
           </ScrollArea>
@@ -1255,7 +1314,7 @@ const ChatPage: React.FC = () => {
                   requestScrollToBottom('smooth');
                   scrollToBottom('smooth');
                 }}
-                aria-label="查看最新消息"
+                aria-label={t('chat.jumpToLatest')}
               >
                 <svg
                   className="h-3.5 w-3.5"
@@ -1270,7 +1329,7 @@ const ChatPage: React.FC = () => {
                     d="M19 14l-7 7m0 0l-7-7m7 7V3"
                   />
                 </svg>
-                有新消息
+                {t('chat.newMessages')}
               </button>
             </div>
           )}
@@ -1486,7 +1545,8 @@ const ChatPage: React.FC = () => {
                   value={input}
                   onChange={(e) => setInput(e.target.value)}
                   onKeyDown={handleKeyDown}
-                  placeholder="例如：分析 600519 / 茅台现在适合买入吗？ (Enter 发送, Shift+Enter 换行)"
+                  aria-label={t('chat.composerLabel')}
+                  placeholder={t(isCodexCli ? 'chat.composerPlaceholderCodexCli' : 'chat.composerPlaceholder')}
                   disabled={loading || !agentAvailable}
                   rows={1}
                   className="input-surface input-focus-glow flex-1 min-h-[44px] max-h-[200px] rounded-xl border bg-transparent px-4 py-2.5 text-sm transition-all focus:outline-none resize-none disabled:cursor-not-allowed disabled:opacity-60"
@@ -1504,7 +1564,7 @@ const ChatPage: React.FC = () => {
                     isLoading={loading}
                     className="btn-primary flex-shrink-0"
                   >
-                    发送
+                    {t('chat.send')}
                   </Button>
 
               </div>

@@ -1,0 +1,24 @@
+name: us_momentum_liquidity
+display_name: 美股动量与流动性
+description: 对美股自选和精选大盘股的最近完整交易日进行筛选，最多 60 只，按价格动量与美元成交活跃度排序
+version: "1.0"
+category: trend
+tags: [momentum, liquidity]
+analysis_skills: [bull_trend]
+
+screening:
+  enabled: true
+  market_scope: [us]
+  hard_filters:
+    exclude_st: false
+    price_min: 5
+    amount_min: 10000000
+    change_pct_min: -8
+    change_pct_max: 15
+  factor_weights:
+    momentum: 0.55
+    liquidity: 0.45
+  scoring_profile:
+    momentum_chase_start_pct: 7.0
+    momentum_chase_penalty_slope: 8.0
+  max_output: 20

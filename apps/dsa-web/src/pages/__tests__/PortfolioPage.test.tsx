@@ -345,13 +345,35 @@ describe('PortfolioPage FX refresh', () => {
     );
   }
 
-  it('uses fast portfolio valuation for page snapshot and risk loads', async () => {
+  it('loads current quotes for the same date in snapshot and risk', async () => {
     render(<PortfolioPage />);
 
     await waitForInitialLoad();
 
-    expect(getSnapshot).toHaveBeenCalledWith({ accountId: undefined, costMethod: 'fifo', includeRealtime: false });
-    expect(getRisk).toHaveBeenCalledWith({ accountId: undefined, costMethod: 'fifo', includeRealtime: false });
+    expect(getSnapshot).toHaveBeenCalledWith({ accountId: undefined, costMethod: 'fifo', includeRealtime: true });
+    expect(getRisk).toHaveBeenCalledWith({ accountId: undefined, asOf: '2026-03-19', costMethod: 'fifo', includeRealtime: true });
+  });
+
+  it('never renders late holdings or risk from a previous account', async () => {
+    const oldAccount = deferredPromise<ReturnType<typeof makeSnapshot>>();
+    getAccounts.mockResolvedValue(makeAccounts([{ id: 1, name: 'First account' }, { id: 2, name: 'Second account' }]));
+    getSnapshot.mockImplementation(async ({ accountId }: { accountId?: number } = {}) => {
+      if (accountId === 1) return oldAccount.promise;
+      return makeSnapshot({ accountId, positions: accountId === 2 ? [makePosition({ symbol: 'MSFT' })] : [] });
+    });
+    render(<PortfolioPage />);
+    await waitForInitialLoad();
+
+    const account = screen.getByRole('combobox', { name: '账户视图' });
+    fireEvent.change(account, { target: { value: '1' } });
+    await waitFor(() => expect(getSnapshot).toHaveBeenLastCalledWith({ accountId: 1, costMethod: 'fifo', includeRealtime: true }));
+    fireEvent.change(account, { target: { value: '2' } });
+    expect(await screen.findByRole('rowheader', { name: /MSFT/ })).toBeInTheDocument();
+
+    await act(async () => oldAccount.resolve(makeSnapshot({ accountId: 1, positions: [makePosition({ symbol: 'AAPL' })] })));
+    expect(screen.getByRole('rowheader', { name: /MSFT/ })).toBeInTheDocument();
+    expect(screen.queryByRole('rowheader', { name: /AAPL/ })).not.toBeInTheDocument();
+    expect(getRisk.mock.calls.some(([query]) => query.accountId === 1)).toBe(false);
   });
 
   it('renders stale FX status with a manual refresh button', async () => {
@@ -429,13 +451,15 @@ describe('PortfolioPage FX refresh', () => {
     const dashboardScope = within(dashboard as HTMLElement);
 
     expect(dashboardScope.getByText('风险旗标')).toBeInTheDocument();
-    expect(dashboardScope.getAllByText('需处理').length).toBeGreaterThanOrEqual(5);
+    expect(dashboardScope.getAllByText('需处理').length).toBeGreaterThanOrEqual(2);
+    expect(dashboardScope.getAllByText('估算')).toHaveLength(2);
     expect(dashboardScope.getByText('个股集中')).toBeInTheDocument();
     expect(dashboardScope.getByText('Top1: 600519')).toBeInTheDocument();
     expect(dashboardScope.getByText('行业集中')).toBeInTheDocument();
     expect(dashboardScope.getByText('Top1: 白酒')).toBeInTheDocument();
     expect(dashboardScope.getByText('最大回撤: 18.50%')).toBeInTheDocument();
-    expect(dashboardScope.getByText('触发: 1 · 接近: 2')).toBeInTheDocument();
+    const stopLossFlag = dashboardScope.getByText('止损').closest('div.rounded-xl');
+    expect(within(stopLossFlag as HTMLElement).getAllByText('不可用')).toHaveLength(2);
     expect(dashboardScope.getByText('缺价: 0 · 过期价: 1')).toBeInTheDocument();
     expect(dashboardScope.getAllByText('市场暴露').length).toBeGreaterThan(0);
     expect(dashboardScope.getAllByText('币种暴露').length).toBeGreaterThan(0);
@@ -445,7 +469,7 @@ describe('PortfolioPage FX refresh', () => {
     expect(dashboardScope.getByText('HKD')).toBeInTheDocument();
   });
 
-  it('converts single-account foreign-currency exposure values into the snapshot currency', async () => {
+  it('shows single-account market exposure in its base currency', async () => {
     getSnapshot.mockResolvedValueOnce({
       asOf: '2026-03-19',
       costMethod: 'fifo' as const,
@@ -502,8 +526,8 @@ describe('PortfolioPage FX refresh', () => {
     expect(dashboard).not.toBeNull();
     const dashboardScope = within(dashboard as HTMLElement);
     expect(dashboardScope.getByText('US')).toBeInTheDocument();
-    expect(dashboardScope.getAllByText('CNY 700.00').length).toBeGreaterThan(0);
-    expect(dashboardScope.queryByText('CNY 100.00')).not.toBeInTheDocument();
+    expect(dashboardScope.getAllByText('USD 100.00').length).toBeGreaterThan(0);
+    expect(dashboardScope.queryByText('CNY 700.00')).not.toBeInTheDocument();
     expect(dashboardScope.getAllByText('100.00%').length).toBeGreaterThan(0);
   });
 
@@ -1100,7 +1124,7 @@ describe('PortfolioPage FX refresh', () => {
     const flagScope = within(flag as HTMLElement);
     expect(flagScope.getByText('100.00%')).toBeInTheDocument();
     expect(flagScope.getByText('Top1: 600519')).toBeInTheDocument();
-    expect(flagScope.getByText('需处理')).toBeInTheDocument();
+    expect(flagScope.getByText(priceStale ? '估算' : '需处理')).toBeInTheDocument();
     expect(screen.getByText('Top1 权重: 100.00%')).toBeInTheDocument();
     expect(screen.queryByText('暂无集中度数据')).not.toBeInTheDocument();
   });
@@ -1655,6 +1679,27 @@ describe('PortfolioPage FX refresh', () => {
     expect(cardScope.getByText('缺价: 1 · 过期价: 1')).toBeInTheDocument();
   });
 
+  it('labels an incomplete USD account valuation and excludes missing FX and quote rows', async () => {
+    const snapshot = makeSnapshot({
+      positions: [
+        makePosition({ symbol: 'AAPL', priceStale: true, marketValueBase: 100, priceCurrency: 'USD' }),
+        makePosition({ symbol: 'MSFT', priceAvailable: false, marketValueBase: 0 }),
+        makePosition({ symbol: 'HK00700', fxAvailable: false, marketValueBase: 0 }),
+      ],
+    });
+    snapshot.accounts[0].baseCurrency = 'USD';
+    snapshot.accounts[0].totalMarketValue = 100;
+    getSnapshot.mockResolvedValueOnce(snapshot);
+
+    render(<PortfolioPage />);
+
+    expect(await screen.findByText('当前报价 1/3 · 历史报价 1 · 缺价 1 · 纳入估值 1/3')).toBeInTheDocument();
+    expect(screen.getByText('部分历史估值: USD 100.00')).toBeInTheDocument();
+    expect(screen.getByText('缺少汇率，无法折算的金额未计入。')).toBeInTheDocument();
+    expect(screen.getByText('USD 1600.0000')).toBeInTheDocument();
+    expect(screen.queryByText('总市值: CNY 2,000.00')).not.toBeInTheDocument();
+  });
+
   it('counts a missing quote once when it is also marked stale', async () => {
     getSnapshot.mockResolvedValueOnce(makeSnapshot({
       positions: [
@@ -1809,7 +1854,7 @@ describe('PortfolioPage FX refresh', () => {
     fireEvent.change(accountSelect, { target: { value: '1' } });
 
     await waitFor(() => {
-      expect(getSnapshot).toHaveBeenLastCalledWith({ accountId: 1, costMethod: 'fifo', includeRealtime: false });
+      expect(getSnapshot).toHaveBeenLastCalledWith({ accountId: 1, costMethod: 'fifo', includeRealtime: true });
     });
 
     const snapshotCallsBeforeRefresh = getSnapshot.mock.calls.length;
@@ -1979,7 +2024,7 @@ describe('PortfolioPage FX refresh', () => {
     fireEvent.change(accountSelect, { target: { value: '2' } });
 
     await waitFor(() => {
-      expect(getSnapshot).toHaveBeenLastCalledWith({ accountId: 2, costMethod: 'fifo', includeRealtime: false });
+      expect(getSnapshot).toHaveBeenLastCalledWith({ accountId: 2, costMethod: 'fifo', includeRealtime: true });
     });
     expect(screen.queryByText('账号信号')).not.toBeInTheDocument();
     expect(getLatestDecisionSignals).toHaveBeenCalledTimes(signalCallsBeforeSwitch);
@@ -2331,13 +2376,13 @@ describe('PortfolioPage FX refresh', () => {
 
     const accountSelect = screen.getAllByRole('combobox')[0];
     fireEvent.change(accountSelect, { target: { value: '1' } });
-    await waitFor(() => expect(getSnapshot).toHaveBeenLastCalledWith({ accountId: 1, costMethod: 'fifo', includeRealtime: false }));
+    await waitFor(() => expect(getSnapshot).toHaveBeenLastCalledWith({ accountId: 1, costMethod: 'fifo', includeRealtime: true }));
 
     fireEvent.click(screen.getByRole('button', { name: '刷新汇率' }));
     expect(await screen.findByRole('button', { name: '刷新中...' })).toBeDisabled();
 
     fireEvent.change(accountSelect, { target: { value: '2' } });
-    await waitFor(() => expect(getSnapshot).toHaveBeenLastCalledWith({ accountId: 2, costMethod: 'fifo', includeRealtime: false }));
+    await waitFor(() => expect(getSnapshot).toHaveBeenLastCalledWith({ accountId: 2, costMethod: 'fifo', includeRealtime: true }));
     await waitFor(() => expect(screen.getByRole('button', { name: '刷新汇率' })).not.toBeDisabled());
 
     const snapshotCallsAfterSwitch = getSnapshot.mock.calls.length;
@@ -2381,7 +2426,7 @@ describe('PortfolioPage FX refresh', () => {
     expect(await screen.findByRole('button', { name: '刷新中...' })).toBeDisabled();
 
     fireEvent.change(costMethodSelect, { target: { value: 'avg' } });
-    await waitFor(() => expect(getSnapshot).toHaveBeenLastCalledWith({ accountId: undefined, costMethod: 'avg', includeRealtime: false }));
+    await waitFor(() => expect(getSnapshot).toHaveBeenLastCalledWith({ accountId: undefined, costMethod: 'avg', includeRealtime: true }));
     await waitFor(() => expect(screen.getByRole('button', { name: '刷新汇率' })).not.toBeDisabled());
 
     const snapshotCallsAfterSwitch = getSnapshot.mock.calls.length;
@@ -2416,7 +2461,7 @@ describe('PortfolioPage FX refresh', () => {
     const accountSelect = screen.getAllByRole('combobox')[0];
     fireEvent.change(accountSelect, { target: { value: '1' } });
 
-    await waitFor(() => expect(getSnapshot).toHaveBeenLastCalledWith({ accountId: 1, costMethod: 'fifo', includeRealtime: false }));
+    await waitFor(() => expect(getSnapshot).toHaveBeenLastCalledWith({ accountId: 1, costMethod: 'fifo', includeRealtime: true }));
     fireEvent.click(screen.getByRole('button', { name: '删除账户' }));
 
     const dialog = await screen.findByText('删除持仓账户');

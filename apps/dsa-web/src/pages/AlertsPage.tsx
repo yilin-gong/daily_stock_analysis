@@ -12,7 +12,9 @@ import {
   type AlertTypeFilter,
 } from '../components/alerts/AlertRuleList';
 import { AlertTriggerHistory } from '../components/alerts/AlertTriggerHistory';
-import { ApiErrorAlert, AppPage, Card, EmptyState, InlineAlert, Loading, PageHeader } from '../components/common';
+import { ApiErrorAlert, AppPage, Button, Card, EmptyState, InlineAlert, Loading, PageHeader } from '../components/common';
+import { useUiLanguage } from '../contexts/UiLanguageContext';
+import type { UiLanguage } from '../i18n/uiText';
 import type {
   AlertNotificationItem,
   AlertRuleCreateRequest,
@@ -25,6 +27,128 @@ import type {
 import { formatDateTime } from '../utils/format';
 
 const PAGE_SIZE = 20;
+
+const ALERTS_TEXT = {
+  zh: {
+    title: '告警中心',
+    description: '管理事件告警、日线技术指标、自选股、持仓/账户联动和大盘红绿灯规则，执行一次性测试，并查看后台评估任务记录的触发历史。',
+    testResult: '测试结果',
+    testRuleName: '规则',
+    notificationTitle: '通知尝试记录',
+    notificationLoading: '正在加载通知尝试记录',
+    notificationEmpty: '暂无通知尝试记录',
+    notificationEmptyDescription: '此处显示已记录的通知尝试和发送结果。',
+    triggerPages: '触发历史分页',
+    notificationPages: '通知尝试记录分页',
+    previous: '上一页',
+    next: '下一页',
+    loadingPage: '正在加载这一页',
+    records: (first: number, last: number, total: number) => `第 ${first}–${last} 条，共 ${total} 条`,
+    notificationColumns: ['渠道', '状态', '错误码', '耗时', '尝试时间', '诊断'],
+  },
+  en: {
+    title: 'Alert center',
+    description: 'Manage alert rules, run one-off tests, and review background evaluation and delivery records.',
+    testResult: 'Test result',
+    testRuleName: 'Rule',
+    notificationTitle: 'Notification attempts',
+    notificationLoading: 'Loading notification attempts',
+    notificationEmpty: 'No notification attempts',
+    notificationEmptyDescription: 'Recorded notification attempts and delivery results appear here.',
+    triggerPages: 'Trigger history pages',
+    notificationPages: 'Notification attempt pages',
+    previous: 'Previous page',
+    next: 'Next page',
+    loadingPage: 'Loading page',
+    records: (first: number, last: number, total: number) => `${first}–${last} of ${total} records`,
+    notificationColumns: ['Channel', 'Status', 'Error code', 'Duration', 'Attempt time', 'Diagnostics'],
+  },
+};
+
+type HistoryPage<T> = { items: T[]; total: number; pageSize: number };
+type HistoryRequest = { page: number; pageSize: number };
+type HistoryLoad<T> = { request: HistoryRequest } & (
+  | { data: HistoryPage<T>; error?: never }
+  | { error: ParsedApiError; data?: never }
+);
+
+function useAlertHistory<T>(fetchPage: (query: HistoryRequest) => Promise<HistoryPage<T>>) {
+  const [request, setRequest] = useState<HistoryRequest>({ page: 1, pageSize: PAGE_SIZE });
+  const [loaded, setLoaded] = useState<HistoryLoad<T> | null>(null);
+
+  useEffect(() => {
+    let current = true;
+    void (async () => {
+      try {
+        const data = await fetchPage(request);
+        if (!current) return;
+        const lastPage = Math.max(1, Math.ceil(data.total / data.pageSize));
+        if (request.page > lastPage) {
+          setRequest({ ...request, page: lastPage });
+          return;
+        }
+        setLoaded({ request, data });
+      } catch (error) {
+        if (current) setLoaded({ request, error: getParsedApiError(error) });
+      }
+    })();
+    return () => { current = false; };
+  }, [fetchPage, request]);
+
+  return {
+    result: loaded?.request === request ? loaded : null,
+    lastPageData: loaded?.data,
+    page: request.page,
+    setPage: (page: number) => setRequest({ ...request, page }),
+    retry: () => setRequest({ ...request }),
+  };
+}
+
+interface HistoryPaginationProps {
+  label: string;
+  page: number;
+  pageSize: number;
+  total: number;
+  count: number;
+  isLoading: boolean;
+  onPageChange: (page: number) => void;
+}
+
+const HistoryPagination: React.FC<HistoryPaginationProps> = ({ label, page, pageSize, total, count, isLoading, onPageChange }) => {
+  const { language } = useUiLanguage();
+  const text = ALERTS_TEXT[language];
+  const first = (page - 1) * pageSize + 1;
+  const last = Math.min(total, first + count - 1);
+  const previousDisabled = isLoading || page === 1;
+  const nextDisabled = isLoading || page * pageSize >= total;
+  if (total === 0) return null;
+
+  return (
+    <nav aria-label={label} className="mt-3 flex flex-wrap items-center justify-between gap-2">
+      <p aria-live="polite" className="text-sm text-secondary-text">
+        {isLoading ? text.loadingPage : (count > 0 ? text.records(first, last, total) : null)}
+      </p>
+      {total > pageSize ? (
+        <div className="flex gap-2">
+          <Button
+            variant="secondary" size="sm" aria-disabled={previousDisabled}
+            className="aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
+            onClick={() => { if (!previousDisabled) onPageChange(page - 1); }}
+          >
+            {text.previous}
+          </Button>
+          <Button
+            variant="secondary" size="sm" aria-disabled={nextDisabled}
+            className="aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
+            onClick={() => { if (!nextDisabled) onPageChange(page + 1); }}
+          >
+            {text.next}
+          </Button>
+        </div>
+      ) : null}
+    </nav>
+  );
+};
 
 function enabledFilterToQuery(value: AlertRuleEnabledFilter): boolean | undefined {
   if (value === 'enabled') return true;
@@ -76,32 +200,39 @@ function renderTestResultMessage(result: AlertRuleTestResponse): React.ReactNode
   );
 }
 
-const notificationChannelLabel: Record<string, string> = {
-  __cooldown__: '业务冷却',
-  __cooldown_read_failed__: '冷却读取失败',
-  __noise_suppressed__: '通知降噪',
-  __no_channel__: '无可用渠道',
-  __dispatch__: '通知调度',
-  __context__: '会话渠道',
+const notificationChannels: Record<string, Record<UiLanguage, string>> = {
+  __cooldown__: { zh: '业务冷却', en: 'Rule cooldown' },
+  __cooldown_read_failed__: { zh: '冷却读取失败', en: 'Cooldown unavailable' },
+  __noise_suppressed__: { zh: '通知降噪', en: 'Noise suppression' },
+  __no_channel__: { zh: '无可用渠道', en: 'No channels available' },
+  __dispatch__: { zh: '通知调度', en: 'Delivery dispatch' },
+  __context__: { zh: '会话渠道', en: 'Session channel' },
 };
 
-function formatNotificationChannel(channel: string): string {
-  return notificationChannelLabel[channel] ?? channel;
+const notificationStatuses: Record<string, Record<UiLanguage, string>> = {
+  cooldown_active: { zh: '冷却抑制', en: 'Cooldown suppression' },
+  cooldown_read_failed: { zh: '冷却读取失败', en: 'Cooldown unavailable' },
+  noise_suppressed: { zh: '降噪抑制', en: 'Noise suppression' },
+  no_channel: { zh: '无渠道', en: 'No channel' },
+  delivered: { zh: '成功', en: 'Delivered' },
+  failed: { zh: '失败', en: 'Failed' },
+};
+
+function formatNotificationChannel(channel: string, language: UiLanguage): string {
+  return notificationChannels[channel]?.[language] ?? channel;
 }
 
-function formatNotificationStatus(notification: AlertNotificationItem): string {
-  if (notification.success) return '成功';
-  if (notification.errorCode === 'cooldown_active') return '冷却抑制';
-  if (notification.errorCode === 'cooldown_read_failed') return '冷却读取失败';
-  if (notification.errorCode === 'noise_suppressed') return '降噪抑制';
-  if (notification.errorCode === 'no_channel') return '无渠道';
-  return '失败';
+function formatNotificationStatus(notification: AlertNotificationItem, language: UiLanguage): string {
+  if (notification.success) return notificationStatuses.delivered[language];
+  return notificationStatuses[notification.errorCode ?? '']?.[language] ?? notificationStatuses.failed[language];
 }
 
 const AlertsPage: React.FC = () => {
+  const { language, t } = useUiLanguage();
+  const text = ALERTS_TEXT[language];
   useEffect(() => {
-    document.title = '告警中心 - DSA';
-  }, []);
+    document.title = `${text.title} - DSA`;
+  }, [text.title]);
 
   const [rules, setRules] = useState<AlertRuleItem[]>([]);
   const [rulesTotal, setRulesTotal] = useState(0);
@@ -109,24 +240,19 @@ const AlertsPage: React.FC = () => {
   const [rulesPage, setRulesPage] = useState(1);
   const [enabledFilter, setEnabledFilter] = useState<AlertRuleEnabledFilter>('all');
   const [alertTypeFilter, setAlertTypeFilter] = useState<AlertTypeFilter>('all');
-  const [rulesLoading, setRulesLoading] = useState(false);
+  const [rulesLoading, setRulesLoading] = useState(true);
+  const [rulesLoadError, setRulesLoadError] = useState<ParsedApiError | null>(null);
   const [rulesError, setRulesError] = useState<ParsedApiError | null>(null);
-  const [rulesLoaded, setRulesLoaded] = useState(false);
   const [rulesRefreshKey, setRulesRefreshKey] = useState(0);
 
-  const [triggers, setTriggers] = useState<AlertTriggerItem[]>([]);
-  const [triggersLoading, setTriggersLoading] = useState(false);
-  const [triggersError, setTriggersError] = useState<ParsedApiError | null>(null);
-
-  const [notifications, setNotifications] = useState<AlertNotificationItem[]>([]);
-  const [notificationsLoading, setNotificationsLoading] = useState(false);
-  const [notificationsError, setNotificationsError] = useState<ParsedApiError | null>(null);
+  const triggers = useAlertHistory<AlertTriggerItem>(alertsApi.listTriggers);
+  const notifications = useAlertHistory<AlertNotificationItem>(alertsApi.listNotifications);
 
   const [createLoading, setCreateLoading] = useState(false);
   const [createError, setCreateError] = useState<ParsedApiError | null>(null);
   const [createSuccess, setCreateSuccess] = useState<string | null>(null);
   const [busyRule, setBusyRule] = useState<AlertRuleBusyState | null>(null);
-  const [testResult, setTestResult] = useState<AlertRuleTestResponse | null>(null);
+  const [testResult, setTestResult] = useState<{ ruleName: string; data: AlertRuleTestResponse } | null>(null);
   const rulesRequestIdRef = useRef(0);
 
   const loadRules = useCallback(async () => {
@@ -140,6 +266,7 @@ const AlertsPage: React.FC = () => {
       pageSize: PAGE_SIZE,
     };
     setRulesLoading(true);
+    setRulesLoadError(null);
     try {
       let response = await alertsApi.listRules({ ...baseQuery, page: requestedPage });
       if (!isLatestRequest()) return null;
@@ -152,12 +279,10 @@ const AlertsPage: React.FC = () => {
       setRules(response.items);
       setRulesTotal(response.total);
       setRuleSources(response.ruleSources ?? null);
-      setRulesError(null);
-      setRulesLoaded(true);
       return response;
     } catch (error) {
       if (!isLatestRequest()) return null;
-      setRulesError(getParsedApiError(error));
+      setRulesLoadError(getParsedApiError(error));
       return null;
     } finally {
       if (isLatestRequest()) {
@@ -166,41 +291,10 @@ const AlertsPage: React.FC = () => {
     }
   }, [alertTypeFilter, enabledFilter, rulesPage]);
 
-  const loadTriggers = useCallback(async () => {
-    setTriggersLoading(true);
-    try {
-      const response = await alertsApi.listTriggers({ page: 1, pageSize: PAGE_SIZE });
-      setTriggers(response.items);
-      setTriggersError(null);
-    } catch (error) {
-      setTriggersError(getParsedApiError(error));
-    } finally {
-      setTriggersLoading(false);
-    }
-  }, []);
-
-  const loadNotifications = useCallback(async () => {
-    setNotificationsLoading(true);
-    try {
-      const response = await alertsApi.listNotifications({ page: 1, pageSize: PAGE_SIZE });
-      setNotifications(response.items);
-      setNotificationsError(null);
-    } catch (error) {
-      setNotificationsError(getParsedApiError(error));
-    } finally {
-      setNotificationsLoading(false);
-    }
-  }, []);
-
   useEffect(() => {
     void loadRules();
+    return () => { rulesRequestIdRef.current += 1; };
   }, [loadRules, rulesRefreshKey]);
-
-  useEffect(() => {
-    if (!rulesLoaded) return;
-    void loadTriggers();
-    void loadNotifications();
-  }, [loadNotifications, loadTriggers, rulesLoaded]);
 
   const handleCreateRule = async (payload: AlertRuleCreateRequest) => {
     setCreateLoading(true);
@@ -222,6 +316,7 @@ const AlertsPage: React.FC = () => {
 
   const handleToggleEnabled = async (rule: AlertRuleItem) => {
     setBusyRule({ id: rule.id, action: 'toggle' });
+    setRulesError(null);
     try {
       if (rule.enabled) {
         await alertsApi.disableRule(rule.id);
@@ -238,6 +333,7 @@ const AlertsPage: React.FC = () => {
 
   const handleDeleteRule = async (rule: AlertRuleItem) => {
     setBusyRule({ id: rule.id, action: 'delete' });
+    setRulesError(null);
     try {
       await alertsApi.deleteRule(rule.id);
       setRulesRefreshKey((value) => value + 1);
@@ -250,10 +346,11 @@ const AlertsPage: React.FC = () => {
 
   const handleTestRule = async (rule: AlertRuleItem) => {
     setBusyRule({ id: rule.id, action: 'test' });
+    setRulesError(null);
     setTestResult(null);
     try {
       const result = await alertsApi.testRule(rule.id);
-      setTestResult(result);
+      setTestResult({ ruleName: rule.name, data: result });
     } catch (error) {
       setRulesError(getParsedApiError(error));
     } finally {
@@ -264,9 +361,8 @@ const AlertsPage: React.FC = () => {
   return (
     <AppPage className="space-y-5">
       <PageHeader
-        eyebrow="Alert Center"
-        title="告警中心"
-        description="管理事件告警、日线技术指标、自选股、持仓/账户联动和大盘红绿灯规则，执行一次性测试，并查看后台评估任务记录的触发历史。"
+        title={text.title}
+        description={text.description}
       />
 
       {createError ? <ApiErrorAlert error={createError} onDismiss={() => setCreateError(null)} /> : null}
@@ -283,7 +379,7 @@ const AlertsPage: React.FC = () => {
         />
       ) : null}
       {rulesError ? <ApiErrorAlert error={rulesError} onDismiss={() => setRulesError(null)} /> : null}
-      {!rulesError && ruleSources && ruleSources.legacyConfigured > 0 ? (
+      {!rulesLoading && !rulesLoadError && ruleSources && ruleSources.legacyConfigured > 0 ? (
         <InlineAlert
           title="存在环境变量告警规则"
           variant="warning"
@@ -301,6 +397,8 @@ const AlertsPage: React.FC = () => {
             page={rulesPage}
             pageSize={PAGE_SIZE}
             isLoading={rulesLoading}
+            loadError={rulesLoadError}
+            onRetry={() => setRulesRefreshKey((value) => value + 1)}
             enabledFilter={enabledFilter}
             alertTypeFilter={alertTypeFilter}
             onEnabledFilterChange={(value) => {
@@ -319,45 +417,63 @@ const AlertsPage: React.FC = () => {
           />
           {testResult ? (
             <InlineAlert
-              title="测试结果"
-              variant={testVariant(testResult)}
-              message={renderTestResultMessage(testResult)}
+              title={text.testResult}
+              variant={testVariant(testResult.data)}
+              message={(
+                <div className="space-y-2">
+                  <p>{text.testRuleName}: {testResult.ruleName}</p>
+                  {renderTestResultMessage(testResult.data)}
+                </div>
+              )}
             />
           ) : null}
         </div>
       </div>
 
-      {triggersError ? <ApiErrorAlert error={triggersError} onDismiss={() => setTriggersError(null)} /> : null}
-      <AlertTriggerHistory triggers={triggers} isLoading={triggersLoading} />
+      <AlertTriggerHistory
+        triggers={triggers.result?.data?.items ?? []}
+        isLoading={triggers.result === null}
+        error={triggers.result?.error}
+        onRetry={triggers.retry}
+      >
+        {triggers.lastPageData && (
+          <HistoryPagination
+            label={text.triggerPages}
+            page={triggers.page}
+            pageSize={triggers.lastPageData.pageSize}
+            total={triggers.lastPageData.total}
+            count={triggers.lastPageData.items.length}
+            isLoading={triggers.result === null}
+            onPageChange={triggers.setPage}
+          />
+        )}
+      </AlertTriggerHistory>
 
-      {notificationsError ? <ApiErrorAlert error={notificationsError} onDismiss={() => setNotificationsError(null)} /> : null}
-      <Card title="通知尝试记录" subtitle="通知结果" variant="bordered" padding="md">
-        {notificationsLoading ? <Loading label="正在加载通知尝试记录" /> : null}
-        {!notificationsLoading && notifications.length === 0 ? (
+      <Card title={text.notificationTitle} variant="bordered" padding="md" className="min-w-0">
+        {!notifications.result ? <div role="status"><Loading label={text.notificationLoading} /></div> : null}
+        {notifications.result?.error ? (
+          <ApiErrorAlert error={notifications.result.error} actionLabel={t('common.retry')} onAction={notifications.retry} />
+        ) : null}
+        {notifications.result?.data?.items.length === 0 ? (
           <EmptyState
             icon={<BellRing className="h-6 w-6" />}
-            title="暂无通知尝试记录"
-            description="当前没有可展示的通知尝试明细；告警触发仍会按已配置通知渠道发送。"
+            title={text.notificationEmpty}
+            description={text.notificationEmptyDescription}
           />
         ) : null}
-        {!notificationsLoading && notifications.length > 0 ? (
-          <div className="overflow-x-auto">
+        {notifications.result?.data && notifications.result.data.items.length > 0 ? (
+          <div tabIndex={0} role="region" aria-label={text.notificationTitle} className="overflow-x-auto focus-visible:outline focus-visible:outline-cyan">
             <table className="w-full min-w-[680px] text-left text-sm">
               <thead className="border-b border-border/60 text-xs uppercase text-muted-text">
                 <tr>
-                  <th className="px-3 py-2 font-medium">渠道</th>
-                  <th className="px-3 py-2 font-medium">状态</th>
-                  <th className="px-3 py-2 font-medium">错误码</th>
-                  <th className="px-3 py-2 font-medium">耗时</th>
-                  <th className="px-3 py-2 font-medium">时间</th>
-                  <th className="px-3 py-2 font-medium">诊断</th>
+                  {text.notificationColumns.map((column) => <th key={column} scope="col" className="px-3 py-2 font-medium">{column}</th>)}
                 </tr>
               </thead>
               <tbody className="divide-y divide-border/40">
-                {notifications.map((notification) => (
+                {notifications.result.data.items.map((notification) => (
                   <tr key={notification.id}>
-                    <td className="px-3 py-3">{formatNotificationChannel(notification.channel)}</td>
-                    <td className="px-3 py-3">{formatNotificationStatus(notification)}</td>
+                    <td className="px-3 py-3">{formatNotificationChannel(notification.channel, language)}</td>
+                    <td className="px-3 py-3">{formatNotificationStatus(notification, language)}</td>
                     <td className="px-3 py-3">{notification.errorCode ?? '--'}</td>
                     <td className="px-3 py-3">{notification.latencyMs == null ? '--' : `${notification.latencyMs}ms`}</td>
                     <td className="px-3 py-3">{formatDateTime(notification.createdAt)}</td>
@@ -368,6 +484,17 @@ const AlertsPage: React.FC = () => {
             </table>
           </div>
         ) : null}
+        {notifications.lastPageData && (
+          <HistoryPagination
+            label={text.notificationPages}
+            page={notifications.page}
+            pageSize={notifications.lastPageData.pageSize}
+            total={notifications.lastPageData.total}
+            count={notifications.lastPageData.items.length}
+            isLoading={notifications.result === null}
+            onPageChange={notifications.setPage}
+          />
+        )}
       </Card>
     </AppPage>
   );

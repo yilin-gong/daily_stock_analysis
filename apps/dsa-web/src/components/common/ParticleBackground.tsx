@@ -1,4 +1,5 @@
 import { useEffect, useRef } from 'react';
+import { useReducedMotion } from 'motion/react';
 
 type Particle = {
   x: number;
@@ -45,6 +46,7 @@ function drawParticle(ctx: CanvasRenderingContext2D, particle: Particle) {
 
 export const ParticleBackground = () => {
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const reduceMotion = useReducedMotion();
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -52,7 +54,7 @@ export const ParticleBackground = () => {
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
-    let animationFrameId: number;
+    let animationFrameId: number | undefined;
     let particles: Particle[] = [];
     const mouse = { x: -1000, y: -1000 };
 
@@ -110,20 +112,25 @@ export const ParticleBackground = () => {
       }
     };
 
-    const animate = () => {
-      if (!canvas || !ctx) return;
+    const draw = () => {
       ctx.clearRect(0, 0, canvas.width, canvas.height);
 
       particles.forEach((particle) => {
-        updateParticle(particle, canvas);
+        if (!reduceMotion) updateParticle(particle, canvas);
         drawParticle(ctx, particle);
       });
       drawLines(ctx);
+    };
 
+    const animate = () => {
+      draw();
       animationFrameId = requestAnimationFrame(animate);
     };
 
-    const handleResize = () => resize();
+    const handleResize = () => {
+      resize();
+      if (reduceMotion) draw();
+    };
     const handleMouseMove = (e: MouseEvent) => {
       mouse.x = e.clientX;
       mouse.y = e.clientY;
@@ -134,22 +141,25 @@ export const ParticleBackground = () => {
     };
 
     window.addEventListener('resize', handleResize);
-    window.addEventListener('mousemove', handleMouseMove);
-    window.addEventListener('mouseout', handleMouseOut);
 
-    resize();
-    animate();
+    handleResize();
+    if (!reduceMotion) {
+      window.addEventListener('mousemove', handleMouseMove);
+      window.addEventListener('mouseout', handleMouseOut);
+      animate();
+    }
 
     return () => {
       window.removeEventListener('resize', handleResize);
       window.removeEventListener('mousemove', handleMouseMove);
       window.removeEventListener('mouseout', handleMouseOut);
-      cancelAnimationFrame(animationFrameId);
+      if (animationFrameId !== undefined) cancelAnimationFrame(animationFrameId);
     };
-  }, []);
+  }, [reduceMotion]);
 
   return (
     <canvas
+      aria-hidden="true"
       ref={canvasRef}
       className="absolute inset-0 z-0 pointer-events-none"
       style={{ background: 'transparent' }}

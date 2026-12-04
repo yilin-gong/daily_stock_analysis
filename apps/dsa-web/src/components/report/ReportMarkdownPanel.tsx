@@ -29,29 +29,26 @@ export const ReportMarkdownPanel: React.FC<ReportMarkdownPanelProps> = ({
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [copiedType, setCopiedType] = useState<'markdown' | 'text' | null>(null);
+  const [copyFailed, setCopyFailed] = useState(false);
+  const [retryCount, setRetryCount] = useState(0);
 
-  const handleCopyMarkdown = useCallback(async () => {
+  const handleCopy = useCallback(async (type: 'markdown' | 'text') => {
     if (!content) return;
+    setCopyFailed(false);
     try {
-      await navigator.clipboard.writeText(content);
-      setCopiedType('markdown');
-      setTimeout(() => setCopiedType(null), 2000);
-    } catch (error) {
-      console.error('Copy failed:', error);
+      const value = type === 'text' ? markdownToPlainText(content, { preserveLinks: true }) : content;
+      await navigator.clipboard.writeText(value);
+      setCopiedType(type);
+    } catch {
+      setCopyFailed(true);
     }
   }, [content]);
 
-  const handleCopyPlainText = useCallback(async () => {
-    if (!content) return;
-    try {
-      const plainText = markdownToPlainText(content);
-      await navigator.clipboard.writeText(plainText);
-      setCopiedType('text');
-      setTimeout(() => setCopiedType(null), 2000);
-    } catch (error) {
-      console.error('Copy failed:', error);
-    }
-  }, [content]);
+  useEffect(() => {
+    if (!copiedType) return undefined;
+    const timer = window.setTimeout(() => setCopiedType(null), 2000);
+    return () => window.clearTimeout(timer);
+  }, [copiedType]);
 
   useEffect(() => {
     let isMounted = true;
@@ -80,7 +77,7 @@ export const ReportMarkdownPanel: React.FC<ReportMarkdownPanelProps> = ({
     return () => {
       isMounted = false;
     };
-  }, [recordId, loadReportFailedText]);
+  }, [recordId, loadReportFailedText, retryCount]);
 
   return (
     <>
@@ -107,7 +104,7 @@ export const ReportMarkdownPanel: React.FC<ReportMarkdownPanelProps> = ({
             <span className="inline-flex">
               <button
                 type="button"
-                onClick={handleCopyMarkdown}
+                onClick={() => void handleCopy('markdown')}
                 disabled={isLoading || !content || copiedType !== null}
                 className="home-surface-button flex h-10 w-10 items-center justify-center rounded-lg text-secondary-text hover:text-foreground disabled:opacity-50"
                 aria-label={text.copyMarkdownSource}
@@ -129,7 +126,7 @@ export const ReportMarkdownPanel: React.FC<ReportMarkdownPanelProps> = ({
             <span className="inline-flex">
               <button
                 type="button"
-                onClick={handleCopyPlainText}
+                onClick={() => void handleCopy('text')}
                 disabled={isLoading || !content || copiedType !== null}
                 className="home-surface-button flex h-10 w-10 items-center justify-center rounded-lg text-secondary-text hover:text-foreground disabled:opacity-50"
                 aria-label={text.copyPlainText}
@@ -149,6 +146,11 @@ export const ReportMarkdownPanel: React.FC<ReportMarkdownPanelProps> = ({
         </div>
       </div>
 
+      <div role="status" className={copiedType ? 'mb-3 text-sm text-foreground' : 'sr-only'}>
+        {copiedType ? text.copied : ''}
+      </div>
+      {copyFailed && <p role="alert" className="mb-3 text-sm text-danger">{text.copyFailed}</p>}
+
       {isLoading ? (
         <div className="flex h-64 flex-col items-center justify-center">
           <div className="home-spinner h-10 w-10 animate-spin border-[3px]" />
@@ -161,13 +163,13 @@ export const ReportMarkdownPanel: React.FC<ReportMarkdownPanelProps> = ({
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" />
             </svg>
           </div>
-          <p className="text-sm text-danger">{error}</p>
+          <p role="alert" className="text-sm text-danger">{error}</p>
           <button
             type="button"
-            onClick={onRequestClose}
+            onClick={() => setRetryCount((count) => count + 1)}
             className="home-surface-button mt-4 rounded-lg px-4 py-2 text-sm text-secondary-text"
           >
-            {text.dismiss}
+            {text.retry}
           </button>
         </div>
       ) : (

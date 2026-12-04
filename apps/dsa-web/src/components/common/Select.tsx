@@ -7,7 +7,7 @@ interface SelectOption {
   label: string;
 }
 
-interface SelectProps {
+interface SelectProps extends Pick<React.AriaAttributes, 'aria-describedby' | 'aria-invalid'> {
   id?: string;
   value: string;
   onChange: (value: string) => void;
@@ -33,6 +33,8 @@ export const Select: React.FC<SelectProps> = ({
   placeholder,
   disabled = false,
   className = '',
+  'aria-describedby': ariaDescribedBy,
+  'aria-invalid': ariaInvalid,
 }) => {
   const { t } = useUiLanguage();
   const selectId = useId();
@@ -46,6 +48,8 @@ export const Select: React.FC<SelectProps> = ({
       <div className="relative">
         <select
           id={resolvedId}
+          aria-describedby={ariaDescribedBy}
+          aria-invalid={ariaInvalid}
           value={value}
           onChange={(e) => onChange(e.target.value)}
           disabled={disabled}

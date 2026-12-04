@@ -1,0 +1,98 @@
+"""Wire Codex report evidence into the pinned pipeline and JSONL CLI runner."""
+
+import argparse
+from pathlib import Path
+
+
+_LOAD_REPORT_INTELLIGENCE = '''\
+    def _load_report_intelligence_context(
+        self, *, code: str, stock_name: str, market: str
+    ) -> Optional[str]:
+        from src.services.codex_news import get_report_news_context
+
+        saved_context = self._load_persisted_intelligence_context(
+            code=code, stock_name=stock_name, market=market,
+        )
+        web_context = get_report_news_context(self.config, code=code, market=market)
+        if not web_context:
+            return saved_context
+        return f"{web_context}\\n\\n{saved_context}" if saved_context else web_context
+
+'''
+
+_CAPTURE_NEWS_URLS = '''\
+def _capture_codex_news_urls(stdout: str, observed_urls: set[str]) -> None:
+    """Read the opened URLs without retaining queries or the JSONL transcript."""
+    for line in stdout.splitlines():
+        try:
+            event = json.loads(line)
+        except (ValueError, RecursionError):
+            continue
+        if not isinstance(event, dict) or event.get("type") != "item.completed":
+            continue
+        item = event.get("item")
+        if not isinstance(item, dict) or item.get("type") != "web_search":
+            continue
+        action = item.get("action")
+        if not isinstance(action, dict) or action.get("type") not in ("open_page", "find_in_page"):
+            continue
+        url = action.get("url")
+        if isinstance(url, str) and 0 < len(url) <= 2048:
+            observed_urls.add(url)
+            if len(observed_urls) >= 64:
+                break
+
+
+'''
+
+
+def _replace_checked(source: str, original: str, replacement: str, count: int = 1) -> str:
+    if source.count(original) != count:
+        raise ValueError(f"The pinned report news integration has changed near {original.splitlines()[0]!r}")
+    return source.replace(original, replacement, count)
+
+
+def patch_pipeline(source: str) -> str:
+    source = _replace_checked(
+        source,
+        "            persisted_intelligence_context = self._load_persisted_intelligence_context(\n",
+        "            persisted_intelligence_context = self._load_report_intelligence_context(\n",
+        count=2,
+    )
+    anchor = "    def _load_persisted_intelligence_context(\n"
+    return _replace_checked(source, anchor, _LOAD_REPORT_INTELLIGENCE + anchor)
+
+
+def patch_local_cli(source: str) -> str:
+    usage_patch_anchor = "                    if capture_codex_usage:\n                        codex_json_stdout, stdout = stdout, \"\"\n"
+    if source.count(usage_patch_anchor) != 1:
+        raise ValueError("Apply the pinned Codex usage patch before adding report news")
+
+    backend_class = "class LocalCliGenerationBackend(GenerationBackend):\n"
+    source = _replace_checked(source, backend_class, _CAPTURE_NEWS_URLS + backend_class)
+    anchor = "        self._emit_progress(stream_progress_callback, 2)\n        if response_validator is not None:\n"
+    return _replace_checked(source, anchor, '''\
+        observed_news_urls = (audit_context or {}).get("codex_news_observed_urls")
+        if isinstance(observed_news_urls, set) and capture_codex_usage:
+            _capture_codex_news_urls(codex_json_stdout, observed_news_urls)
+
+''' + anchor)
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("pipeline_source", type=Path)
+    parser.add_argument("pipeline_output", type=Path)
+    parser.add_argument("local_cli_source", type=Path)
+    parser.add_argument("local_cli_output", type=Path)
+    args = parser.parse_args()
+    pipeline = patch_pipeline(args.pipeline_source.read_text(encoding="utf-8"))
+    local_cli = patch_local_cli(args.local_cli_source.read_text(encoding="utf-8"))
+    compile(pipeline, str(args.pipeline_output), "exec")
+    compile(local_cli, str(args.local_cli_output), "exec")
+    args.pipeline_output.write_text(pipeline, encoding="utf-8")
+    args.local_cli_output.write_text(local_cli, encoding="utf-8")
+
+
+if __name__ == "__main__":
+    main()

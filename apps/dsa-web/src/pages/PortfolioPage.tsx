@@ -85,6 +85,9 @@ type PortfolioSignalLookupResult = {
 type PortfolioPageLanguage = 'zh' | 'en';
 
 const PORTFOLIO_LIMITATION_LABELS: Record<string, Record<PortfolioPageLanguage, string>> = {
+  quote_coverage_partial: { zh: '部分持仓缺少价格', en: 'Some positions have no quote' },
+  quotes_stale: { zh: '部分持仓使用历史行情', en: 'Some positions use historical quotes' },
+  fx_rates_missing: { zh: '部分货币缺少汇率', en: 'Some exchange rates are missing' },
   realtime_quote_best_effort: {
     zh: '实时行情为尽力获取',
     en: 'Realtime quotes are best-effort',
@@ -133,6 +136,25 @@ const PORTFOLIO_RISK_DASHBOARD_TEXT = {
     stopLoss: '止损',
     aiSignal: 'AI 信号',
     priceQuality: '价格质量',
+    quoteCoverage: '行情覆盖',
+    quoteCoverageDetail: '当前报价 {fresh}/{total} · 历史报价 {historical} · 缺价 {missing} · 纳入估值 {valued}/{total}',
+    snapshotDate: '持仓日期 {date}',
+    partialHistoricalValue: '部分历史估值',
+    partialMarketValue: '部分持仓市值',
+    estimatedMarketValue: '估算市值',
+    partialEquity: '已估值权益',
+    estimatedEquity: '估算权益',
+    partialCash: '可折算现金',
+    estimatedCash: '估算现金',
+    rowFxUnavailable: '缺少汇率',
+    fxUnavailable: '缺少汇率，无法折算的金额未计入。',
+    fxEstimated: '部分金额使用历史汇率。',
+    nonLocalSector: '部分市场暂不支持行业分类。',
+    estimated: '估算',
+    partialAssessment: '部分评估',
+    stopLossCoverage: '已评估 {evaluated} 条，无法评估 {unavailable} 条',
+    showPositionDetails: '展开财务明细',
+    hidePositionDetails: '收起财务明细',
     active: '需处理',
     stable: '正常',
     unavailable: '不可用',
@@ -160,6 +182,25 @@ const PORTFOLIO_RISK_DASHBOARD_TEXT = {
     stopLoss: 'Stop loss',
     aiSignal: 'AI signals',
     priceQuality: 'Price quality',
+    quoteCoverage: 'Quote coverage',
+    quoteCoverageDetail: 'Current quotes {fresh}/{total} · Historical quotes {historical} · Missing quotes {missing} · Included in valuation {valued}/{total}',
+    snapshotDate: 'Holdings date {date}',
+    partialHistoricalValue: 'Partial historical valuation',
+    partialMarketValue: 'Partial market value',
+    estimatedMarketValue: 'Estimated market value',
+    partialEquity: 'Equity with available valuation',
+    estimatedEquity: 'Estimated equity',
+    partialCash: 'Cash with available FX',
+    estimatedCash: 'Estimated cash',
+    rowFxUnavailable: 'Missing FX rate',
+    fxUnavailable: 'Amounts without an exchange rate are excluded.',
+    fxEstimated: 'Some amounts use historical exchange rates.',
+    nonLocalSector: 'Sector classification is unavailable in some markets.',
+    estimated: 'Estimate',
+    partialAssessment: 'Partial assessment',
+    stopLossCoverage: 'Evaluated {evaluated} · unavailable {unavailable}',
+    showPositionDetails: 'Show financial details',
+    hidePositionDetails: 'Hide financial details',
     active: 'Needs action',
     stable: 'Normal',
     unavailable: 'Unavailable',
@@ -185,6 +226,8 @@ type PortfolioRiskFlag = {
   value: string;
   detail: string;
   tone: PortfolioRiskFlagTone;
+  estimated?: boolean;
+  partiallyEvaluated?: boolean;
 };
 
 type PortfolioRiskAvailability = {
@@ -255,7 +298,7 @@ function hasCompletePositionPriceCoverage(snapshot: PortfolioSnapshotResponse | 
     && Array.isArray(snapshot.accounts)
     && snapshot.accounts.every((account) => (
       Array.isArray(account.positions)
-        && account.positions.every(hasUsablePositionQuote)
+        && account.positions.every((position) => hasUsablePositionQuote(position) && position.fxAvailable !== false)
     ));
 }
 
@@ -359,7 +402,10 @@ function getPortfolioRiskAvailability(
       && hasBooleanField(drawdown, 'fxStale')
       && drawdown.fxStale === false
       && hasBooleanField(drawdown, 'alert'),
-    stopLoss: priceCoverageAvailable
+    stopLoss: (stopLoss?.evaluatedCount != null
+      ? stopLoss.evaluatedCount > 0
+      : fxQualityAvailable && priceCoverageAvailable
+        && snapshot?.accounts.every((account) => account.positions.every((position) => position.priceStale !== true)) === true)
       && hasNumberField(stopLoss, 'triggeredCount')
       && hasNumberField(stopLoss, 'nearCount')
       && hasBooleanField(stopLoss, 'nearAlert'),
@@ -464,6 +510,7 @@ function buildPortfolioRiskFlags(
   return [
     {
       key: 'concentration',
+      estimated: stalePriceCount > 0,
       label: text.concentration,
       value: availability.concentration ? formatPct(concentration?.topWeightPct) : '--',
       detail: availability.concentration ? `${text.topPosition}: ${topPosition?.symbol}` : text.unavailable,
@@ -471,6 +518,7 @@ function buildPortfolioRiskFlags(
     },
     {
       key: 'sector',
+      estimated: stalePriceCount > 0,
       label: text.sector,
       value: availability.sectorConcentration ? formatPct(topClassifiedSector?.weightPct) : '--',
       detail: availability.sectorConcentration ? `${text.topSector}: ${topClassifiedSector?.sector ?? '--'}` : text.unavailable,
@@ -485,6 +533,7 @@ function buildPortfolioRiskFlags(
     },
     {
       key: 'stop-loss',
+      partiallyEvaluated: (stopLoss?.unavailableCount ?? 0) > 0,
       label: text.stopLoss,
       value: availability.stopLoss ? String(stopLoss?.triggeredCount ?? 0) : '--',
       detail: availability.stopLoss ? `${text.triggered}: ${stopLoss?.triggeredCount ?? 0} · ${text.near}: ${stopLoss?.nearCount ?? 0}` : text.unavailable,
@@ -529,7 +578,7 @@ const PortfolioRiskFlagCard: React.FC<{
         <span className="truncate text-sm font-semibold text-foreground">{flag.label}</span>
       </div>
       <Badge variant={riskFlagBadgeVariant(flag.tone)}>
-        {flag.tone === 'success' ? text.stable : flag.tone === 'neutral' ? text.unavailable : text.active}
+        {flag.tone === 'neutral' ? text.unavailable : flag.partiallyEvaluated ? text.partialAssessment : flag.estimated ? text.estimated : flag.tone === 'success' ? text.stable : text.active}
       </Badge>
     </div>
     <div className="mt-2 text-lg font-semibold text-foreground">{flag.value}</div>
@@ -645,8 +694,11 @@ const PortfolioPage: React.FC = () => {
     baseCurrency: 'CNY',
   });
   const [costMethod, setCostMethod] = useState<PortfolioCostMethod>('fifo');
-  const [snapshot, setSnapshot] = useState<PortfolioSnapshotResponse | null>(null);
-  const [risk, setRisk] = useState<PortfolioRiskResponse | null>(null);
+  const [portfolioData, setPortfolioData] = useState<{
+    viewKey: string;
+    snapshot: PortfolioSnapshotResponse;
+    risk: PortfolioRiskResponse | null;
+  } | null>(null);
   const [isLoading, setIsLoading] = useState(false);
   const [fxRefreshing, setFxRefreshing] = useState(false);
   const [fxRefreshFeedback, setFxRefreshFeedback] = useState<FxRefreshFeedback | null>(null);
@@ -658,6 +710,7 @@ const PortfolioPage: React.FC = () => {
   const [portfolioSignalsWarning, setPortfolioSignalsWarning] = useState<string | null>(null);
   const [portfolioSignalsRefreshKey, setPortfolioSignalsRefreshKey] = useState(0);
   const portfolioSignalsRequestRef = useRef(0);
+  const [showPositionDetails, setShowPositionDetails] = useState(false);
   const [positionAnalysisLoadingKey, setPositionAnalysisLoadingKey] = useState<string | null>(null);
   const [positionAnalysisMessage, setPositionAnalysisMessage] = useState<string | null>(null);
 
@@ -719,6 +772,9 @@ const PortfolioPage: React.FC = () => {
   const queryAccountId = selectedAccount === 'all' ? undefined : selectedAccount;
   const refreshViewKey = `${selectedAccount === 'all' ? 'all' : `account:${selectedAccount}`}:cost:${costMethod}`;
   const refreshContextRef = useRef<FxRefreshContext>({ viewKey: refreshViewKey, requestId: 0 });
+  const currentPortfolioData = portfolioData?.viewKey === refreshViewKey ? portfolioData : null;
+  const snapshot = currentPortfolioData?.snapshot ?? null;
+  const risk = currentPortfolioData?.risk ?? null;
   const hasAccounts = accounts.length > 0;
   const writableAccount = selectedAccount === 'all' ? undefined : accounts.find((item) => item.id === selectedAccount);
   const writableAccountId = writableAccount?.id;
@@ -731,12 +787,12 @@ const PortfolioPage: React.FC = () => {
       ? cashEvents.length
       : corporateEvents.length;
 
-  const isActiveRefreshContext = (requestedViewKey: string, requestedRequestId: number) => {
+  const isActiveRefreshContext = useCallback((requestedViewKey: string, requestedRequestId: number) => {
     return (
       refreshContextRef.current.viewKey === requestedViewKey
       && refreshContextRef.current.requestId === requestedRequestId
     );
-  };
+  }, []);
 
   const loadAccounts = useCallback(async () => {
     try {
@@ -780,38 +836,56 @@ const PortfolioPage: React.FC = () => {
     }
   }, [selectedBroker]);
 
-  const loadSnapshotAndRisk = useCallback(async () => {
-    setIsLoading(true);
+  const reloadSnapshotAndRiskForScope = useCallback(async (
+    requestedViewKey: string,
+    requestedRequestId: number,
+    requestedAccountId: number | undefined,
+    requestedCostMethod: PortfolioCostMethod,
+  ): Promise<boolean> => {
+    const isCurrent = () => isActiveRefreshContext(requestedViewKey, requestedRequestId);
+    if (!isCurrent()) return false;
     setRiskWarning(null);
-    try {
-      const snapshotData = await portfolioApi.getSnapshot({
-        accountId: queryAccountId,
-        costMethod,
-        includeRealtime: false,
-      });
-      setSnapshot(snapshotData);
-      setError(null);
 
+    const query = {
+      accountId: requestedAccountId,
+      costMethod: requestedCostMethod,
+      includeRealtime: true,
+    };
+    try {
+      const snapshotData = await portfolioApi.getSnapshot(query);
+      if (!isCurrent()) return false;
+
+      let riskData: PortfolioRiskResponse | null = null;
+      let warning: string | null = null;
       try {
-        const riskData = await portfolioApi.getRisk({
-          accountId: queryAccountId,
-          costMethod,
-          includeRealtime: false,
-        });
-        setRisk(riskData);
+        riskData = await portfolioApi.getRisk({ ...query, asOf: snapshotData.asOf });
       } catch (riskErr) {
-        setRisk(null);
-        const parsed = getParsedApiError(riskErr);
-        setRiskWarning(parsed.message || '风险数据获取失败，已降级为仅展示快照数据。');
+        warning = getParsedApiError(riskErr).message;
       }
+      if (!isCurrent()) return false;
+      setPortfolioData({ viewKey: requestedViewKey, snapshot: snapshotData, risk: riskData });
+      setRiskWarning(warning);
+      setError(null);
+      return true;
     } catch (err) {
-      setSnapshot(null);
-      setRisk(null);
+      if (!isCurrent()) return false;
+      setPortfolioData(null);
       setError(getParsedApiError(err));
-    } finally {
-      setIsLoading(false);
+      return false;
     }
-  }, [queryAccountId, costMethod]);
+  }, [isActiveRefreshContext]);
+
+  const loadSnapshotAndRisk = useCallback(async () => {
+    const requestId = refreshContextRef.current.requestId + 1;
+    refreshContextRef.current = { viewKey: refreshViewKey, requestId };
+    setFxRefreshing(false);
+    setIsLoading(true);
+    try {
+      await reloadSnapshotAndRiskForScope(refreshViewKey, requestId, queryAccountId, costMethod);
+    } finally {
+      if (isActiveRefreshContext(refreshViewKey, requestId)) setIsLoading(false);
+    }
+  }, [queryAccountId, costMethod, refreshViewKey, reloadSnapshotAndRiskForScope, isActiveRefreshContext]);
 
   const loadEventsPage = useCallback(async (page: number) => {
     setEventLoading(true);
@@ -890,11 +964,6 @@ const PortfolioPage: React.FC = () => {
   }, [loadEvents]);
 
   useEffect(() => {
-    refreshContextRef.current = {
-      viewKey: refreshViewKey,
-      requestId: refreshContextRef.current.requestId + 1,
-    };
-    setFxRefreshing(false);
     setFxRefreshFeedback(null);
   }, [refreshViewKey]);
 
@@ -925,17 +994,42 @@ const PortfolioPage: React.FC = () => {
   }, [snapshot]);
   // A missing snapshot is unknown, not a successfully loaded empty portfolio.
   const positionCount = snapshot === null ? '--' : positionRows.length;
-  const exposureTotal = snapshot?.totalMarketValue;
+  const accountTotals = snapshot?.accounts.length === 1 ? snapshot.accounts[0] : null;
+  const valuationCurrency = accountTotals?.baseCurrency || snapshot?.currency;
+  const valuation = accountTotals ?? snapshot;
+  const missingQuotes = positionRows.filter((row) => !hasUsablePositionQuote(row)).length;
+  const historicalQuotes = positionRows.filter((row) => hasUsablePositionQuote(row) && row.priceStale === true).length;
+  const missingFx = positionRows.some((row) => row.fxAvailable === false)
+    || valuation?.limitations?.includes('fx_rates_missing') === true;
+  const staleFx = valuation?.fxStale === true && !missingFx;
+  const valuedPositions = positionRows.length - missingQuotes
+    - positionRows.filter((row) => hasUsablePositionQuote(row) && row.fxAvailable === false).length;
+  const valuationPartial = missingQuotes > 0 || missingFx;
+  const valuationEstimated = historicalQuotes > 0 || staleFx;
+  const exposureTotal = positionRows.length > 0 && valuedPositions === 0 ? null : valuation?.totalMarketValue;
+  const financialColumn = showPositionDetails ? '' : 'hidden md:table-cell';
+  const marketValueLabel = valuationPartial
+    ? historicalQuotes > 0 ? riskDashboardText.partialHistoricalValue : riskDashboardText.partialMarketValue
+    : valuationEstimated ? riskDashboardText.estimatedMarketValue : text.totalMarketValue;
   const exposureEmptyLabel = snapshot !== null && positionRows.length === 0 && hasFreshFxEvidence(snapshot)
     ? riskDashboardText.noExposure
     : riskDashboardText.exposureUnavailable;
+  const exposureSnapshot = useMemo(() => {
+    if (!snapshot || !accountTotals) return snapshot;
+    return {
+      ...snapshot,
+      currency: accountTotals.baseCurrency,
+      totalMarketValue: accountTotals.totalMarketValue,
+      fxStale: accountTotals.fxStale,
+    };
+  }, [snapshot, accountTotals]);
   const marketExposureRows = useMemo(
-    () => buildExposureRows(snapshot, 'market'),
-    [snapshot],
+    () => buildExposureRows(exposureSnapshot, 'market'),
+    [exposureSnapshot],
   );
   const currencyExposureRows = useMemo(
-    () => buildExposureRows(snapshot, 'currency'),
-    [snapshot],
+    () => buildExposureRows(exposureSnapshot, 'currency'),
+    [exposureSnapshot],
   );
   const portfolioRiskFlags = useMemo(
     () => buildPortfolioRiskFlags(risk, positionRows, snapshot, riskDashboardText),
@@ -1311,61 +1405,6 @@ const PortfolioPage: React.FC = () => {
     setPortfolioSignalsRefreshKey((current) => current + 1);
   };
 
-  const reloadSnapshotAndRiskForScope = useCallback(async (
-    requestedViewKey: string,
-    requestedRequestId: number,
-    requestedAccountId: number | undefined,
-    requestedCostMethod: PortfolioCostMethod,
-  ): Promise<boolean> => {
-    if (!isActiveRefreshContext(requestedViewKey, requestedRequestId)) {
-      return false;
-    }
-
-    setRiskWarning(null);
-
-    try {
-      const snapshotData = await portfolioApi.getSnapshot({
-        accountId: requestedAccountId,
-        costMethod: requestedCostMethod,
-        includeRealtime: false,
-      });
-      if (!isActiveRefreshContext(requestedViewKey, requestedRequestId)) {
-        return false;
-      }
-      setSnapshot(snapshotData);
-      setError(null);
-
-      try {
-        const riskData = await portfolioApi.getRisk({
-          accountId: requestedAccountId,
-          costMethod: requestedCostMethod,
-          includeRealtime: false,
-        });
-        if (!isActiveRefreshContext(requestedViewKey, requestedRequestId)) {
-          return false;
-        }
-        setRisk(riskData);
-        setRiskWarning(null);
-      } catch (riskErr) {
-        if (!isActiveRefreshContext(requestedViewKey, requestedRequestId)) {
-          return false;
-        }
-        setRisk(null);
-        const parsed = getParsedApiError(riskErr);
-        setRiskWarning(parsed.message || '风险数据获取失败，已降级为仅展示快照数据。');
-      }
-      return true;
-    } catch (err) {
-      if (!isActiveRefreshContext(requestedViewKey, requestedRequestId)) {
-        return false;
-      }
-      setSnapshot(null);
-      setRisk(null);
-      setError(getParsedApiError(err));
-      return false;
-    }
-  }, []);
-
   const handleRefreshFx = async () => {
     if (!hasAccounts || isLoading || fxRefreshing) {
       return;
@@ -1440,8 +1479,8 @@ const PortfolioPage: React.FC = () => {
           <div className="rounded-xl border border-white/10 bg-white/[0.02] p-3">
             <div className="grid grid-cols-1 xl:grid-cols-[minmax(0,1fr)_220px_280px] gap-2 items-end">
               <div>
-                <p className="text-xs text-secondary mb-1">{text.accountView}</p>
-                <select
+                <label htmlFor="portfolio-account" className="mb-1 block text-xs text-secondary">{text.accountView}</label>
+                <select id="portfolio-account"
                   value={String(selectedAccount)}
                   onChange={(e) => setSelectedAccount(e.target.value === 'all' ? 'all' : Number(e.target.value))}
                   className={PORTFOLIO_SELECT_CLASS}
@@ -1455,8 +1494,8 @@ const PortfolioPage: React.FC = () => {
                 </select>
               </div>
               <div>
-                <p className="text-xs text-secondary mb-1">{text.costMethod}</p>
-                <select
+                <label htmlFor="portfolio-cost-method" className="mb-1 block text-xs text-secondary">{text.costMethod}</label>
+                <select id="portfolio-cost-method"
                   value={costMethod}
                   onChange={(e) => setCostMethod(e.target.value as PortfolioCostMethod)}
                   className={PORTFOLIO_SELECT_CLASS}
@@ -1611,18 +1650,35 @@ const PortfolioPage: React.FC = () => {
         />
       ) : null}
 
-      <section className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-3">
+      {snapshot && (positionRows.length > 0 || missingFx || staleFx) ? (
+        <section className="rounded-xl border border-border bg-surface/55 p-4" aria-label={riskDashboardText.quoteCoverage}>
+          <h2 className="text-sm font-semibold text-foreground">{riskDashboardText.quoteCoverage}</h2>
+          <div className="mt-1 space-y-1 text-sm text-secondary" role="status">
+            <p>{formatUiText(riskDashboardText.quoteCoverageDetail, {
+              fresh: positionRows.length - missingQuotes - historicalQuotes,
+              total: positionRows.length,
+              historical: historicalQuotes,
+              missing: missingQuotes,
+              valued: valuedPositions,
+            })}</p>
+            <p>{formatUiText(riskDashboardText.snapshotDate, { date: snapshot.asOf })}</p>
+            {missingFx || staleFx ? <p className="text-warning">{missingFx ? riskDashboardText.fxUnavailable : riskDashboardText.fxEstimated}</p> : null}
+          </div>
+        </section>
+      ) : null}
+
+      <section className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-3" aria-busy={isLoading}>
         <Card variant="gradient" padding="md">
-          <p className="text-xs text-secondary">{text.totalEquity}</p>
-          <p className="mt-1 text-xl font-semibold text-foreground">{formatMoney(snapshot?.totalEquity, snapshot?.currency || 'CNY')}</p>
+          <p className="text-xs text-secondary">{valuationPartial ? riskDashboardText.partialEquity : valuationEstimated ? riskDashboardText.estimatedEquity : text.totalEquity}</p>
+          <p className="mt-1 text-xl font-semibold text-foreground">{formatMoney(valuation?.totalEquity, valuationCurrency)}</p>
         </Card>
         <Card variant="gradient" padding="md">
-          <p className="text-xs text-secondary">{text.totalMarketValue}</p>
-          <p className="mt-1 text-xl font-semibold text-foreground">{formatMoney(snapshot?.totalMarketValue, snapshot?.currency || 'CNY')}</p>
+          <p className="text-xs text-secondary">{marketValueLabel}</p>
+          <p className="mt-1 text-xl font-semibold text-foreground">{formatMoney(exposureTotal, valuationCurrency)}</p>
         </Card>
         <Card variant="gradient" padding="md">
-          <p className="text-xs text-secondary">{text.totalCash}</p>
-          <p className="mt-1 text-xl font-semibold text-foreground">{formatMoney(snapshot?.totalCash, snapshot?.currency || 'CNY')}</p>
+          <p className="text-xs text-secondary">{missingFx ? riskDashboardText.partialCash : staleFx ? riskDashboardText.estimatedCash : text.totalCash}</p>
+          <p className="mt-1 text-xl font-semibold text-foreground">{formatMoney(valuation?.totalCash, valuationCurrency)}</p>
         </Card>
         <Card variant="gradient" padding="md">
           <div className="flex items-start justify-between gap-3">
@@ -1636,9 +1692,11 @@ const PortfolioPage: React.FC = () => {
               {fxRefreshing ? text.refreshing : text.refreshFx}
             </button>
           </div>
-          <div className="mt-2">{snapshot?.fxStale === true
-            ? <Badge variant="warning">{text.stale}</Badge>
-            : snapshot?.fxStale === false
+          <div className="mt-2">{missingFx
+            ? <Badge variant="warning">{riskDashboardText.unavailable}</Badge>
+            : valuation?.fxStale === true
+              ? <Badge variant="warning">{text.stale}</Badge>
+              : valuation?.fxStale === false
               ? <Badge variant="success">{text.latest}</Badge>
               : <Badge variant="default">{riskDashboardText.unavailable}</Badge>}</div>
           {fxRefreshFeedback ? (
@@ -1661,7 +1719,7 @@ const PortfolioPage: React.FC = () => {
             </div>
             <div className="flex flex-wrap items-center gap-2 text-xs text-secondary">
               <span>{riskDashboardText.positions}: {positionCount}</span>
-              <span>{text.totalMarketValue}: {formatMoney(exposureTotal, snapshot?.currency || 'CNY')}</span>
+              <span>{marketValueLabel}: {formatMoney(exposureTotal, valuationCurrency)}</span>
             </div>
           </div>
           <div className="grid gap-4 xl:grid-cols-[minmax(0,1.25fr)_minmax(0,0.75fr)]">
@@ -1684,14 +1742,14 @@ const PortfolioPage: React.FC = () => {
               <PortfolioExposureList
                 title={riskDashboardText.marketExposure}
                 rows={marketExposureRows}
-                currency={snapshot?.currency || 'CNY'}
+                currency={valuationCurrency || 'CNY'}
                 emptyLabel={exposureEmptyLabel}
                 positionLabel={riskDashboardText.positions}
               />
               <PortfolioExposureList
                 title={riskDashboardText.currencyExposure}
                 rows={currencyExposureRows}
-                currency={snapshot?.currency || 'CNY'}
+                currency={valuationCurrency || 'CNY'}
                 emptyLabel={exposureEmptyLabel}
                 positionLabel={riskDashboardText.positions}
               />
@@ -1706,6 +1764,12 @@ const PortfolioPage: React.FC = () => {
             <h2 className="text-sm font-semibold text-foreground">{text.positionsTitle}</h2>
             <span className="text-xs text-secondary">{formatUiText(text.countItems, { count: positionCount })}</span>
           </div>
+          {positionRows.length > 0 ? (
+            <button type="button" className="btn-secondary mb-3 md:hidden" aria-expanded={showPositionDetails}
+              aria-controls="portfolio-positions-table" onClick={() => setShowPositionDetails((value) => !value)}>
+              {showPositionDetails ? riskDashboardText.hidePositionDetails : riskDashboardText.showPositionDetails}
+            </button>
+          ) : null}
           {portfolioSignalsWarning ? (
             <InlineAlert
               variant="warning"
@@ -1727,19 +1791,19 @@ const PortfolioPage: React.FC = () => {
               className="border-none bg-transparent px-4 py-8 shadow-none"
             />
           ) : (
-            <div className="overflow-x-auto">
-              <table className="min-w-[860px] w-full text-sm">
+            <div className="overflow-x-auto rounded-lg focus-visible:outline-2 focus-visible:outline-cyan" tabIndex={0} role="region" aria-label={text.positionsTitle}>
+              <table id="portfolio-positions-table" className={`w-full text-sm ${showPositionDetails ? 'min-w-[860px]' : 'md:min-w-[860px]'}`}>
                 <thead className="text-xs text-secondary border-b border-white/10">
                   <tr>
-                    <th className="text-left py-2 pr-2">{text.account}</th>
+                    <th scope="col" className={`text-left py-2 pr-2 ${financialColumn}`}>{text.account}</th>
                     <th className="text-left py-2 pr-2">{text.code}</th>
-                    <th className="text-right py-2 pr-2">{text.quantity}</th>
-                    <th className="text-right py-2 pr-2">{text.avgCost}</th>
+                    <th scope="col" className={`text-right py-2 pr-2 ${financialColumn}`}>{text.quantity}</th>
+                    <th scope="col" className={`text-right py-2 pr-2 ${financialColumn}`}>{text.avgCost}</th>
                     <th className="text-right py-2 pr-2">{text.lastPrice}</th>
-                    <th className="text-right py-2 pr-2">{text.marketValue}</th>
-                    <th className="text-right py-2 pr-3">{text.unrealizedPnl}</th>
-                    <th className="text-right py-2 pr-3">{text.returnPct}</th>
-                    <th className="min-w-[9rem] text-right py-2 pr-3">{t('decisionSignals.portfolioColumn')}</th>
+                    <th scope="col" className={`text-right py-2 pr-2 ${financialColumn}`}>{text.marketValue}</th>
+                    <th scope="col" className={`text-right py-2 pr-3 ${financialColumn}`}>{text.unrealizedPnl}</th>
+                    <th scope="col" className={`text-right py-2 pr-3 ${financialColumn}`}>{text.returnPct}</th>
+                    <th scope="col" className={`min-w-[9rem] text-right py-2 pr-3 ${financialColumn}`}>{t('decisionSignals.portfolioColumn')}</th>
                     <th className="w-20 text-right py-2">{text.action}</th>
                   </tr>
                 </thead>
@@ -1750,20 +1814,26 @@ const PortfolioPage: React.FC = () => {
                     const signal = signalByPositionKey.get(rowKey);
                     return (
                     <tr key={rowKey} className="border-b border-white/5">
-                      <td className="py-2 pr-2 text-secondary">{row.accountName}</td>
-                      <td className="py-2 pr-2 font-mono text-foreground">{row.symbol}</td>
-                      <td className="py-2 pr-2 text-right">{row.quantity.toFixed(2)}</td>
-                      <td className="py-2 pr-2 text-right">{row.avgCost.toFixed(4)}</td>
+                      <td className={`py-2 pr-2 text-secondary ${financialColumn}`}>{row.accountName}</td>
+                      <th scope="row" className="py-2 pr-2 text-left font-mono font-normal text-foreground">
+                        {row.symbol}
+                        {!showPositionDetails ? <span className="block text-xs text-secondary md:hidden">{row.accountName}</span> : null}
+                      </th>
+                      <td className={`py-2 pr-2 text-right ${financialColumn}`}>{row.quantity.toFixed(2)}</td>
+                      <td className={`py-2 pr-2 text-right ${financialColumn}`}>{row.avgCost.toFixed(4)}</td>
                       <td className="py-2 pr-2 text-right">
                         <div>{formatPositionPrice(row)}</div>
-                        <div className={`text-[11px] ${hasPositionPrice(row) ? 'text-secondary' : 'text-warning'}`}>
-                          {getPositionPriceLabel(row)}
+                        <div className={`text-[11px] ${hasPositionPrice(row) && !row.priceStale ? 'text-secondary' : 'text-warning'}`}>
+                          {getPositionPriceLabel(row, language)}
                         </div>
                       </td>
-                      <td className="py-2 pr-2 text-right">{formatPositionMoney(row.marketValueBase, row)}</td>
+                      <td className={`py-2 pr-2 text-right ${financialColumn}`}>
+                        {formatPositionMoney(row.marketValueBase, row)}
+                        {row.fxAvailable === false ? <div className="text-xs text-warning">{riskDashboardText.rowFxUnavailable}</div> : null}
+                      </td>
                       <td
-                        className={`py-2 pr-3 text-right ${
-                          hasPositionPrice(row)
+                        className={`py-2 pr-3 text-right ${financialColumn} ${
+                          hasPositionPrice(row) && row.fxAvailable !== false
                             ? row.unrealizedPnlBase >= 0
                               ? 'text-success'
                               : 'text-danger'
@@ -1773,17 +1843,17 @@ const PortfolioPage: React.FC = () => {
                         {formatPositionMoney(row.unrealizedPnlBase, row)}
                       </td>
                       <td
-                        className={`py-2 pr-3 text-right ${
-                          hasPositionPrice(row) && row.unrealizedPnlPct !== null && row.unrealizedPnlPct !== undefined
+                        className={`py-2 pr-3 text-right ${financialColumn} ${
+                          hasPositionPrice(row) && row.fxAvailable !== false && row.unrealizedPnlPct !== null && row.unrealizedPnlPct !== undefined
                             ? row.unrealizedPnlPct >= 0
                               ? 'text-success'
                               : 'text-danger'
                             : 'text-secondary'
                         }`}
                       >
-                        {formatSignedPct(row.unrealizedPnlPct)}
+                        {hasPositionPrice(row) && row.fxAvailable !== false ? formatSignedPct(row.unrealizedPnlPct) : '--'}
                       </td>
-                      <td className="py-2 pr-3 text-right align-top">
+                      <td className={`py-2 pr-3 text-right align-top ${financialColumn}`}>
                         <PortfolioSignalSummary item={signal} loading={portfolioSignalsLoading} />
                       </td>
                       <td className="py-2 text-right">
@@ -1833,6 +1903,9 @@ const PortfolioPage: React.FC = () => {
           <div className="mt-3 text-xs text-secondary space-y-1">
             <div>{text.displayScope}: {concentrationMode === 'sector' ? text.sectorDimension : text.positionDimensionFallback}</div>
             <div>{text.sectorAlert}: {riskAvailability.sectorConcentration ? (risk?.sectorConcentration?.alert ? text.yes : text.no) : riskDashboardText.unavailable}</div>
+            {!riskAvailability.sectorConcentration && positionRows.some((row) => row.market.toLowerCase() !== 'cn') ? (
+              <p>{riskDashboardText.nonLocalSector}</p>
+            ) : null}
             <div>{text.topWeight}: {formatPct(concentrationTopWeight)}</div>
           </div>
         </Card>
@@ -1860,14 +1933,22 @@ const PortfolioPage: React.FC = () => {
           <div className="text-xs text-secondary space-y-1">
             <div>{text.triggeredCount}: {riskAvailability.stopLoss ? (risk?.stopLoss?.triggeredCount ?? 0) : '--'}</div>
             <div>{text.nearCount}: {riskAvailability.stopLoss ? (risk?.stopLoss?.nearCount ?? 0) : '--'}</div>
-            <div>{text.alert}: {riskAvailability.stopLoss ? (risk?.stopLoss?.nearAlert ? text.yes : text.no) : riskDashboardText.unavailable}</div>
+            <div>{text.alert}: {riskAvailability.stopLoss
+              ? risk?.stopLoss?.nearAlert ? text.yes : (risk?.stopLoss?.unavailableCount ?? 0) > 0 ? riskDashboardText.partialAssessment : text.no
+              : riskDashboardText.unavailable}</div>
+            {risk?.stopLoss?.evaluatedCount != null && risk.stopLoss.unavailableCount != null ? (
+              <div>{formatUiText(riskDashboardText.stopLossCoverage, {
+                evaluated: risk.stopLoss.evaluatedCount,
+                unavailable: risk.stopLoss.unavailableCount,
+              })}</div>
+            ) : null}
           </div>
         </Card>
         <Card padding="md">
           <h3 className="text-sm font-semibold text-foreground mb-2">{text.scope}</h3>
           <div className="text-xs text-secondary space-y-1">
             <div>{text.accountCount}: {snapshot?.accountCount ?? '--'}</div>
-            <div>{text.currency}: {snapshot?.currency || '--'}</div>
+            <div>{text.currency}: {valuationCurrency || '--'}</div>
             <div>{text.costMethodShort}: {(snapshot?.costMethod || costMethod).toUpperCase()}</div>
           </div>
         </Card>
@@ -1903,27 +1984,27 @@ const PortfolioPage: React.FC = () => {
         <Card padding="md">
           <h3 className="text-sm font-semibold text-foreground mb-3">手工录入：交易</h3>
           <form className="space-y-2" onSubmit={handleTradeSubmit}>
-            <input className={PORTFOLIO_INPUT_CLASS} placeholder="股票代码（例如 600519）" value={tradeForm.symbol}
+            <input className={PORTFOLIO_INPUT_CLASS} placeholder="股票代码（例如 600519）" aria-label={language === 'en' ? 'Stock symbol' : '股票代码'} value={tradeForm.symbol}
               onChange={(e) => setTradeForm((prev) => ({ ...prev, symbol: e.target.value }))} required />
             <div className="grid grid-cols-2 gap-2">
-              <input className={PORTFOLIO_INPUT_CLASS} type="date" value={tradeForm.tradeDate}
+              <input className={PORTFOLIO_INPUT_CLASS} type="date" aria-label={language === 'en' ? 'Trade date' : '交易日期'} value={tradeForm.tradeDate}
                 onChange={(e) => setTradeForm((prev) => ({ ...prev, tradeDate: e.target.value }))} required />
-              <select className={PORTFOLIO_SELECT_CLASS} value={tradeForm.side}
+              <select className={PORTFOLIO_SELECT_CLASS} aria-label={language === 'en' ? 'Trade side' : '交易方向'} value={tradeForm.side}
                 onChange={(e) => setTradeForm((prev) => ({ ...prev, side: e.target.value as PortfolioSide }))}>
                 <option value="buy">买入</option>
                 <option value="sell">卖出</option>
               </select>
             </div>
             <div className="grid grid-cols-2 gap-2">
-              <input className={PORTFOLIO_INPUT_CLASS} type="number" min="0" step="0.0001" placeholder="数量（必填）" value={tradeForm.quantity}
+              <input className={PORTFOLIO_INPUT_CLASS} type="number" min="0" step="0.0001" placeholder="数量（必填）" aria-label={language === 'en' ? 'Quantity' : '成交数量'} value={tradeForm.quantity}
                 onChange={(e) => setTradeForm((prev) => ({ ...prev, quantity: e.target.value }))} required />
-              <input className={PORTFOLIO_INPUT_CLASS} type="number" min="0" step="0.0001" placeholder="成交价（必填）" value={tradeForm.price}
+              <input className={PORTFOLIO_INPUT_CLASS} type="number" min="0" step="0.0001" placeholder="成交价（必填）" aria-label={language === 'en' ? 'Execution price' : '成交价'} value={tradeForm.price}
                 onChange={(e) => setTradeForm((prev) => ({ ...prev, price: e.target.value }))} required />
             </div>
             <div className="grid grid-cols-2 gap-2">
-              <input className={PORTFOLIO_INPUT_CLASS} type="number" min="0" step="0.0001" placeholder="手续费（可选）" value={tradeForm.fee}
+              <input className={PORTFOLIO_INPUT_CLASS} type="number" min="0" step="0.0001" placeholder="手续费（可选）" aria-label={language === 'en' ? 'Fee' : '手续费'} value={tradeForm.fee}
                 onChange={(e) => setTradeForm((prev) => ({ ...prev, fee: e.target.value }))} />
-              <input className={PORTFOLIO_INPUT_CLASS} type="number" min="0" step="0.0001" placeholder="税费（可选）" value={tradeForm.tax}
+              <input className={PORTFOLIO_INPUT_CLASS} type="number" min="0" step="0.0001" placeholder="税费（可选）" aria-label={language === 'en' ? 'Tax' : '税费'} value={tradeForm.tax}
                 onChange={(e) => setTradeForm((prev) => ({ ...prev, tax: e.target.value }))} />
             </div>
             <p className="text-xs text-secondary">手续费和税费可留空，系统将按 0 处理。</p>
@@ -1935,17 +2016,17 @@ const PortfolioPage: React.FC = () => {
           <h3 className="text-sm font-semibold text-foreground mb-3">手工录入：资金流水</h3>
           <form className="space-y-2" onSubmit={handleCashSubmit}>
             <div className="grid grid-cols-2 gap-2">
-              <input className={PORTFOLIO_INPUT_CLASS} type="date" value={cashForm.eventDate}
+              <input className={PORTFOLIO_INPUT_CLASS} type="date" aria-label={language === 'en' ? 'Cash transaction date' : '资金流水日期'} value={cashForm.eventDate}
                 onChange={(e) => setCashForm((prev) => ({ ...prev, eventDate: e.target.value }))} required />
-              <select className={PORTFOLIO_SELECT_CLASS} value={cashForm.direction}
+              <select className={PORTFOLIO_SELECT_CLASS} aria-label={language === 'en' ? 'Cash direction' : '资金方向'} value={cashForm.direction}
                 onChange={(e) => setCashForm((prev) => ({ ...prev, direction: e.target.value as PortfolioCashDirection }))}>
                 <option value="in">流入</option>
                 <option value="out">流出</option>
               </select>
             </div>
             <input className={PORTFOLIO_INPUT_CLASS} type="number" min="0" step="0.0001" placeholder="金额"
-              value={cashForm.amount} onChange={(e) => setCashForm((prev) => ({ ...prev, amount: e.target.value }))} required />
-            <input className={PORTFOLIO_INPUT_CLASS} placeholder={`币种（可选，默认 ${writableAccount?.baseCurrency || '账户基准币'}）`} value={cashForm.currency}
+              aria-label={language === 'en' ? 'Amount' : '金额'} value={cashForm.amount} onChange={(e) => setCashForm((prev) => ({ ...prev, amount: e.target.value }))} required />
+            <input className={PORTFOLIO_INPUT_CLASS} placeholder={`币种（可选，默认 ${writableAccount?.baseCurrency || '账户基准币'}）`} aria-label={language === 'en' ? 'Currency' : '币种'} value={cashForm.currency}
               onChange={(e) => setCashForm((prev) => ({ ...prev, currency: e.target.value }))} />
             <button type="submit" className="btn-secondary w-full" disabled={!writableAccountId}>提交资金流水</button>
           </form>
@@ -1954,12 +2035,12 @@ const PortfolioPage: React.FC = () => {
         <Card padding="md">
           <h3 className="text-sm font-semibold text-foreground mb-3">手工录入：公司行为</h3>
           <form className="space-y-2" onSubmit={handleCorporateSubmit}>
-            <input className={PORTFOLIO_INPUT_CLASS} placeholder="股票代码" value={corpForm.symbol}
+            <input className={PORTFOLIO_INPUT_CLASS} placeholder="股票代码" aria-label={language === 'en' ? 'Stock symbol' : '股票代码'} value={corpForm.symbol}
               onChange={(e) => setCorpForm((prev) => ({ ...prev, symbol: e.target.value }))} required />
             <div className="grid grid-cols-2 gap-2">
-              <input className={PORTFOLIO_INPUT_CLASS} type="date" value={corpForm.effectiveDate}
+              <input className={PORTFOLIO_INPUT_CLASS} type="date" aria-label={language === 'en' ? 'Corporate action date' : '公司行为日期'} value={corpForm.effectiveDate}
                 onChange={(e) => setCorpForm((prev) => ({ ...prev, effectiveDate: e.target.value }))} required />
-              <select className={PORTFOLIO_SELECT_CLASS} value={corpForm.actionType}
+              <select className={PORTFOLIO_SELECT_CLASS} aria-label={language === 'en' ? 'Corporate action type' : '公司行为类型'} value={corpForm.actionType}
                 onChange={(e) => setCorpForm((prev) => ({ ...prev, actionType: e.target.value as PortfolioCorporateActionType }))}>
                 <option value="cash_dividend">现金分红</option>
                 <option value="split_adjustment">拆并股调整</option>
@@ -1967,11 +2048,11 @@ const PortfolioPage: React.FC = () => {
             </div>
             {corpForm.actionType === 'cash_dividend' ? (
               <input className={PORTFOLIO_INPUT_CLASS} type="number" min="0" step="0.000001" placeholder="每股分红"
-                value={corpForm.cashDividendPerShare}
+                aria-label={language === 'en' ? 'Cash dividend per share' : '每股现金分红'} value={corpForm.cashDividendPerShare}
                 onChange={(e) => setCorpForm((prev) => ({ ...prev, cashDividendPerShare: e.target.value, splitRatio: '' }))} required />
             ) : (
               <input className={PORTFOLIO_INPUT_CLASS} type="number" min="0" step="0.000001" placeholder="拆并股比例"
-                value={corpForm.splitRatio}
+                aria-label={language === 'en' ? 'Split ratio' : '拆并股比例'} value={corpForm.splitRatio}
                 onChange={(e) => setCorpForm((prev) => ({ ...prev, splitRatio: e.target.value, cashDividendPerShare: '' }))} required />
             )}
             <button type="submit" className="btn-secondary w-full" disabled={!writableAccountId}>提交企业行为</button>

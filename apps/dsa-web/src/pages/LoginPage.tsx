@@ -1,6 +1,6 @@
 import type React from 'react';
 import { useState, useEffect } from 'react';
-import { motion, useMotionValue, useTransform, useSpring } from "motion/react";
+import { motion, useMotionValue, useReducedMotion, useTransform, useSpring } from "motion/react";
 import { Lock, Loader2, Cpu, TrendingUp, Network, ShieldCheck } from "lucide-react";
 import { Button, Input, ParticleBackground } from '../components/common';
 import { UiLanguageToggle } from '../components/i18n/UiLanguageToggle';
@@ -16,6 +16,7 @@ const LoginPage: React.FC = () => {
   const { login, passwordSet, setupState } = useAuth();
   const { t } = useUiLanguage();
   const navigate = useNavigate();
+  const reduceMotion = useReducedMotion();
 
   // Set page title
   useEffect(() => {
@@ -40,6 +41,11 @@ const LoginPage: React.FC = () => {
   const smoothY = useSpring(mouseY, { damping: 30, stiffness: 200 });
 
   useEffect(() => {
+    if (reduceMotion) {
+      mouseX.set(0);
+      mouseY.set(0);
+      return;
+    }
     const handleMouseMove = (e: MouseEvent) => {
       const x = e.clientX / window.innerWidth - 0.5;
       const y = e.clientY / window.innerHeight - 0.5;
@@ -48,7 +54,7 @@ const LoginPage: React.FC = () => {
     };
     window.addEventListener("mousemove", handleMouseMove);
     return () => window.removeEventListener("mousemove", handleMouseMove);
-  }, [mouseX, mouseY]);
+  }, [mouseX, mouseY, reduceMotion]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -100,7 +106,7 @@ const LoginPage: React.FC = () => {
 
       <div className="sm:mx-auto sm:w-full sm:max-w-md relative z-10">
         <motion.div
-          initial={{ opacity: 0, y: -20 }}
+          initial={reduceMotion ? false : { opacity: 0, y: -20 }}
           animate={{ opacity: 1, y: 0 }}
           transition={{ duration: 0.5, ease: "easeOut" }}
           className="flex flex-col items-center justify-center mb-10 relative"
@@ -131,7 +137,7 @@ const LoginPage: React.FC = () => {
           </div>
 
           <motion.div 
-            initial={{ opacity: 0 }}
+            initial={reduceMotion ? false : { opacity: 0 }}
             animate={{ opacity: 1 }}
             transition={{ delay: 0.3 }}
             className="mt-6 flex items-center gap-2 rounded-full border border-[var(--login-accent-border)] bg-[var(--login-accent-soft)] px-3 py-1 text-[10px] font-medium text-[var(--login-accent-text)] backdrop-blur-sm"
@@ -142,7 +148,7 @@ const LoginPage: React.FC = () => {
         </motion.div>
 
         <motion.div
-          initial={{ opacity: 0, scale: 0.95 }}
+          initial={reduceMotion ? false : { opacity: 0, scale: 0.95 }}
           animate={{ opacity: 1, scale: 1 }}
           transition={{ duration: 0.5, delay: 0.1 }}
           className="relative group z-20 pointer-events-auto"
@@ -212,7 +218,7 @@ const LoginPage: React.FC = () => {
 
               {error && (
                 <motion.div
-                  initial={{ opacity: 0, height: 0 }}
+                  initial={reduceMotion ? false : { opacity: 0, height: 0 }}
                   animate={{ opacity: 1, height: 'auto' }}
                   className="overflow-hidden"
                 >
@@ -235,14 +241,14 @@ const LoginPage: React.FC = () => {
                 <div className="relative z-10 flex items-center justify-center gap-2">
                   {isSubmitting ? (
                     <>
-                      <Loader2 className="h-4 w-4 animate-spin" />
+                      <Loader2 className="h-4 w-4 motion-safe:animate-spin" aria-hidden="true" />
                       <span>{isFirstTime ? t('login.setupSubmitting') : t('login.loginSubmitting')}</span>
                     </>
                   ) : (
                     <span>{isFirstTime ? t('login.setupSubmit') : t('login.loginSubmit')}</span>
                   )}
                 </div>
-                <div className="absolute inset-0 z-0 bg-gradient-to-r from-transparent via-white/10 to-transparent -translate-x-full group-hover:animate-[shimmer_1.5s_infinite] pointer-events-none" />
+                <div className="absolute inset-0 z-0 bg-gradient-to-r from-transparent via-white/10 to-transparent -translate-x-full motion-safe:group-hover:animate-[shimmer_1.5s_infinite] pointer-events-none" />
               </Button>
             </form>
           </div>
@@ -250,7 +256,7 @@ const LoginPage: React.FC = () => {
 
         {/* Footer info */}
         <motion.p 
-          initial={{ opacity: 0 }}
+          initial={reduceMotion ? false : { opacity: 0 }}
           animate={{ opacity: 1 }}
           transition={{ delay: 0.6 }}
           className="mt-8 text-center font-mono text-xs uppercase tracking-wider text-[var(--login-text-muted)]"

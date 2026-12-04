@@ -16,6 +16,8 @@ import {
 import { Badge, Button, InlineAlert, Input, ScrollArea, StatusDot } from '../common';
 import { DashboardPanelHeader, DashboardStateBlock } from '../dashboard';
 import { StockBar } from '../history';
+import type { WatchlistQuote } from '../../api/watchlistQuotes';
+import { useWatchlistQuotes } from '../../hooks/useWatchlistQuotes';
 import type { StockBarItem, TaskInfo } from '../../types/analysis';
 import { getSentimentColor } from '../../types/analysis';
 import { buildDecisionActionLabelMap, getDecisionActionLabel } from '../../utils/decisionAction';
@@ -28,6 +30,29 @@ import { isWatchlistRowPendingAnalysis } from './watchlistRowState';
 
 export type HomeWorkspaceTab = 'watchlist' | 'today' | 'history';
 export type WatchlistAnalyzeMode = 'all' | 'pending';
+
+const US_INDEX_CODES = new Set([
+  'SPX', '^GSPC', 'GSPC', 'DJI', '^DJI', 'DJIA', 'IXIC', '^IXIC', 'NASDAQ',
+  'NDX', '^NDX', 'VIX', '^VIX', 'RUT', '^RUT',
+]);
+
+function getUsQuoteKey(code: string): string {
+  const key = code.trim().toUpperCase().replace(/\.US$/, '').replace(/-([A-Z])$/, '.$1');
+  return US_INDEX_CODES.has(key) || /^[A-Z]{1,5}(?:\.[A-Z])?$/.test(key) ? key : '';
+}
+
+function formatEasternTime(value: string | null | undefined, locale: string): string | null {
+  const date = new Date(value ?? '');
+  if (Number.isNaN(date.getTime())) return null;
+  return new Intl.DateTimeFormat(locale, {
+    month: 'numeric',
+    day: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+    hourCycle: 'h23',
+    timeZone: 'America/New_York',
+  }).format(date);
+}
 
 export interface HomeWatchlistRow {
   code: string;
@@ -238,15 +263,72 @@ const WatchlistSignalCell: React.FC<{ signal: WatchlistSignal }> = ({ signal }) 
   </span>
 );
 
+const WatchlistQuoteLine: React.FC<{
+  id: string;
+  quote?: WatchlistQuote;
+  unavailable: boolean;
+}> = ({ id, quote, unavailable }) => {
+  const { language, t } = useUiLanguage();
+  const locale = language === 'zh' ? 'zh-CN' : 'en-US';
+  const price = quote?.currentPrice;
+  if (!quote || typeof price !== 'number' || !Number.isFinite(price) || price <= 0) {
+    return <span id={id} className="mt-1 block text-xs text-secondary-text">{t('watchlist.quoteUnavailable')}</span>;
+  }
+
+  const currencyOptions: Intl.NumberFormatOptions = US_INDEX_CODES.has(getUsQuoteKey(quote.stockCode))
+    ? {}
+    : { style: 'currency', currency: 'USD' };
+  const priceText = new Intl.NumberFormat(locale, {
+    ...currencyOptions,
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 4,
+  }).format(price);
+  const change = quote.changePercent;
+  const changeText = typeof change === 'number' && Number.isFinite(change)
+    ? new Intl.NumberFormat(locale, {
+      style: 'percent',
+      signDisplay: 'exceptZero',
+      minimumFractionDigits: 2,
+      maximumFractionDigits: 2,
+    }).format(change / 100)
+    : null;
+  const isOlderQuote = quote.stale || unavailable;
+  const description = [
+    `${t('watchlist.quotePrice')} ${priceText}`,
+    changeText && `${t('watchlist.quoteDayChange')} ${changeText}`,
+    isOlderQuote && t('watchlist.quoteOlder'),
+  ].filter(Boolean).join(' · ');
+
+  return (
+    <>
+      <span id={id} className="sr-only">{description}</span>
+      <span aria-hidden="true" className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs">
+        <span className="font-medium text-foreground tabular-nums">{priceText}</span>
+        {changeText ? <span className="text-secondary-text tabular-nums">{changeText}</span> : null}
+        {isOlderQuote ? (
+          <span className="inline-flex items-center gap-1 text-secondary-text">
+            <StatusDot tone="neutral" className="h-1.5 w-1.5" />
+            {t('watchlist.quoteOlder')}
+          </span>
+        ) : null}
+      </span>
+    </>
+  );
+};
+
 const WatchlistRowItem: React.FC<{
   row: HomeWatchlistRow;
+  showQuote: boolean;
+  quote?: WatchlistQuote;
+  quotesUnavailable: boolean;
   onRemove: (code: string) => Promise<void>;
   onOpenDetail: (row: HomeWatchlistRow) => void;
   disabled: boolean;
   selected: boolean;
-}> = ({ row, onRemove, onOpenDetail, disabled, selected }) => {
+}> = ({ row, showQuote, quote, quotesUnavailable, onRemove, onOpenDetail, disabled, selected }) => {
   const { t } = useUiLanguage();
   const signalDescriptionId = useId();
+  const quoteDescriptionId = useId();
   const taskLabel = getTaskStatusLabel(row.activeTask, t);
   const isLatestDetailLoading = Boolean(row.isTodayStatusLoading);
   const isLatestDetailUnavailable = !isLatestDetailLoading && Boolean(row.isTodayStatusUnknown);
@@ -286,14 +368,14 @@ const WatchlistRowItem: React.FC<{
             : isLatestDetailUnavailable
               ? t('watchlist.latestDetailUnavailableAria', { code: row.code })
             : t('watchlist.noLatestDetailAria', { code: row.code })}
-        aria-describedby={signalDescriptionId}
-        className="grid min-w-0 cursor-pointer gap-2 rounded-lg text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan/30"
+        aria-describedby={showQuote ? `${signalDescriptionId} ${quoteDescriptionId}` : signalDescriptionId}
+        className="col-span-full row-start-1 grid min-w-0 cursor-pointer grid-cols-subgrid gap-2 rounded-lg text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan/30"
         onClick={handleOpenDetail}
       >
         <span id={signalDescriptionId} className="sr-only">
           {signalDescription}
         </span>
-        <div className="min-w-0">
+        <div className="col-start-1 row-start-1 min-w-0">
           <div className="flex min-w-0 items-center gap-2">
             <span className="truncate text-sm font-semibold text-foreground">
               {truncateStockName(stockName)}
@@ -317,6 +399,7 @@ const WatchlistRowItem: React.FC<{
               </>
             ) : null}
           </div>
+          {showQuote ? <WatchlistQuoteLine id={quoteDescriptionId} quote={quote} unavailable={quotesUnavailable} /> : null}
           <div className="flex min-w-0 items-center justify-between gap-2 text-[11px]">
             <span className={`truncate ${canOpenDetail ? 'text-primary' : isLatestDetailLoading ? 'text-muted-text' : 'text-warning'}`}>
               {canOpenDetail
@@ -328,24 +411,24 @@ const WatchlistRowItem: React.FC<{
                   : t('watchlist.noLatestDetailCta')}
             </span>
           </div>
-          <div className="mt-2 grid min-w-0 grid-cols-1 gap-1.5">
-            <WatchlistSignalCell signal={signals.change} />
-            <WatchlistSignalCell signal={signals.state} />
-            <WatchlistSignalCell signal={signals.nextAction} />
-          </div>
-          {row.activeTask ? (
-            <div className="flex min-w-0 items-center gap-2 text-[11px] text-muted-text">
-              <StatusDot
-                tone={row.activeTask.status === 'processing' ? 'info' : 'neutral'}
-                pulse={row.activeTask.status === 'processing'}
-                className="h-1.5 w-1.5"
-              />
-              <span className="truncate">{t('watchlist.taskRunning', { status: taskLabel })}</span>
-            </div>
-          ) : null}
         </div>
+        <div className="col-span-full row-start-2 grid min-w-0 grid-cols-3 gap-1.5">
+          <WatchlistSignalCell signal={signals.change} />
+          <WatchlistSignalCell signal={signals.state} />
+          <WatchlistSignalCell signal={signals.nextAction} />
+        </div>
+        {row.activeTask ? (
+          <div className="col-span-full row-start-3 flex min-w-0 items-center gap-2 text-[11px] text-muted-text">
+            <StatusDot
+              tone={row.activeTask.status === 'processing' ? 'info' : 'neutral'}
+              pulse={row.activeTask.status === 'processing'}
+              className="h-1.5 w-1.5"
+            />
+            <span className="truncate">{t('watchlist.taskRunning', { status: taskLabel })}</span>
+          </div>
+        ) : null}
       </button>
-      <div className="flex shrink-0 items-start gap-1.5">
+      <div className="z-10 col-start-2 row-start-1 flex shrink-0 items-start gap-1.5 self-start">
         <ScoreBadge item={item} />
         <Button
           type="button"
@@ -412,8 +495,25 @@ export const HomeStockWorkspace: React.FC<HomeStockWorkspaceProps> = ({
   isDeleting = false,
   className = '',
 }) => {
-  const { t } = useUiLanguage();
+  const { language, t } = useUiLanguage();
   const [draftCode, setDraftCode] = useState('');
+  const quoteKey = useMemo(() => (
+    Array.from(new Set(watchlistRows.map((row) => getUsQuoteKey(row.code)).filter(Boolean))).sort().join(',')
+  ), [watchlistRows]);
+  const hasUsQuotes = quoteKey.length > 0;
+  const quotesState = useWatchlistQuotes(activeTab === 'watchlist' && hasUsQuotes && !watchlistLoading, quoteKey);
+  const quotesByCode = useMemo(() => (
+    new Map<string, WatchlistQuote>(quotesState.snapshot?.quotes.map((quote) => [getUsQuoteKey(quote.stockCode), quote]))
+  ), [quotesState.snapshot]);
+  const quoteUpdatedTime = formatEasternTime(quotesState.snapshot?.updatedAt, language === 'zh' ? 'zh-CN' : 'en-US');
+  const quoteMarketLabel: Record<'open' | 'closed' | 'unknown', UiTextKey> = {
+    open: 'watchlist.quotesMarketOpen',
+    closed: 'watchlist.quotesMarketClosed',
+    unknown: 'watchlist.quotesMarketUnknown',
+  };
+  const quoteMarketState = quotesState.isError
+    ? t('watchlist.quotesLoadError')
+    : t(quotesState.snapshot ? quoteMarketLabel[quotesState.snapshot.marketState] : 'watchlist.quotesLoading');
   // PR #2312: the notice carries the *triggering row's own* identity
   // (code + assetType). Reusing the candidate row's assetType for the notice
   // code would let an index row and a same-code stock row cross-match (e.g.
@@ -546,6 +646,7 @@ export const HomeStockWorkspace: React.FC<HomeStockWorkspaceProps> = ({
                     onClick={() => {
                       setWorkspaceNotice(null);
                       void onRefreshWatchlist();
+                      if (hasUsQuotes) quotesState.refresh();
                     }}
                     aria-label={t('watchlist.refreshAria')}
                   >
@@ -554,6 +655,13 @@ export const HomeStockWorkspace: React.FC<HomeStockWorkspaceProps> = ({
                 </div>
               )}
             />
+            {hasUsQuotes && !watchlistLoading ? (
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-secondary-text" role="status">
+                <span className="font-medium">{t('watchlist.quotesTitle')}</span>
+                <span>{quoteMarketState}</span>
+                {quoteUpdatedTime ? <span>{t('watchlist.quotesUpdated', { time: quoteUpdatedTime })}</span> : null}
+              </div>
+            ) : null}
             <div className="flex flex-wrap gap-1.5">
               <Badge variant="default" className="gap-1 shadow-none text-[11px]">
                 {t('watchlist.todayCoverage')} {watchlistAnalyzedTodayCount}/{watchlistRows.length}
@@ -672,6 +780,9 @@ export const HomeStockWorkspace: React.FC<HomeStockWorkspaceProps> = ({
                 <WatchlistRowItem
                   key={row.code}
                   row={row}
+                  showQuote={Boolean(getUsQuoteKey(row.code))}
+                  quote={quotesByCode.get(getUsQuoteKey(row.code))}
+                  quotesUnavailable={quotesState.isError}
                   onRemove={async (code) => {
                     setWorkspaceNotice(null);
                     await onRemoveFromWatchlist(code);

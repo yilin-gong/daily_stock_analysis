@@ -1,6 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import { markdownToPlainText } from '../markdown';
 
+it('keeps report links and their exact URLs in export text', () => {
+  const markdown = '- [Earnings \\[update\\]](<https://example.com/updates_(usd)?source=_a_>)\n[Release](https://example.com/press)';
+  expect(markdownToPlainText(markdown, { preserveLinks: true })).toBe(
+    'Earnings [update] — https://example.com/updates_(usd)?source=_a_\nRelease — https://example.com/press',
+  );
+});
+
 describe('markdownToPlainText', () => {
   it('removes markdown syntax from links, images, and headings', () => {
     expect(

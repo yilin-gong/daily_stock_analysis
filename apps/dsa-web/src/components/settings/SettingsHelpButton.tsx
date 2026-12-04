@@ -1,5 +1,5 @@
 import { CircleHelp, ExternalLink, X } from 'lucide-react';
-import { useEffect, useId, useRef, useState } from 'react';
+import { useId, useRef, useState } from 'react';
 import type React from 'react';
 import { createPortal } from 'react-dom';
 import type { SystemConfigFieldSchema } from '../../types/systemConfig';
@@ -7,6 +7,7 @@ import { useUiLanguage } from '../../contexts/UiLanguageContext';
 import { getSettingsHelpContent } from '../../locales/settingsHelp';
 import { cn } from '../../utils/cn';
 import { Tooltip } from '../common';
+import { useModalFocus } from '../common/useModalFocus';
 
 interface SettingsHelpButtonProps {
   fieldKey: string;
@@ -16,19 +17,6 @@ interface SettingsHelpButtonProps {
   examples?: string[];
   docs?: SystemConfigFieldSchema['docs'];
   description?: string;
-}
-
-const FOCUSABLE_SELECTOR = [
-  'a[href]',
-  'button:not([disabled])',
-  'textarea:not([disabled])',
-  'input:not([disabled])',
-  'select:not([disabled])',
-  '[tabindex]:not([tabindex="-1"])',
-].join(',');
-
-function getFocusableElements(container: HTMLElement): HTMLElement[] {
-  return Array.from(container.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR));
 }
 
 function hasItems<T>(items: T[] | undefined): items is T[] {
@@ -102,10 +90,10 @@ export const SettingsHelpButton: React.FC<SettingsHelpButtonProps> = ({
   const { language, t } = useUiLanguage();
   const help = getSettingsHelpContent(helpKey ?? schema?.helpKey, description, language);
   const [open, setOpen] = useState(false);
-  const buttonRef = useRef<HTMLButtonElement | null>(null);
   const dialogRef = useRef<HTMLDivElement | null>(null);
   const closeButtonRef = useRef<HTMLButtonElement | null>(null);
   const titleId = useId();
+  const dialogId = `${titleId}-dialog`;
   const examples = providedExamples ?? help?.examples ?? schema?.examples ?? [];
   const docs = providedDocs?.length ? providedDocs : schema?.docs?.length ? schema.docs : help?.docs ?? [];
   const showFieldKey = help?.showFieldKey ?? true;
@@ -113,67 +101,7 @@ export const SettingsHelpButton: React.FC<SettingsHelpButtonProps> = ({
     ? `View ${title} configuration help`
     : `查看 ${title} 配置说明`;
 
-  useEffect(() => {
-    if (!open) {
-      return;
-    }
-
-    const focusDialogStart = () => {
-      closeButtonRef.current?.focus();
-    };
-
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        setOpen(false);
-        return;
-      }
-
-      if (event.key !== 'Tab') {
-        return;
-      }
-
-      const dialog = dialogRef.current;
-      if (!dialog) {
-        return;
-      }
-
-      const focusableElements = getFocusableElements(dialog);
-      if (!focusableElements.length) {
-        event.preventDefault();
-        dialog.focus();
-        return;
-      }
-
-      const firstElement = focusableElements[0];
-      const lastElement = focusableElements[focusableElements.length - 1];
-      const activeElement = document.activeElement;
-
-      if (event.shiftKey) {
-        if (!activeElement || !dialog.contains(activeElement) || activeElement === firstElement) {
-          event.preventDefault();
-          lastElement.focus();
-        }
-        return;
-      }
-
-      if (!activeElement || !dialog.contains(activeElement) || activeElement === lastElement) {
-        event.preventDefault();
-        firstElement.focus();
-      }
-    };
-
-    document.addEventListener('keydown', handleKeyDown);
-    const previousOverflow = document.body.style.overflow;
-    const triggerButton = buttonRef.current;
-    document.body.style.overflow = 'hidden';
-    focusDialogStart();
-
-    return () => {
-      document.removeEventListener('keydown', handleKeyDown);
-      document.body.style.overflow = previousOverflow;
-      triggerButton?.focus();
-    };
-  }, [open]);
+  useModalFocus(open && Boolean(help), dialogRef, () => setOpen(false), closeButtonRef);
 
   if (!help) {
     return null;
@@ -184,13 +112,16 @@ export const SettingsHelpButton: React.FC<SettingsHelpButtonProps> = ({
       <Tooltip content={t('settings.helpTooltip')}>
         <span className="inline-flex">
           <button
-            ref={buttonRef}
             type="button"
             className="inline-flex h-7 w-7 items-center justify-center rounded-lg border border-transparent text-muted-text transition-colors hover:border-[var(--settings-border)] hover:bg-[var(--settings-surface-hover)] hover:text-foreground focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-cyan/15"
             aria-label={helpButtonLabel}
             aria-expanded={open}
-            aria-controls={open ? titleId : undefined}
-            onClick={() => setOpen(true)}
+            aria-haspopup="dialog"
+            aria-controls={open ? dialogId : undefined}
+            onClick={(event) => {
+              event.currentTarget.focus();
+              setOpen(true);
+            }}
           >
             <CircleHelp aria-hidden="true" className="h-4 w-4" />
           </button>
@@ -200,15 +131,14 @@ export const SettingsHelpButton: React.FC<SettingsHelpButtonProps> = ({
       {open && typeof document !== 'undefined'
         ? createPortal(
             <div className="fixed inset-0 z-[140] flex items-end bg-background/25 backdrop-blur-sm sm:items-center sm:justify-center">
-              <button
-                type="button"
+              <div
                 className="absolute inset-0 cursor-default"
-                aria-label={t('settings.helpClose')}
-                tabIndex={-1}
+                aria-hidden="true"
                 onClick={() => setOpen(false)}
               />
               <div
                 ref={dialogRef}
+                id={dialogId}
                 role="dialog"
                 aria-modal="true"
                 aria-labelledby={titleId}
@@ -237,7 +167,7 @@ export const SettingsHelpButton: React.FC<SettingsHelpButtonProps> = ({
                     ref={closeButtonRef}
                     type="button"
                     onClick={() => setOpen(false)}
-                    className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-border/70 bg-card/80 text-secondary-text transition-colors hover:bg-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-cyan/15"
+                    className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-border/70 bg-card/80 text-secondary-text transition-colors hover:bg-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-cyan/15"
                     aria-label={t('settings.helpClose')}
                   >
                     <X aria-hidden="true" className="h-4 w-4" />

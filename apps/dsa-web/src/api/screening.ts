@@ -46,6 +46,7 @@ export type ScreeningCandidate = {
   price?: number | null;
   changePct?: number | null;
   amount?: number | null;
+  dailyObservation?: ScreeningDailyObservation;
   industry?: string;
   factorScores?: Record<string, number>;
   postAnalysisSummaries?: Record<string, string>;
@@ -100,6 +101,14 @@ export type ScreeningExplanationItem = {
   source: string;
   quality: 'observed' | 'inferred' | 'unknown' | string;
   value?: number | null;
+};
+
+export type ScreeningDailyObservation = {
+  source: 'yfinance_us_daily';
+  sessionDate: string;
+  adjustedClose: number;
+  changePct: number;
+  estimatedDollarVolume: number;
 };
 
 export type ScreeningStrategy = {
@@ -225,6 +234,8 @@ export type ScreeningScreenResponse = {
   strategy?: string;
   market?: string;
   snapshotCount?: number;
+  snapshotAsOf?: string | null;
+  snapshotUniverseCount?: number | null;
   afterFilterCount?: number;
   llmRanked?: boolean;
   llmMarketView?: string;

@@ -44,6 +44,7 @@ from src.services.stock_profile_service import InvalidStockProfileCode, StockPro
 from src.services.run_diagnostics import sanitize_diagnostic_text
 from src.services.stock_list_parser import split_stock_list
 from src.services.system_config_service import SystemConfigService
+from src.services.watchlist_quotes import WatchlistQuotesResponse, read_watchlist_quotes
 from data_provider.base import normalize_stock_code
 
 logger = logging.getLogger(__name__)
@@ -341,6 +342,11 @@ def get_watchlist(
             status_code=500,
             detail={"error": "internal_error", "message": f"获取自选队列失败: {str(e)}"},
         )
+
+
+@router.get("/watchlist/quotes", response_model=WatchlistQuotesResponse, summary="获取自选美股行情快照")
+def get_watchlist_quotes(service: SystemConfigService = Depends(get_system_config_service)) -> WatchlistQuotesResponse:
+    return read_watchlist_quotes(_read_watchlist_codes(service))
 
 
 @router.post(

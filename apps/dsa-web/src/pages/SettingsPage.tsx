@@ -1,7 +1,7 @@
 import type React from 'react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { CheckCircle2, ChevronDown, CircleAlert, CircleDashed, Clock, Play, Plus, RefreshCw, Trash2 } from 'lucide-react';
-import { useBlocker, useLocation } from 'react-router-dom';
+import { useBlocker, useLocation, useNavigate } from 'react-router-dom';
 import type { Location } from 'react-router-dom';
 import { useAuth, useDesktopUpdate, useSystemConfig } from '../hooks';
 import { useUiLanguage } from '../contexts/UiLanguageContext';
@@ -688,6 +688,7 @@ const SchedulerSettingsCard: React.FC<SchedulerSettingsCardProps> = ({
 const SettingsPage: React.FC = () => {
   const { authEnabled, passwordChangeable } = useAuth();
   const location = useLocation();
+  const navigate = useNavigate();
   const { language: uiLanguage, t } = useUiLanguage();
   const [envBackupActionError, setEnvBackupActionError] = useState<ParsedApiError | null>(null);
   const [envBackupActionSuccess, setEnvBackupActionSuccess] = useState<string>('');
@@ -710,6 +711,7 @@ const SettingsPage: React.FC = () => {
   const [llmChannelHasDirty, setLlmChannelHasDirty] = useState(false);
   const [llmChannelIsSaving, setLlmChannelIsSaving] = useState(false);
   const [llmChannelDraftItems, setLlmChannelDraftItems] = useState<SystemConfigUpdateItem[]>([]);
+  const [pendingValidationFocus, setPendingValidationFocus] = useState<{ key: string; category: string } | null>(null);
   const envBackupImportRef = useRef<HTMLInputElement | null>(null);
   const setupStatusRequestIdRef = useRef(0);
   const {
@@ -734,8 +736,7 @@ const SettingsPage: React.FC = () => {
     categories,
     itemsByCategory,
     issueByKey,
-    activeCategory,
-    setActiveCategory,
+    activeCategory: defaultCategory,
     hasDirty,
     dirtyCount,
     toast,
@@ -756,6 +757,17 @@ const SettingsPage: React.FC = () => {
     maskToken,
     llmModelProviders,
   } = useSystemConfig();
+  const requestedCategory = new URLSearchParams(location.search).get('category');
+  const activeCategory = requestedCategory && categories.some(({ category }) => category === requestedCategory)
+    ? requestedCategory
+    : defaultCategory;
+
+  const selectCategory = (category: string) => {
+    if (category === activeCategory) return;
+    const params = new URLSearchParams(location.search);
+    params.set('category', category);
+    void navigate({ pathname: location.pathname, search: params.toString() }, { preventScrollReset: true });
+  };
 
   const currentChangedItems = getChangedItems();
   const currentChangedItemsFingerprint = JSON.stringify(currentChangedItems);
@@ -815,11 +827,13 @@ const SettingsPage: React.FC = () => {
   }, [load]);
 
   useEffect(() => {
-    const requestedCategory = new URLSearchParams(location.search).get('category');
-    if (requestedCategory && categories.some((category) => category.category === requestedCategory)) {
-      setActiveCategory(requestedCategory);
-    }
-  }, [categories, location.search, setActiveCategory]);
+    if (!pendingValidationFocus || isSaving || activeCategory !== pendingValidationFocus.category) return;
+    const field = document.getElementById(`setting-${pendingValidationFocus.key}`);
+    const details = field?.closest('details');
+    if (details) details.open = true;
+    field?.focus();
+    setPendingValidationFocus(null);
+  }, [activeCategory, isSaving, pendingValidationFocus]);
 
   useEffect(() => {
     if (isLoading || activeCategory !== 'system' || location.hash !== '#desktop-version-info') {
@@ -1119,6 +1133,14 @@ const SettingsPage: React.FC = () => {
     const changedSchedulerSettings = changedItemsToSave.some((item) => SCHEDULER_SETTING_KEYS.has(item.key));
     const result = await save(changedItemsToSave);
     if (!result.success) {
+      for (const issue of result.issues ?? []) {
+        if (issue.severity !== 'error') continue;
+        const category = categories.find(({ category }) => itemsByCategory[category]?.some(({ key }) => key === issue.key));
+        if (!category) continue;
+        selectCategory(category.category);
+        setPendingValidationFocus({ key: issue.key, category: category.category });
+        break;
+      }
       return;
     }
     notifySystemConfigChanged();
@@ -1152,9 +1174,8 @@ const SettingsPage: React.FC = () => {
   // Setup guide renders only under the base category, so switching category changes
   // nothing here: scroll to the SettingsField control for STOCK_LIST and focus it.
   const handleEditSetupStockList = () => {
-    setActiveCategory('base');
     const node = document.getElementById('setting-STOCK_LIST');
-    node?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    node?.scrollIntoView({ block: 'center' });
     node?.focus({ preventScroll: true });
   };
 
@@ -1322,7 +1343,7 @@ const SettingsPage: React.FC = () => {
             className="mt-3"
             error={saveError}
             actionLabel={retryAction === 'save' ? t('settings.saveRetry') : undefined}
-            onAction={retryAction === 'save' ? () => void retry() : undefined}
+            onAction={retryAction === 'save' ? () => void handleSaveConfig() : undefined}
           />
         ) : null}
       </div>
@@ -1345,7 +1366,7 @@ const SettingsPage: React.FC = () => {
               categories={categories}
               itemsByCategory={itemsByCategory}
               activeCategory={activeCategory}
-              onSelect={setActiveCategory}
+              onSelect={selectCategory}
             />
           </aside>
 
@@ -1361,7 +1382,7 @@ const SettingsPage: React.FC = () => {
                 smokeError={setupSmokeError}
                 smokeSuccess={setupSmokeSuccess}
                 onRefresh={refreshSetupStatus}
-                onSelectCategory={setActiveCategory}
+                onSelectCategory={selectCategory}
                 onEditStockList={handleEditSetupStockList}
                 onRunSmoke={handleRunSetupSmoke}
                 listSeparator={uiLanguage === 'en' ? ', ' : '、'}

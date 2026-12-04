@@ -166,6 +166,8 @@ class PortfolioPositionItem(BaseModel):
     price_date: Optional[str] = None
     price_stale: bool = False
     price_available: bool = True
+    price_currency: Optional[str] = None
+    fx_available: bool = True
     data_quality: str = "ok"
     limitations: List[str] = Field(default_factory=list)
 

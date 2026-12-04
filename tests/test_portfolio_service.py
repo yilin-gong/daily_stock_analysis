@@ -8,7 +8,7 @@ import sqlite3
 import tempfile
 import threading
 import unittest
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Optional
@@ -20,6 +20,7 @@ from sqlalchemy import select
 
 from src.config import Config
 from src.repositories.portfolio_repo import PortfolioBusyError, PortfolioRepository
+from src.services.portfolio_market_quotes import UsPortfolioPrice, _download_us_closes, completed_us_session
 from src.services.portfolio_service import _AvgState, PortfolioConflictError, PortfolioOversellError, PortfolioService
 from src.storage import DatabaseManager, PortfolioDailySnapshot, PortfolioPosition, PortfolioPositionLot, PortfolioTrade
 
@@ -492,12 +493,15 @@ class PortfolioServiceTestCase(unittest.TestCase):
             ("us", "USD", "aapl", 210.0, "AAPL"),
         ]:
             with self.subTest(market=market):
-                aid = self._create_account_with_position(market=market, currency=currency, symbol=symbol, close=close)
+                close_date = date(2026, 1, 2) if market == "us" else date(2026, 1, 3)
+                aid = self._create_account_with_position(
+                    market=market, currency=currency, symbol=symbol, close=close, close_date=close_date,
+                )
                 position = self.service.get_portfolio_snapshot(account_id=aid, as_of=date(2026, 1, 3), cost_method="fifo")["accounts"][0]["positions"][0]
 
                 self.assertEqual(position["symbol"], expected_symbol)
                 self.assertEqual(position["price_source"], "history_close")
-                self.assertEqual(position["price_date"], "2026-01-03")
+                self.assertEqual(position["price_date"], close_date.isoformat())
                 self.assertFalse(position["price_stale"])
                 self.assertTrue(position["price_available"])
                 self.assertAlmostEqual(position["last_price"], close, places=6)
@@ -506,6 +510,79 @@ class PortfolioServiceTestCase(unittest.TestCase):
                 self.assertAlmostEqual(position["unrealized_pnl_pct"], (close * 10 - 1000) / 1000 * 100, places=6)
                 self.assertEqual(position["data_quality"], "ok")
                 self.assertEqual(position["limitations"], [])
+
+    def test_current_us_snapshot_uses_verified_completed_close_in_dollars(self) -> None:
+        aid = self._create_account_with_position(market="us", currency="USD", symbol="AAPL")
+        session = date(2026, 1, 2)
+        self._save_close("AAPL", session - timedelta(days=2), 110.0)
+        with (
+            patch("src.services.portfolio_service.completed_us_session", return_value=session),
+            patch(
+                "src.services.portfolio_service.get_us_portfolio_prices",
+                return_value={"AAPL": UsPortfolioPrice(160.0, session, "history_close", "yfinance", False)},
+            ) as prices,
+        ):
+            snapshot = self.service.get_portfolio_snapshot(account_id=aid)
+
+        prices.assert_called_once_with(["AAPL"], session)
+        position = snapshot["accounts"][0]["positions"][0]
+        self.assertEqual(snapshot["currency"], "USD")
+        self.assertFalse(snapshot["fx_stale"])
+        self.assertEqual(snapshot["total_market_value"], 1600.0)
+        self.assertEqual(position["price_provider"], "yfinance")
+        self.assertEqual(position["price_date"], session.isoformat())
+        self.assertTrue(position["fx_available"])
+        self.assertFalse(position["price_stale"])
+        self.assertEqual(position["price_currency"], "USD")
+
+    def test_historical_us_snapshot_uses_previous_session_and_skips_later_prices(self) -> None:
+        aid = self._create_account_with_position(
+            market="us", currency="USD", symbol="AAPL", close=150, close_date=date(2026, 1, 2),
+        )
+        self._save_close("AAPL", date(2026, 1, 3), 300)
+        self._save_close("AAPL", date(2026, 1, 5), 200)
+        with patch("src.services.portfolio_service.get_us_portfolio_prices") as prices:
+            snapshot = self.service.get_portfolio_snapshot(account_id=aid, as_of=date(2026, 1, 4))
+        prices.assert_not_called()
+        position = snapshot["accounts"][0]["positions"][0]
+        self.assertEqual(position["last_price"], 150)
+        self.assertEqual(position["price_date"], "2026-01-02")
+        self.assertFalse(position["price_stale"])
+
+    def test_us_completed_session_observes_early_close(self) -> None:
+        black_friday = date(2026, 11, 27)
+        self.assertEqual(
+            completed_us_session(black_friday, now=datetime(2026, 11, 27, 12, 59)), date(2026, 11, 25),
+        )
+        self.assertEqual(completed_us_session(black_friday, now=datetime(2026, 11, 27, 13)), black_friday)
+
+    def test_us_provider_batch_uses_positive_closes_from_verified_sessions(self) -> None:
+        data = pd.DataFrame(
+            {"Close": [110, 999, float("nan"), 900]},
+            index=pd.to_datetime(["2026-01-02", "2026-01-03", "2026-01-05", "2026-01-06"]),
+        )
+        completed = date(2026, 1, 5)
+        with patch("yfinance.download", return_value=data) as download:
+            prices = _download_us_closes(("BRK.B",), completed)
+        self.assertEqual(download.call_args.args[0], ["BRK-B"])
+        self.assertEqual(download.call_args.kwargs["end"], "2026-01-06")
+        self.assertEqual(prices["BRK.B"].price, 110.0)
+        self.assertEqual(prices["BRK.B"].price_date, date(2026, 1, 2))
+        self.assertTrue(prices["BRK.B"].is_stale)
+
+    def test_mixed_portfolio_excludes_unconverted_market_value(self) -> None:
+        self._create_account_with_position(market="cn", currency="CNY", symbol="600519", close=12)
+        self._create_account_with_position(
+            market="us", currency="USD", symbol="AAPL", close=200, close_date=date(2026, 1, 2),
+        )
+        snapshot = self.service.get_portfolio_snapshot(as_of=date(2026, 1, 3))
+        us_account = next(account for account in snapshot["accounts"] if account["market"] == "us")
+        self.assertEqual(snapshot["currency"], "CNY")
+        self.assertEqual(snapshot["total_market_value"], 120.0)
+        self.assertEqual(us_account["total_market_value"], 2000.0)
+        self.assertIsNone(us_account["total_market_value_aggregate"])
+        self.assertIn("fx_rates_missing", snapshot["limitations"])
+        self.assertTrue(snapshot["fx_stale"])
 
     def test_jp_kr_portfolio_snapshot_marks_partial_valuation_boundaries(self) -> None:
         for market, currency, symbol, close in [
@@ -570,6 +647,7 @@ class PortfolioServiceTestCase(unittest.TestCase):
                 "realtime_quote_best_effort",
                 "fx_and_cost_basis_partial",
                 "sector_and_risk_metrics_limited",
+                "fx_rates_missing",
             ],
         )
 
