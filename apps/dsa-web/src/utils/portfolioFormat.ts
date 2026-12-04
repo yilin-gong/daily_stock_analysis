@@ -21,7 +21,7 @@ export function getTodayIso(): string {
 }
 
 export function formatMoney(value: number | undefined | null, currency = 'CNY'): string {
-  if (value == null || Number.isNaN(value)) return '--';
+  if (value == null || !Number.isFinite(value)) return '--';
   return `${currency} ${Number(value).toLocaleString('zh-CN', {
     minimumFractionDigits: 2,
     maximumFractionDigits: 2,
@@ -45,23 +45,24 @@ export function hasPositionPrice(row: PortfolioPositionItem): boolean {
 
 export function formatPositionPrice(row: PortfolioPositionItem): string {
   if (!hasPositionPrice(row)) return '--';
-  return row.lastPrice.toFixed(4);
+  const price = row.lastPrice.toFixed(4);
+  return row.priceCurrency ? `${row.priceCurrency} ${price}` : price;
 }
 
 export function formatPositionMoney(value: number, row: PortfolioPositionItem): string {
-  if (!hasPositionPrice(row)) return '--';
+  if (!hasPositionPrice(row) || row.fxAvailable === false) return '--';
   return formatMoney(value, row.valuationCurrency);
 }
 
-export function getPositionPriceLabel(row: PortfolioPositionItem): string {
-  if (!hasPositionPrice(row)) return '缺价';
-  if (row.priceSource === 'realtime_quote') {
-    return row.priceProvider ? `实时价 · ${row.priceProvider}` : '实时价';
-  }
-  if (row.priceSource === 'history_close') {
-    return row.priceStale && row.priceDate ? `收盘价 · ${row.priceDate}` : '收盘价';
-  }
-  return row.priceSource || '未知来源';
+export function getPositionPriceLabel(row: PortfolioPositionItem, language: 'zh' | 'en' = 'zh'): string {
+  const english = language === 'en';
+  if (!hasPositionPrice(row)) return english ? 'Missing price' : '缺价';
+  const source = row.priceSource === 'realtime_quote'
+    ? (row.priceStale ? (english ? 'Historical quote' : '历史报价') : (english ? 'Live quote' : '实时价'))
+    : row.priceSource === 'history_close'
+      ? (english ? 'Closing price' : '收盘价')
+      : row.priceSource || (english ? 'Unknown source' : '未知来源');
+  return [source, row.priceDate, row.priceProvider].filter(Boolean).join(' · ');
 }
 
 export function formatSideLabel(value: PortfolioSide): string {

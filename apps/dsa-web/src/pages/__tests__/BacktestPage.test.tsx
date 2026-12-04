@@ -110,6 +110,10 @@ describe('BacktestPage', () => {
     expect(filterInput).toHaveClass('input-focus-glow');
     expect(windowInput).toHaveClass('input-surface');
     expect(windowInput).toHaveClass('input-focus-glow');
+    expect(screen.getByRole('heading', { level: 1, name: '回测' })).toBeInTheDocument();
+    expect(screen.getByRole('textbox', { name: '股票' })).toBe(filterInput);
+    expect(screen.getByRole('spinbutton', { name: '评估窗口' })).toBe(windowInput);
+    expect(screen.getByRole('combobox', { name: '阶段' })).toBeInTheDocument();
 
     expect(await screen.findByText('盈利')).toBeInTheDocument();
     expect(screen.getByText('已完成')).toBeInTheDocument();
@@ -128,6 +132,66 @@ describe('BacktestPage', () => {
     expect(screen.getAllByLabelText('是').length).toBeGreaterThan(0);
     expect(screen.getByText('方向准确率')).toBeInTheDocument();
     expect(screen.getByText('平均模拟收益')).toBeInTheDocument();
+    expect(screen.getByRole('region', { name: '结果集' })).toHaveAttribute('tabindex', '0');
+  });
+
+  it('shows a usable empty state when no performance summary or results have been saved', async () => {
+    mockGetOverallPerformance.mockResolvedValueOnce(null);
+    mockGetResults.mockResolvedValueOnce({ total: 0, page: 1, limit: 20, items: [] });
+
+    render(<BacktestPage />);
+
+    expect(await screen.findByText('暂无结果')).toBeInTheDocument();
+    expect(screen.getByText('暂无指标')).toBeInTheDocument();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '运行回测' })).toBeEnabled();
+    expect(mockGetResults).toHaveBeenCalledWith({ page: 1, limit: 20 });
+  });
+
+  it('loads existing results and retries the summary when the performance endpoint fails', async () => {
+    mockGetOverallPerformance.mockRejectedValueOnce(new Error('Summary unavailable'));
+
+    render(<BacktestPage />);
+
+    const error = await screen.findByRole('alert');
+    expect(error).toHaveTextContent('Summary unavailable');
+    expect(await screen.findByText('贵州茅台')).toBeInTheDocument();
+    expect(screen.queryByText('暂无指标')).not.toBeInTheDocument();
+
+    fireEvent.click(within(error).getByRole('button', { name: '重试' }));
+
+    expect(await screen.findByText('方向准确率')).toBeInTheDocument();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(mockGetResults).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps draft filters out of the loaded result headings and pagination', async () => {
+    const result = { total: 21, page: 1, limit: 20, items: [baseResultItem] };
+    mockGetResults.mockResolvedValueOnce(result).mockResolvedValueOnce({ ...result, page: 2 });
+
+    render(<BacktestPage />);
+
+    expect(await screen.findByText('全部股票 · 10 日窗口')).toBeInTheDocument();
+    fireEvent.change(screen.getByPlaceholderText('按股票代码筛选（留空表示全部）'), { target: { value: 'aapl' } });
+    fireEvent.change(screen.getByPlaceholderText('10'), { target: { value: '1' } });
+    fireEvent.change(screen.getByDisplayValue('全部阶段'), { target: { value: 'intraday' } });
+    fireEvent.change(screen.getByLabelText('分析开始日期'), { target: { value: '2026-03-01' } });
+
+    expect(screen.getByText('全部股票 · 10 日窗口')).toBeInTheDocument();
+    expect(screen.getByRole('columnheader', { name: '窗口收益' })).toBeInTheDocument();
+    expect(screen.queryByRole('columnheader', { name: '实际表现' })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '2' }));
+
+    expect(await screen.findByText('共 21 条结果 · 第 2 / 2 页')).toBeInTheDocument();
+    expect(mockGetResults).toHaveBeenLastCalledWith({ evalWindowDays: 10, page: 2, limit: 20 });
+
+    fireEvent.click(screen.getByRole('button', { name: '筛选' }));
+
+    expect(await screen.findByRole('columnheader', { name: '实际表现' })).toBeInTheDocument();
+    expect(screen.getByText('筛选 AAPL · 1 日窗口 · 盘中 · 自 2026-03-01')).toBeInTheDocument();
+    expect(mockGetResults).toHaveBeenLastCalledWith({
+      code: 'AAPL', evalWindowDays: 1, analysisDateFrom: '2026-03-01', analysisPhase: 'intraday', page: 1, limit: 20,
+    });
   });
 
   it('falls back to the taxonomy label when backtest actionLabel is missing', async () => {

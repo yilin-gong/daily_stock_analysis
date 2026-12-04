@@ -6,7 +6,6 @@ import { dataCapabilityApi } from '../api/dataCapability';
 import { AppPage, Badge, Button, Card, EmptyState, InlineAlert, Loading, PageHeader } from '../components/common';
 import { useUiLanguage } from '../contexts/UiLanguageContext';
 import type { DataCapabilityOverview, DatasetQualityStatus, ProviderCapabilityStatus } from '../types/dataCapability';
-import { formatDateTime } from '../utils/format';
 
 type Status = DatasetQualityStatus | ProviderCapabilityStatus;
 
@@ -50,11 +49,19 @@ function SummaryTile({ label, value, note }: { label: string; value: number; not
 }
 
 const DataCenterPage: React.FC = () => {
-  const { t } = useUiLanguage();
+  const { language, t } = useUiLanguage();
   const [overview, setOverview] = useState<DataCapabilityOverview | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const requestGeneration = useRef(0);
+  const timestampFormatter = useMemo(() => new Intl.DateTimeFormat(language === 'zh' ? 'zh-CN' : 'en-US', {
+    year: 'numeric', month: '2-digit', day: '2-digit',
+    hour: '2-digit', minute: '2-digit', timeZoneName: 'short',
+  }), [language]);
+  const formatTimestamp = (value: string): string => {
+    const time = Date.parse(value);
+    return Number.isFinite(time) ? timestampFormatter.format(time) : value;
+  };
 
   useEffect(() => {
     document.title = `${t('dataCenter.title')} - DSA`;
@@ -70,7 +77,6 @@ const DataCenterPage: React.FC = () => {
       setOverview(nextOverview);
     } catch {
       if (generation !== requestGeneration.current) return;
-      setOverview(null);
       setError(t('dataCenter.loadError'));
     } finally {
       if (generation === requestGeneration.current) setLoading(false);
@@ -112,9 +118,9 @@ const DataCenterPage: React.FC = () => {
 
       {error ? (
         <InlineAlert
-          variant="danger"
+          variant={overview ? 'warning' : 'danger'}
           title={t('dataCenter.loadErrorTitle')}
-          message={error}
+          message={overview ? t('dataCenter.showingLastSnapshot') : error}
           action={<Button size="sm" variant="secondary" onClick={() => void load()}>{t('common.retry')}</Button>}
         />
       ) : null}
@@ -137,7 +143,7 @@ const DataCenterPage: React.FC = () => {
             <SummaryTile label={t('dataCenter.attentionDatasets')} value={summary.attention} note={t('dataCenter.attentionNote')} />
           </div>
 
-          <Card title={t('dataCenter.providers')} subtitle={formatDateTime(overview.asOf)} variant="bordered" padding="md">
+          <Card title={t('dataCenter.providers')} subtitle={`${t('dataCenter.snapshotAsOf')} · ${formatTimestamp(overview.asOf)}`} variant="bordered" padding="md">
             <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
               {overview.providers.map((provider) => (
                 <div key={provider.name} className="rounded-xl border border-border/70 bg-surface/60 p-3">
@@ -162,7 +168,14 @@ const DataCenterPage: React.FC = () => {
             {overview.datasets.length === 0 ? (
               <EmptyState title={t('dataCenter.noDatasetQuality')} />
             ) : (
-              <div className="overflow-x-auto">
+              <>
+              <p className="mb-2 text-xs text-secondary-text md:hidden">{t('dataCenter.tableScrollHint')}</p>
+              <div
+                className="overflow-x-auto rounded-md focus-visible:outline focus-visible:outline-2 focus-visible:outline-current"
+                tabIndex={0}
+                role="region"
+                aria-label={t('dataCenter.datasetQuality')}
+              >
                 <table className="w-full min-w-[720px] text-left text-sm">
                   <thead className="border-b border-border/60 text-xs uppercase text-muted-text">
                     <tr>
@@ -179,13 +192,14 @@ const DataCenterPage: React.FC = () => {
                         <td className="px-3 py-3 font-mono text-foreground">{dataset.dataset}</td>
                         <td className="px-3 py-3"><Badge variant={statusVariant(dataset.status)}>{dataset.status}</Badge></td>
                         <td className="px-3 py-3 text-secondary-text">{formatDatasetSources(dataset)}</td>
-                        <td className="px-3 py-3 text-secondary-text">{dataset.lastSuccess ? formatDateTime(dataset.lastSuccess) : '--'}</td>
+                        <td className="px-3 py-3 text-secondary-text">{dataset.lastSuccess ? formatTimestamp(dataset.lastSuccess) : '--'}</td>
                         <td className="px-3 py-3 text-secondary-text">{[dataset.lastError, ...dataset.warnings].filter(Boolean).join(' · ') || '--'}</td>
                       </tr>
                     ))}
                   </tbody>
                 </table>
               </div>
+              </>
             )}
           </Card>
 

@@ -201,6 +201,22 @@ describe('TokenUsagePage', () => {
     expect(screen.queryByText('400')).not.toBeInTheDocument();
   });
 
+  it('never shows the previous period as the current selection, even when loading fails', async () => {
+    const deferred = createDeferred<{ data: typeof dashboardResponse }>();
+    get.mockResolvedValueOnce({ data: dashboardResponse }).mockReturnValueOnce(deferred.promise);
+    renderPage();
+    expect(await screen.findByText('400')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '本月' })).toHaveAttribute('aria-pressed', 'true');
+
+    fireEvent.click(screen.getByRole('button', { name: '今日' }));
+    expect(screen.getByRole('button', { name: '今日' })).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.queryByText('400')).not.toBeInTheDocument();
+
+    await act(async () => deferred.reject(new Error('Unavailable')));
+    expect(screen.getByText('Unavailable')).toBeInTheDocument();
+    expect(screen.queryByText('400')).not.toBeInTheDocument();
+  });
+
   it('reloads dashboard when period changes', async () => {
     renderPage();
 

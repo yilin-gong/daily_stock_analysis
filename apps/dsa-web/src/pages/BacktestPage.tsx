@@ -1,5 +1,5 @@
 import type React from 'react';
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { Check, Minus, X } from 'lucide-react';
 import { backtestApi } from '../api/backtest';
 import type { ParsedApiError } from '../api/error';
@@ -29,7 +29,15 @@ const BACKTEST_INPUT_CLASS =
   'input-surface input-focus-glow h-11 w-full rounded-xl border bg-transparent px-4 text-sm transition-all focus:outline-none disabled:cursor-not-allowed disabled:opacity-60';
 const BACKTEST_COMPACT_INPUT_CLASS =
   'input-surface input-focus-glow h-10 rounded-xl border bg-transparent px-3 py-2 text-xs transition-all focus:outline-none disabled:cursor-not-allowed disabled:opacity-60';
+const PAGE_SIZE = 20;
 type BacktestText = (typeof BACKTEST_TEXT)[UiLanguage];
+type BacktestFilters = {
+  code?: string;
+  evalWindowDays?: number;
+  analysisDateFrom?: string;
+  analysisDateTo?: string;
+  analysisPhase?: BacktestPhaseFilter;
+};
 
 // ============ Helpers ============
 
@@ -264,108 +272,90 @@ const BacktestPage: React.FC = () => {
   const [isRunning, setIsRunning] = useState(false);
   const [runResult, setRunResult] = useState<BacktestRunResponse | null>(null);
   const [runError, setRunError] = useState<ParsedApiError | null>(null);
-  const [pageError, setPageError] = useState<ParsedApiError | null>(null);
+  const [appliedFilters, setAppliedFilters] = useState<BacktestFilters>({});
 
   // Results state
   const [results, setResults] = useState<BacktestResultItem[]>([]);
   const [totalResults, setTotalResults] = useState(0);
   const [currentPage, setCurrentPage] = useState(1);
-  const [isLoadingResults, setIsLoadingResults] = useState(false);
-  const pageSize = 20;
+  const [isLoadingResults, setIsLoadingResults] = useState(true);
+  const [resultsError, setResultsError] = useState<ParsedApiError | null>(null);
+  const resultsRequestRef = useRef(0);
 
   // Performance state
   const [overallPerf, setOverallPerf] = useState<PerformanceMetrics | null>(null);
   const [stockPerf, setStockPerf] = useState<PerformanceMetrics | null>(null);
-  const [isLoadingPerf, setIsLoadingPerf] = useState(false);
-  const effectiveWindowDays = parseEvalWindowDays(evalDays) ?? overallPerf?.evalWindowDays;
-  const isNextDayValidation = effectiveWindowDays === 1;
-  const showNextDayActualColumns = isNextDayValidation;
+  const [isLoadingPerf, setIsLoadingPerf] = useState(true);
+  const [performanceError, setPerformanceError] = useState<ParsedApiError | null>(null);
+  const performanceRequestRef = useRef(0);
+  const isNextDayValidation = appliedFilters.evalWindowDays === 1;
+  const draftFilters: BacktestFilters = {
+    code: normalizeBacktestCode(codeFilter),
+    evalWindowDays: parseEvalWindowDays(evalDays),
+    analysisDateFrom: analysisDateFrom || undefined,
+    analysisDateTo: analysisDateTo || undefined,
+    analysisPhase: phaseFilter === 'all' ? undefined : phaseFilter,
+  };
 
-  // Fetch results
-  const fetchResults = useCallback(async (
-    page = 1,
-    code?: string,
-    windowDays?: number,
-    startDate?: string,
-    endDate?: string,
-    phase?: BacktestPhaseFilter,
-  ) => {
+  const fetchResults = useCallback(async (filters: BacktestFilters, page = 1) => {
+    const requestId = ++resultsRequestRef.current;
+    setCurrentPage(page);
     setIsLoadingResults(true);
+    setResultsError(null);
     try {
-      const response = await backtestApi.getResults({
-        code: code || undefined,
-        evalWindowDays: windowDays,
-        analysisDateFrom: startDate || undefined,
-        analysisDateTo: endDate || undefined,
-        analysisPhase: phase && phase !== 'all' ? phase : undefined,
-        page,
-        limit: pageSize,
-      });
+      const response = await backtestApi.getResults({ ...filters, page, limit: PAGE_SIZE });
+      if (requestId !== resultsRequestRef.current) return;
       setResults(response.items);
       setTotalResults(response.total);
       setCurrentPage(response.page);
-      setPageError(null);
     } catch (err) {
-      console.error('Failed to fetch backtest results:', err);
-      setPageError(getParsedApiError(err));
+      if (requestId === resultsRequestRef.current) setResultsError(getParsedApiError(err));
     } finally {
-      setIsLoadingResults(false);
+      if (requestId === resultsRequestRef.current) setIsLoadingResults(false);
     }
   }, []);
 
-  // Fetch performance
-  const fetchPerformance = useCallback(async (
-    code?: string,
-    windowDays?: number,
-    startDate?: string,
-    endDate?: string,
-    phase?: BacktestPhaseFilter,
-  ) => {
+  const fetchPerformance = useCallback(async ({ code, ...filters }: BacktestFilters) => {
+    const requestId = ++performanceRequestRef.current;
     setIsLoadingPerf(true);
-    try {
-      const overall = await backtestApi.getOverallPerformance({
-        evalWindowDays: windowDays,
-        analysisDateFrom: startDate || undefined,
-        analysisDateTo: endDate || undefined,
-        analysisPhase: phase && phase !== 'all' ? phase : undefined,
-      });
-      setOverallPerf(overall);
+    setPerformanceError(null);
+    const [overall, stock] = await Promise.allSettled([
+      backtestApi.getOverallPerformance(filters),
+      code ? backtestApi.getStockPerformance(code, filters) : Promise.resolve(null),
+    ]);
+    if (requestId !== performanceRequestRef.current) return null;
 
-      if (code) {
-        const stock = await backtestApi.getStockPerformance(code, {
-          evalWindowDays: windowDays,
-          analysisDateFrom: startDate || undefined,
-          analysisDateTo: endDate || undefined,
-          analysisPhase: phase && phase !== 'all' ? phase : undefined,
-        });
-        setStockPerf(stock);
-      } else {
-        setStockPerf(null);
-      }
-      setPageError(null);
-    } catch (err) {
-      console.error('Failed to fetch performance:', err);
-      setPageError(getParsedApiError(err));
-    } finally {
-      setIsLoadingPerf(false);
-    }
+    const summary = overall.status === 'fulfilled' ? overall.value : null;
+    setOverallPerf(summary);
+    setStockPerf(stock.status === 'fulfilled' ? stock.value : null);
+    const failure = [overall, stock].find((result) => result.status === 'rejected');
+    if (failure) setPerformanceError(getParsedApiError(failure.reason));
+    setIsLoadingPerf(false);
+    return summary;
   }, []);
 
-  // Initial load — fetch performance first, then filter results by its window
   useEffect(() => {
-    const init = async () => {
-      // Get latest performance (unfiltered returns most recent summary)
-      const overall = await backtestApi.getOverallPerformance();
-      setOverallPerf(overall);
-      // Use the summary's eval_window_days to filter results consistently
-      const windowDays = overall?.evalWindowDays;
-      if (windowDays && !evalDays) {
-        setEvalDays(String(windowDays));
+    const initialResultsRequest = resultsRequestRef.current;
+    void fetchPerformance({}).then((summary) => {
+      if (initialResultsRequest !== resultsRequestRef.current) return;
+      const filters = { evalWindowDays: summary?.evalWindowDays };
+      if (filters.evalWindowDays) {
+        setEvalDays((current) => current || String(filters.evalWindowDays));
       }
-      fetchResults(1, undefined, windowDays, undefined, undefined, 'all');
+      setAppliedFilters(filters);
+      void fetchResults(filters);
+    });
+    return () => {
+      resultsRequestRef.current += 1;
+      performanceRequestRef.current += 1;
     };
-    init();
-  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [fetchPerformance, fetchResults]);
+
+  const applyFilters = (filters: BacktestFilters) => {
+    setAppliedFilters(filters);
+    void fetchResults(filters);
+    void fetchPerformance(filters);
+  };
 
   // Run backtest
   const handleRun = async () => {
@@ -373,30 +363,21 @@ const BacktestPage: React.FC = () => {
     setRunResult(null);
     setRunError(null);
     try {
-      const code = normalizeBacktestCode(codeFilter);
-      const requestedEvalWindowDays = parseEvalWindowDays(evalDays);
-      const dateFrom = analysisDateFrom || undefined;
-      const dateTo = analysisDateTo || undefined;
+      const { analysisPhase, ...runFilters } = draftFilters;
       const response = await backtestApi.run({
-        code,
+        ...runFilters,
         force: forceRerun || undefined,
         minAgeDays: forceRerun ? 0 : undefined,
-        evalWindowDays: requestedEvalWindowDays,
-        analysisDateFrom: dateFrom,
-        analysisDateTo: dateTo,
       });
       setRunResult(response);
       const effectiveEvalWindowDays =
         response.appliedEvalWindowDays
-        ?? requestedEvalWindowDays
-        ?? parseEvalWindowDays(evalDays)
+        ?? runFilters.evalWindowDays
         ?? overallPerf?.evalWindowDays;
       if (effectiveEvalWindowDays != null) {
         setEvalDays(String(effectiveEvalWindowDays));
       }
-      // Refresh data with same eval_window_days
-      fetchResults(1, code, effectiveEvalWindowDays, dateFrom, dateTo, phaseFilter);
-      fetchPerformance(code, effectiveEvalWindowDays, dateFrom, dateTo, phaseFilter);
+      applyFilters({ ...runFilters, evalWindowDays: effectiveEvalWindowDays, analysisPhase });
     } catch (err) {
       setRunError(getParsedApiError(err));
     } finally {
@@ -404,62 +385,45 @@ const BacktestPage: React.FC = () => {
     }
   };
 
-  // Filter by code
   const handleFilter = () => {
-    const code = normalizeBacktestCode(codeFilter);
-    const windowDays = parseEvalWindowDays(evalDays);
-    setCurrentPage(1);
-    fetchResults(1, code, windowDays, analysisDateFrom, analysisDateTo, phaseFilter);
-    fetchPerformance(code, windowDays, analysisDateFrom, analysisDateTo, phaseFilter);
-  };
-
-  const handleKeyDown = (e: React.KeyboardEvent) => {
-    if (e.key === 'Enter') {
-      handleFilter();
-    }
+    applyFilters(draftFilters);
   };
 
   const handleShowNextDay = () => {
-    const code = normalizeBacktestCode(codeFilter);
     setEvalDays('1');
-    setCurrentPage(1);
-    fetchResults(1, code, 1, analysisDateFrom, analysisDateTo, phaseFilter);
-    fetchPerformance(code, 1, analysisDateFrom, analysisDateTo, phaseFilter);
+    applyFilters({ ...draftFilters, evalWindowDays: 1 });
   };
 
-  // Pagination
-  const totalPages = Math.ceil(totalResults / pageSize);
+  const totalPages = Math.ceil(totalResults / PAGE_SIZE);
   const handlePageChange = (page: number) => {
-    const windowDays = parseEvalWindowDays(evalDays);
-    fetchResults(page, normalizeBacktestCode(codeFilter), windowDays, analysisDateFrom, analysisDateTo, phaseFilter);
+    void fetchResults(appliedFilters, page);
   };
 
   return (
     <div className="min-h-full flex flex-col rounded-[1.5rem] bg-transparent">
       {/* Header */}
       <header className="flex-shrink-0 border-b border-white/5 px-3 py-3 sm:px-4">
-        <div className="flex max-w-5xl flex-wrap items-center gap-2">
-          <div className="relative min-w-0 flex-[1_1_220px]">
+        <h1 className="mb-3 text-xl font-semibold text-foreground">{t('layout.route.backtest.title')}</h1>
+        <form
+          className="grid max-w-5xl grid-cols-2 gap-2 sm:flex sm:flex-wrap sm:items-end"
+          onSubmit={(event) => {
+            event.preventDefault();
+            if (!isLoadingResults && !isRunning) handleFilter();
+          }}
+        >
+          <label className="col-span-2 grid min-w-0 gap-1 sm:flex-[1_1_220px]">
+            <span className="text-xs text-secondary-text">{text.stock}</span>
             <input
               type="text"
               value={codeFilter}
               onChange={(e) => setCodeFilter(e.target.value.toUpperCase())}
-              onKeyDown={handleKeyDown}
               placeholder={text.codePlaceholder}
               disabled={isRunning}
               className={BACKTEST_INPUT_CLASS}
             />
-          </div>
-          <button
-            type="button"
-            onClick={handleFilter}
-            disabled={isLoadingResults}
-            className="btn-secondary flex items-center gap-1.5 whitespace-nowrap"
-          >
-            {text.filter}
-          </button>
-          <div className="flex items-center gap-2 whitespace-nowrap lg:w-40 lg:justify-between">
-            <span className="text-xs text-muted-text">{text.evalWindow}</span>
+          </label>
+          <label className="grid min-w-0 gap-1 sm:w-24">
+            <span className="text-xs text-secondary-text">{text.evalWindow}</span>
             <input
               type="number"
               min={1}
@@ -468,51 +432,50 @@ const BacktestPage: React.FC = () => {
               onChange={(e) => setEvalDays(e.target.value)}
               placeholder="10"
               disabled={isRunning}
-              className={`${BACKTEST_COMPACT_INPUT_CLASS} w-24 text-center tabular-nums`}
+              className={`${BACKTEST_COMPACT_INPUT_CLASS} min-h-11 w-full text-center tabular-nums`}
             />
-          </div>
-          <div className="flex items-center gap-2 whitespace-nowrap">
-            <span className="text-xs text-muted-text">{text.phase}</span>
+          </label>
+          <label className="grid min-w-0 gap-1 sm:w-28">
+            <span className="text-xs text-secondary-text">{text.phase}</span>
             <select
               value={phaseFilter}
               onChange={(e) => setPhaseFilter(e.target.value as BacktestPhaseFilter)}
               disabled={isRunning}
-              className={`${BACKTEST_COMPACT_INPUT_CLASS} w-28`}
+              className={`${BACKTEST_COMPACT_INPUT_CLASS} min-h-11 w-full`}
             >
               {phaseFilterOptions.map((option) => (
                 <option key={option.value} value={option.value}>{option.label}</option>
               ))}
             </select>
-          </div>
-          <div className="flex items-center gap-2 whitespace-nowrap">
-            <span className="text-xs text-muted-text">{text.startDate}</span>
+          </label>
+          <label className="grid min-w-0 gap-1 sm:w-40">
+            <span className="text-xs text-secondary-text">{text.startDate}</span>
             <input
               type="date"
               aria-label={text.startDateAria}
               value={analysisDateFrom}
               onChange={(e) => setAnalysisDateFrom(e.target.value)}
-              onKeyDown={handleKeyDown}
               disabled={isRunning}
-              className={`${BACKTEST_COMPACT_INPUT_CLASS} w-40 text-center tabular-nums`}
+              className={`${BACKTEST_COMPACT_INPUT_CLASS} min-h-11 w-full min-w-0 text-center tabular-nums`}
             />
-          </div>
-          <div className="flex items-center gap-2 whitespace-nowrap">
-            <span className="text-xs text-muted-text">{text.endDate}</span>
+          </label>
+          <label className="grid min-w-0 gap-1 sm:w-40">
+            <span className="text-xs text-secondary-text">{text.endDate}</span>
             <input
               type="date"
               aria-label={text.endDateAria}
               value={analysisDateTo}
               onChange={(e) => setAnalysisDateTo(e.target.value)}
-              onKeyDown={handleKeyDown}
               disabled={isRunning}
-              className={`${BACKTEST_COMPACT_INPUT_CLASS} w-40 text-center tabular-nums`}
+              className={`${BACKTEST_COMPACT_INPUT_CLASS} min-h-11 w-full min-w-0 text-center tabular-nums`}
             />
-          </div>
+          </label>
           <button
             type="button"
             onClick={handleShowNextDay}
-            disabled={isLoadingResults || isLoadingPerf}
-            className={`backtest-force-btn ${isNextDayValidation ? 'active' : ''}`}
+            disabled={isLoadingResults || isLoadingPerf || isRunning}
+            aria-pressed={isNextDayValidation}
+            className={`backtest-force-btn min-h-11 justify-center ${isNextDayValidation ? 'active' : ''}`}
           >
             <span className="dot" />
             {text.oneDayValidation}
@@ -521,16 +484,24 @@ const BacktestPage: React.FC = () => {
             type="button"
             onClick={() => setForceRerun(!forceRerun)}
             disabled={isRunning}
-            className={`backtest-force-btn ${forceRerun ? 'active' : ''}`}
+            aria-pressed={forceRerun}
+            className={`backtest-force-btn min-h-11 justify-center ${forceRerun ? 'active' : ''}`}
           >
             <span className="dot" />
             {text.forceRerun}
           </button>
           <button
+            type="submit"
+            disabled={isLoadingResults || isRunning}
+            className="btn-secondary flex min-h-11 items-center justify-center gap-1.5 whitespace-nowrap"
+          >
+            {text.filter}
+          </button>
+          <button
             type="button"
             onClick={handleRun}
             disabled={isRunning}
-            className="btn-primary flex items-center gap-1.5 whitespace-nowrap"
+            className="btn-primary flex min-h-11 items-center justify-center gap-1.5 whitespace-nowrap"
           >
             {isRunning ? (
               <>
@@ -544,7 +515,7 @@ const BacktestPage: React.FC = () => {
               text.runBacktest
             )}
           </button>
-        </div>
+        </form>
         {runResult && (
           <div className="mt-2 max-w-4xl">
             <RunSummary data={runResult} language={language} />
@@ -563,36 +534,46 @@ const BacktestPage: React.FC = () => {
       {/* Main content */}
       <main className="flex min-h-0 flex-1 flex-col gap-3 overflow-hidden p-3 lg:flex-row">
         {/* Left sidebar - Performance */}
-        <div className="flex max-h-[38vh] flex-col gap-3 overflow-y-auto lg:max-h-none lg:w-60 lg:flex-shrink-0">
+        <div className="flex flex-col gap-3 lg:w-60 lg:flex-shrink-0 lg:overflow-y-auto">
+          {performanceError ? (
+            <ApiErrorAlert
+              error={performanceError}
+              actionLabel={t('common.retry')}
+              onAction={() => void fetchPerformance(appliedFilters)}
+            />
+          ) : null}
           {isLoadingPerf ? (
             <div className="flex items-center justify-center py-8">
               <div className="backtest-spinner sm" />
             </div>
           ) : overallPerf ? (
             <PerformanceCard metrics={overallPerf} title={text.overallPerformance} language={language} />
-          ) : (
+          ) : !performanceError ? (
             <EmptyState
               title={text.noMetricsTitle}
               description={text.noMetricsDescription}
               className="h-full min-h-[12rem] border-dashed bg-card/45 shadow-none"
             />
-          )}
+          ) : null}
 
-          {stockPerf && (
-            <PerformanceCard metrics={stockPerf} title={`${stockPerf.code || codeFilter}`} language={language} />
+          {!isLoadingPerf && stockPerf && (
+            <PerformanceCard metrics={stockPerf} title={stockPerf.code || appliedFilters.code || text.stock} language={language} />
           )}
         </div>
 
         {/* Right content - Results table */}
-        <section className="min-h-0 flex-1 overflow-y-auto">
-          {pageError ? (
-            <ApiErrorAlert error={pageError} className="mb-3" />
-          ) : null}
+        <section className="min-h-0 min-w-0 flex-1 overflow-y-auto">
           {isLoadingResults ? (
-            <div className="flex flex-col items-center justify-center h-64">
+            <div className="flex flex-col items-center justify-center h-64" role="status">
               <div className="backtest-spinner md" />
               <p className="mt-3 text-secondary-text text-sm">{text.loadingResults}</p>
             </div>
+          ) : resultsError ? (
+            <ApiErrorAlert
+              error={resultsError}
+              actionLabel={t('common.retry')}
+              onAction={() => void fetchResults(appliedFilters, currentPage)}
+            />
           ) : results.length === 0 ? (
             <EmptyState
               title={text.noResultsTitle}
@@ -608,18 +589,23 @@ const BacktestPage: React.FC = () => {
             <div className="animate-fade-in">
               <div className="backtest-table-toolbar">
                 <div className="backtest-table-toolbar-meta">
-                  <span className="label-uppercase">{isNextDayValidation ? text.nextDayValidation : text.resultSet}</span>
+                  <span id="backtest-results-title" className="label-uppercase">{isNextDayValidation ? text.nextDayValidation : text.resultSet}</span>
                   <span className="text-xs text-secondary-text">
-                    {codeFilter.trim() ? formatUiText(text.filteredStock, { code: codeFilter.trim() }) : text.allStocks}
-                    {evalDays ? ` · ${formatUiText(text.dayWindow, { days: evalDays })}` : ''}
-                    {phaseFilter !== 'all' ? ` · ${phaseFilterOptions.find((item) => item.value === phaseFilter)?.label ?? phaseFilter}` : ''}
-                    {analysisDateFrom ? ` · ${formatUiText(text.fromDate, { date: analysisDateFrom })}` : ''}
-                    {analysisDateTo ? ` · ${formatUiText(text.toDate, { date: analysisDateTo })}` : ''}
+                    {appliedFilters.code ? formatUiText(text.filteredStock, { code: appliedFilters.code }) : text.allStocks}
+                    {appliedFilters.evalWindowDays ? ` · ${formatUiText(text.dayWindow, { days: appliedFilters.evalWindowDays })}` : ''}
+                    {appliedFilters.analysisPhase ? ` · ${phaseFilterOptions.find((item) => item.value === appliedFilters.analysisPhase)?.label ?? appliedFilters.analysisPhase}` : ''}
+                    {appliedFilters.analysisDateFrom ? ` · ${formatUiText(text.fromDate, { date: appliedFilters.analysisDateFrom })}` : ''}
+                    {appliedFilters.analysisDateTo ? ` · ${formatUiText(text.toDate, { date: appliedFilters.analysisDateTo })}` : ''}
                   </span>
                 </div>
                 <span className="backtest-table-scroll-hint">{text.scrollHint}</span>
               </div>
-              <div className="backtest-table-wrapper">
+              <div
+                className="backtest-table-wrapper focus-visible:outline-2 focus-visible:outline-cyan"
+                role="region"
+                aria-labelledby="backtest-results-title"
+                tabIndex={0}
+              >
                 <table className="backtest-table min-w-[900px] w-full text-sm">
                   <thead className="backtest-table-head">
                     <tr className="text-left">
@@ -628,10 +614,10 @@ const BacktestPage: React.FC = () => {
                       <th className="backtest-table-head-cell">{text.phase}</th>
                       <th className="backtest-table-head-cell">{text.aiPrediction}</th>
                       <th className="backtest-table-head-cell">
-                        {showNextDayActualColumns ? text.actualPerformance : text.windowReturn}
+                        {isNextDayValidation ? text.actualPerformance : text.windowReturn}
                       </th>
                       <th className="backtest-table-head-cell">
-                        {showNextDayActualColumns ? text.accuracy : text.directionMatch}
+                        {isNextDayValidation ? text.accuracy : text.directionMatch}
                       </th>
                       <th className="backtest-table-head-cell">{text.result}</th>
                       <th className="backtest-table-head-cell">{text.status}</th>

@@ -186,6 +186,8 @@ describe('SettingsField', () => {
     expect(screen.getByText('API Key 必填')).toBeInTheDocument();
 
     const input = screen.getByLabelText('OpenAI API Key');
+    expect(input).toHaveAttribute('aria-invalid', 'true');
+    expect(input).toHaveAccessibleDescription(/API Key 必填/);
     fireEvent.focus(input);
     fireEvent.change(input, {
       target: { value: 'updated-secret' },
@@ -570,19 +572,16 @@ describe('SettingsField', () => {
       />
     );
 
-    fireEvent.click(screen.getByRole('button', { name: '查看 自选股列表 配置说明' }));
+    const opener = screen.getByRole('button', { name: '查看 自选股列表 配置说明' });
+    fireEvent.click(opener);
 
     expect(screen.getByRole('dialog', { name: '自选股列表' })).toBeInTheDocument();
     expect(screen.getByText('STOCK_LIST=600519,300750,002594')).toBeInTheDocument();
     const docLink = screen.getByRole('link', { name: /完整指南/ });
     expect(docLink).toHaveAttribute('href', 'https://example.com/full-guide');
 
-    const closeButtons = screen.getAllByRole('button', { name: '关闭配置说明' });
-    expect(closeButtons[0].tabIndex).toBe(-1);
-    const closeButton = closeButtons.find((button) => button.tabIndex !== -1);
-    expect(closeButton).toBeDefined();
-
-    closeButton?.focus();
+    const closeButton = screen.getByRole('button', { name: '关闭配置说明' });
+    expect(closeButton).toHaveFocus();
     fireEvent.keyDown(document, { key: 'Tab', shiftKey: true });
     expect(docLink).toHaveFocus();
 
@@ -591,6 +590,7 @@ describe('SettingsField', () => {
 
     fireEvent.keyDown(document, { key: 'Escape' });
     expect(screen.queryByRole('dialog', { name: '自选股列表' })).not.toBeInTheDocument();
+    expect(opener).toHaveFocus();
   });
 
   it('keeps generation channel help user-facing without env key or examples', () => {

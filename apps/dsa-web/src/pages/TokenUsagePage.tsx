@@ -31,20 +31,25 @@ function formatNumber(value: number | null | undefined, language: UiLanguage): s
   return new Intl.NumberFormat(getLocale(language)).format(value ?? 0);
 }
 
-function formatDateTime(value: string, language: UiLanguage): string {
+function formatDateTime(value: string, language: UiLanguage, t: Translate): string {
   if (!value) {
     return '-';
   }
-  const date = new Date(value);
+  // Legacy rows carry the server clock but no offset. Preserve that wall time
+  // instead of treating it as the browser's clock.
+  const withoutOffset = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(value) && !/(Z|[+-]\d{2}:?\d{2})$/i.test(value);
+  const date = new Date(withoutOffset ? `${value}Z` : value);
   if (Number.isNaN(date.getTime())) {
     return value;
   }
-  return new Intl.DateTimeFormat(getLocale(language), {
+  const formatted = new Intl.DateTimeFormat(getLocale(language), {
+    ...(withoutOffset ? { timeZone: 'UTC' } : { timeZoneName: 'short' }),
     month: '2-digit',
     day: '2-digit',
     hour: '2-digit',
     minute: '2-digit',
   }).format(date);
+  return withoutOffset ? t('usage.serverTime', { time: formatted }) : formatted;
 }
 
 function getCallTypeLabel(callType: string, t: Translate): string {
@@ -102,10 +107,11 @@ const ModelUsageCard: React.FC<{ model: UsageModelBreakdown; language: UiLanguag
 const TokenUsagePage: React.FC = () => {
   const { language, t } = useUiLanguage();
   const [period, setPeriod] = useState<UsagePeriod>('month');
-  const [dashboard, setDashboard] = useState<UsageDashboard | null>(null);
+  const [loadedDashboard, setDashboard] = useState<UsageDashboard | null>(null);
   const [error, setError] = useState<ParsedApiError | null>(null);
   const [loading, setLoading] = useState(true);
   const requestSeqRef = useRef(0);
+  const dashboard = loadedDashboard?.period === period ? loadedDashboard : null;
 
   const loadDashboard = useCallback(async () => {
     const requestSeq = requestSeqRef.current + 1;
@@ -150,12 +156,18 @@ const TokenUsagePage: React.FC = () => {
           description={t('usage.description')}
           actions={(
             <div className="flex flex-wrap items-center gap-2">
-              <div className="inline-flex rounded-xl border border-border/70 bg-card/70 p-1">
+              <div role="group" aria-label={t('usage.reportingPeriod')} className="inline-flex rounded-xl border border-border/70 bg-card/70 p-1">
                 {PERIOD_OPTIONS.map((option) => (
                   <button
                     key={option}
                     type="button"
-                    onClick={() => setPeriod(option)}
+                    aria-pressed={period === option}
+                    onClick={() => {
+                      if (option === period) return;
+                      setLoading(true);
+                      setError(null);
+                      setPeriod(option);
+                    }}
                     className={cn(
                       'rounded-lg px-3 py-1.5 text-sm transition-colors',
                       period === option
@@ -173,7 +185,7 @@ const TokenUsagePage: React.FC = () => {
                 onClick={() => void loadDashboard()}
                 disabled={loading}
               >
-                <RefreshCw className={cn('h-4 w-4', loading ? 'animate-spin' : '')} />
+                <RefreshCw className={cn('h-4 w-4', loading ? 'motion-safe:animate-spin' : '')} />
                 {t('usage.refresh')}
               </button>
             </div>
@@ -181,11 +193,13 @@ const TokenUsagePage: React.FC = () => {
         />
 
         {error ? <ApiErrorAlert error={error} actionLabel={t('common.retry')} onAction={() => void loadDashboard()} /> : null}
+        {error && dashboard ? <p role="status" className="text-sm text-warning">{t('usage.previousSnapshot')}</p> : null}
+        {loading ? <p role="status" className="sr-only">{t('usage.loading')}</p> : null}
 
         {loading && !dashboard ? (
           <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
             {Array.from({ length: 4 }).map((_, index) => (
-              <div key={index} className="h-28 animate-pulse rounded-2xl border border-border/70 bg-card/60" />
+              <div key={index} className="h-28 motion-safe:animate-pulse rounded-2xl border border-border/70 bg-card/60" />
             ))}
           </div>
         ) : null}
@@ -227,7 +241,7 @@ const TokenUsagePage: React.FC = () => {
                           <div className="mt-2 h-2 overflow-hidden rounded-full bg-border/70">
                             <div
                               className="h-full rounded-full bg-cyan"
-                              style={{ width: `${Math.max(4, (item.totalTokens / largestCallTypeTotal) * 100)}%` }}
+                              style={{ width: `${(item.totalTokens / largestCallTypeTotal) * 100}%` }}
                             />
                           </div>
                           <p className="mt-1 text-xs text-secondary-text">
@@ -254,7 +268,7 @@ const TokenUsagePage: React.FC = () => {
                 <Clock3 className="h-5 w-5 text-secondary-text" />
               </div>
               <div className="overflow-hidden rounded-2xl border border-border/70 bg-card/75 shadow-soft-card">
-                <div className="overflow-x-auto">
+                <div className="overflow-x-auto focus-visible:outline-2 focus-visible:outline-cyan" role="region" aria-label={t('usage.recentCalls')} tabIndex={0}>
                   <table className="min-w-full divide-y divide-border/70 text-sm">
                     <thead className="bg-surface-2/70 text-left text-xs uppercase tracking-[0.16em] text-secondary-text">
                       <tr>
@@ -269,7 +283,7 @@ const TokenUsagePage: React.FC = () => {
                     <tbody className="divide-y divide-border/60">
                       {dashboard.recentCalls.length ? dashboard.recentCalls.map((item) => (
                         <tr key={item.id} className="hover:bg-hover/60">
-                          <td className="whitespace-nowrap px-4 py-3 text-secondary-text">{formatDateTime(item.calledAt, language)}</td>
+                          <td className="whitespace-nowrap px-4 py-3 text-secondary-text">{formatDateTime(item.calledAt, language, t)}</td>
                           <td className="whitespace-nowrap px-4 py-3 text-foreground">{getCallTypeLabel(item.callType, t)}</td>
                           <td className="min-w-56 px-4 py-3">
                             <div className="max-w-[18rem] truncate font-medium text-foreground">{item.model}</div>

@@ -8,6 +8,7 @@ from datetime import date, datetime
 import json
 import logging
 import math
+import os
 import re
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
@@ -27,6 +28,7 @@ from src.services.decision_signal_service import (
     DecisionSignalNotFoundError,
     DecisionSignalService,
 )
+from src.services.decision_signal_us_prices import UsSignalOutcomePrices
 from src.storage import (
     DatabaseManager,
     DecisionSignalFeedbackRecord,
@@ -57,6 +59,8 @@ RETRYABLE_UNABLE_REASONS = frozenset({
     "insufficient_forward_bars",
     "missing_end_close",
     "invalid_end_close",
+    "trading_calendar_unavailable",
+    "window_not_due",
 })
 BATCH_CANDIDATE_SCAN_PAGE_SIZE = 500
 MIN_PROFILE_CALIBRATION_SAMPLE_SIZE = 30
@@ -155,6 +159,12 @@ class DecisionSignalOutcomeService:
         created_count = 0
         updated_count = 0
         skipped_count = 0
+        us_prices = (
+            UsSignalOutcomePrices()
+            if os.getenv("DSA_US_SIGNAL_OUTCOME_REFILL_ENABLED", "").strip().lower() == "true"
+            and any(signal.market == "us" for signal in signals)
+            else None
+        )
 
         for signal in signals:
             for horizon in self._horizons_for_signal(signal, horizons_norm):
@@ -168,7 +178,7 @@ class DecisionSignalOutcomeService:
                     items.append(self._serialize_outcome(existing))
                     continue
 
-                fields = self._evaluate_signal_horizon(signal, horizon)
+                fields = self._evaluate_signal_horizon(signal, horizon, us_prices=us_prices)
                 row, created = self.repo.upsert_outcome(fields)
                 if created:
                     created_count += 1
@@ -548,7 +558,9 @@ class DecisionSignalOutcomeService:
         row = self.repo.upsert_feedback(fields)
         return self._serialize_feedback(row)
 
-    def _evaluate_signal_horizon(self, signal: DecisionSignalRecord, horizon: str) -> Dict[str, Any]:
+    def _evaluate_signal_horizon(
+        self, signal: DecisionSignalRecord, horizon: str, *, us_prices: Optional[UsSignalOutcomePrices] = None,
+    ) -> Dict[str, Any]:
         base = self._snapshot_fields(signal, horizon)
         direction = self._direction_for_action(signal.action)
         if direction is None:
@@ -562,8 +574,41 @@ class DecisionSignalOutcomeService:
         if anchor_date is None:
             return self._unable_fields(base, reason="missing_anchor_date", direction_expected=direction)
 
+        expected_dates: tuple[date, ...] = ()
+        if us_prices is not None and signal.market == "us":
+            expected_dates, calendar_reason = us_prices.expected_dates(anchor_date, eval_days)
+            if calendar_reason:
+                return self._unable_fields(
+                    base,
+                    reason=calendar_reason,
+                    direction_expected=direction,
+                    anchor_date=anchor_date,
+                    eval_window_days=eval_days,
+                )
+
         start_bar = self.stock_repo.get_daily_on_date(code=signal.stock_code, target_date=anchor_date)
         start_price = getattr(start_bar, "close", None)
+        forward_bars = (
+            self.stock_repo.get_forward_bars(
+                code=signal.stock_code, analysis_date=anchor_date, eval_window_days=eval_days,
+            )
+            if expected_dates or self._is_positive_finite(start_price)
+            else []
+        )
+        if expected_dates:
+            # Do not shift a missing session forward, or use a partial bar or unrelated later bar.
+            local_bars = {bar.date: bar for bar in forward_bars}
+            forward_bars = [local_bars[session] for session in expected_dates[1:] if session in local_bars]
+            needs_history = (
+                not self._is_positive_finite(start_price)
+                or len(forward_bars) < eval_days
+                or not self._is_positive_finite(forward_bars[-1].close)
+            )
+            if needs_history and us_prices is not None:
+                # An entire adjusted window from one vendor avoids joining unlike price bases.
+                downloaded = us_prices.missing_window(signal.stock_code, expected_dates)
+                if downloaded:
+                    start_price, forward_bars = downloaded[0].close, downloaded[1:]
         if start_price is None:
             return self._unable_fields(
                 base,
@@ -582,11 +627,6 @@ class DecisionSignalOutcomeService:
                 start_price=start_price,
             )
 
-        forward_bars = self.stock_repo.get_forward_bars(
-            code=signal.stock_code,
-            analysis_date=anchor_date,
-            eval_window_days=eval_days,
-        )
         evaluation = BacktestEngine.evaluate_decision_signal(
             direction_expected=direction,
             anchor_date=anchor_date,

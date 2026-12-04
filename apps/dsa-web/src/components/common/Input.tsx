@@ -34,6 +34,8 @@ export const Input = ({
   iconType = 'none',
   passwordVisible,
   onPasswordVisibleChange,
+  'aria-describedby': ariaDescribedBy,
+  'aria-invalid': inputAriaInvalid,
   ...props 
 }: InputProps) => {
   const { t } = useUiLanguage();
@@ -41,8 +43,8 @@ export const Input = ({
   const inputId = id ?? props.name ?? generatedId;
   const hintId = hint ? `${inputId}-hint` : undefined;
   const errorId = error ? `${inputId}-error` : undefined;
-  const describedBy = [props['aria-describedby'], errorId ?? hintId].filter(Boolean).join(' ') || undefined;
-  const ariaInvalid = props['aria-invalid'] ?? (error ? true : undefined);
+  const describedBy = [ariaDescribedBy, errorId ?? hintId].filter(Boolean).join(' ') || undefined;
+  const ariaInvalid = inputAriaInvalid ?? (error ? true : undefined);
 
   const [isPasswordVisible, setIsPasswordVisible] = useState(false);
   const isPasswordInput = props.type === 'password';
@@ -105,7 +107,7 @@ export const Input = ({
         onPasswordVisibleChange?.(nextVisible);
       }}
       aria-label={visible ? t('common.hideContent') : t('common.showContent')}
-      tabIndex={-1}
+      disabled={props.disabled}
     >
       <EyeToggleIcon visible={visible} />
     </button>

@@ -177,4 +177,14 @@ describe('DataCenterPage', () => {
     await waitFor(() => expect(screen.queryByText('Failed to load data overview')).not.toBeInTheDocument());
     expect(screen.getByText('AkShare')).toBeInTheDocument();
   });
+
+  it('keeps the last successful snapshot when a refresh fails', async () => {
+    getOverview.mockResolvedValueOnce(overview).mockRejectedValueOnce(new Error('offline'));
+    render(<MemoryRouter><DataCenterPage /></MemoryRouter>);
+    expect(await screen.findByText('AkShare')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '刷新' }));
+    expect(await screen.findByText('刷新失败，仍显示上次成功的快照。')).toBeInTheDocument();
+    expect(screen.getByText('AkShare')).toBeInTheDocument();
+    expect(screen.getByRole('region', { name: '数据集质量' })).toHaveAttribute('tabindex', '0');
+  });
 });

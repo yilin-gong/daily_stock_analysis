@@ -45,6 +45,7 @@ describe('Input', () => {
 
     const input = screen.getByLabelText('密码');
     expect(input).toHaveAttribute('type', 'password');
+    expect(screen.getByRole('button', { name: '显示内容' }).tabIndex).toBe(0);
 
     fireEvent.click(screen.getByRole('button', { name: '显示内容' }));
     expect(input).toHaveAttribute('type', 'text');

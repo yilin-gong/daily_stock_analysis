@@ -1,0 +1,25 @@
+# Railway 美股部署
+
+此目录的 Dockerfile 基于固定摘要的 Daily Stock Analysis v3.35.0 镜像构建。发布包同时包含本分支编译的前端和需要覆盖的后端模块。源代码分支保留打包步骤，生成的前端文件只进入发布包。
+
+从仓库根目录构建并打包。
+
+```sh
+npm --prefix apps/dsa-web ci
+VITE_DSA_DEFAULT_MARKET=us npm --prefix apps/dsa-web run build
+python3 railway/package_release.py /tmp/dsa-railway-release
+```
+
+使用 Railway CLI 从发布目录部署，指定既有项目、环境和服务。
+
+```sh
+railway up /tmp/dsa-railway-release --path-as-root \
+  --project "$DSA_RAILWAY_PROJECT_ID" \
+  --environment "$DSA_RAILWAY_ENVIRONMENT" \
+  --service "$DSA_RAILWAY_SERVICE" \
+  --detach --message "Publish DSA US update"
+```
+
+服务的持久数据挂载到 `/app/data`。应用设置、Codex 登录和 SQLite 数据保存在持久卷。Finnhub 和 Alpha Vantage 凭据从 Railway 环境变量读取。发布包只包含应用文件及构建产物。
+
+Railway 构建启用美股复盘的数据补查。在 AI 建议页运行复盘后，系统使用已收盘的美股交易日计算结果，并按条目区分等待交易日、缺少行情和已完成。持仓估值显示行情覆盖率和币种。选股详情展示用于筛选的 Yahoo Finance 已收盘日线。

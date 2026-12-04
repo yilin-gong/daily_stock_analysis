@@ -470,8 +470,8 @@ class PortfolioPr2TestCase(unittest.TestCase):
             market="us",
             currency="USD",
         )
-        self._save_close("600519", date(2026, 1, 1), 100.0)
-        self._save_close("AAPL", date(2026, 1, 1), 100.0)
+        self._save_close("600519", date(2026, 1, 2), 100.0)
+        self._save_close("AAPL", date(2026, 1, 2), 100.0)
         self.service.repo.save_fx_rate(
             from_currency="USD",
             to_currency="CNY",
@@ -480,9 +480,9 @@ class PortfolioPr2TestCase(unittest.TestCase):
             source="manual",
             is_stale=False,
         )
-        self.service.get_portfolio_snapshot(as_of=date(2026, 1, 1), cost_method="fifo")
+        self.service.get_portfolio_snapshot(as_of=date(2026, 1, 2), cost_method="fifo")
 
-        report = self.risk_service.get_risk_report(as_of=date(2026, 1, 1), cost_method="fifo")
+        report = self.risk_service.get_risk_report(as_of=date(2026, 1, 2), cost_method="fifo")
         positions = {item["symbol"]: item for item in report["concentration"]["top_positions"]}
         self.assertIn("AAPL", positions)
         self.assertAlmostEqual(positions["AAPL"]["market_value_base"], 700.0, places=6)
@@ -507,12 +507,29 @@ class PortfolioPr2TestCase(unittest.TestCase):
             market="us",
             currency="USD",
         )
-        self._save_close("AAPL", date(2026, 1, 1), 100.0)
-        report = self.risk_service.get_risk_report(account_id=us_id, as_of=date(2026, 1, 1), cost_method="fifo")
+        self._save_close("AAPL", date(2026, 1, 2), 100.0)
+        report = self.risk_service.get_risk_report(account_id=us_id, as_of=date(2026, 1, 2), cost_method="fifo")
         self.assertIn("sector_concentration", report)
         sectors = report["sector_concentration"]["top_sectors"]
         self.assertTrue(len(sectors) >= 1)
         self.assertEqual(sectors[0]["sector"], "UNCLASSIFIED")
+
+    def test_stop_loss_skips_invalid_stale_and_incomparable_prices(self) -> None:
+        report = self.risk_service._build_stop_loss(
+            {"accounts": [{"positions": [
+                {"symbol": "MISSING", "avg_cost": 100, "last_price": 0, "price_available": False},
+                {"symbol": "STALE", "avg_cost": 100, "last_price": 80, "price_stale": True},
+                {"symbol": "INVALID", "avg_cost": 100, "last_price": float("nan")},
+                {"symbol": "FX", "avg_cost": 100, "last_price": 35, "currency": "CNY", "price_currency": "USD"},
+                {"symbol": "LOSS", "avg_cost": 100, "last_price": 85, "currency": "USD", "price_currency": "USD"},
+            ]}]},
+            {"stop_loss_alert_pct": 10, "stop_loss_near_ratio": 0.8},
+        )
+        self.assertEqual(report["triggered_count"], 1)
+        self.assertEqual(report["evaluated_count"], 1)
+        self.assertEqual(report["unavailable_count"], 4)
+        self.assertEqual(report["items"][0]["symbol"], "LOSS")
+        self.assertEqual(report["items"][0]["loss_pct"], 15.0)
 
     @patch.object(PortfolioRiskService, "_fetch_belong_boards", return_value=[{"name": "白酒", "type": "行业"}])
     def test_sector_concentration_cn_board_mapping(self, _mock_fetch) -> None:

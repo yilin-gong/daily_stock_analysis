@@ -288,6 +288,47 @@ beforeEach(() => {
 
 describe('ChatPage', () => {
 
+  it('keeps composing Enter and Shift+Enter in the draft, then sends on a plain Enter', async () => {
+    render(<MemoryRouter initialEntries={['/chat']}><ChatPage /></MemoryRouter>);
+
+    const composer = screen.getByRole('textbox', { name: '输入股票问题' });
+    await waitFor(() => expect(composer).toBeEnabled());
+    fireEvent.change(composer, { target: { value: '苹果最新消息' } });
+    fireEvent.keyDown(composer, { key: 'Enter', isComposing: true });
+    fireEvent.keyDown(composer, { key: 'Enter', keyCode: 229 });
+    fireEvent.keyDown(composer, { key: 'Enter', shiftKey: true });
+    expect(composer).toHaveValue('苹果最新消息');
+    expect(mockStartStream).not.toHaveBeenCalled();
+
+    fireEvent.keyDown(composer, { key: 'Enter' });
+    expect(mockStartStream).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole('log', { name: '对话消息' })).toBeInTheDocument();
+  });
+
+  it('offers English U.S. stock shortcuts when the reported backend is Codex CLI', async () => {
+    window.localStorage.setItem(UI_LANGUAGE_STORAGE_KEY, 'en');
+    mockGetStatus.mockResolvedValueOnce({ backend: 'codex_cli', available: true, experimental: false });
+    mockGetSkills.mockResolvedValue({ skills: [] });
+
+    render(
+      <UiLanguageProvider>
+        <MemoryRouter initialEntries={['/chat']}><ChatPage /></MemoryRouter>
+      </UiLanguageProvider>,
+    );
+
+    const shortcut = await screen.findByRole('button', { name: 'What is the latest news about Apple (AAPL)?' });
+    expect(screen.getByRole('heading', { name: 'Ask', level: 1 })).toBeInTheDocument();
+    expect(screen.getByText('Codex CLI')).toBeInTheDocument();
+    expect(screen.queryByText('Default model')).not.toBeInTheDocument();
+    expect(screen.queryByText('分析比亚迪趋势')).not.toBeInTheDocument();
+    fireEvent.click(shortcut);
+
+    expect(mockStartStream).toHaveBeenCalledWith(expect.objectContaining({
+      context: { stock_code: 'AAPL', stock_name: 'Apple' },
+      skills: [],
+    }), expect.any(Object));
+  });
+
   it('keeps the existing waiting state for LiteLLM without offering a false stop', async () => {
     mockStoreState.loading = true;
 

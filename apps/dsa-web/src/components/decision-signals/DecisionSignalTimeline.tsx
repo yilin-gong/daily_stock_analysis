@@ -21,16 +21,6 @@ import {
 import { parseDecisionSignalDate } from '../../utils/decisionSignalTime';
 import { buildTimelineData, type TimelineDatum } from '../../utils/decisionSignalTimeline';
 
-const RANK_LABELS: Record<number, string> = {
-  [-3]: 'sell',
-  [-2]: 'reduce',
-  [-1]: 'avoid',
-  0: 'watch / alert',
-  1: 'hold',
-  2: 'add',
-  3: 'buy',
-};
-
 const STATUS_LABEL_KEYS: Record<DecisionSignalStatus, UiTextKey> = {
   active: 'decisionSignals.active',
   expired: 'decisionSignals.expired',
@@ -193,6 +183,16 @@ export const DecisionSignalTimeline: React.FC<DecisionSignalTimelineProps> = ({
   onSelect,
 }) => {
   const { language, t } = useUiLanguage();
+  const actionLabels = buildDecisionActionLabelMap(t);
+  const rankLabels = [
+    actionLabels.sell,
+    actionLabels.reduce,
+    actionLabels.avoid,
+    `${actionLabels.watch} / ${actionLabels.alert}`,
+    actionLabels.hold,
+    actionLabels.add,
+    actionLabels.buy,
+  ];
   const data = buildTimelineData(items);
   const selectedDatum = selectedId === null ? null : data.find((datum) => datum.item.id === selectedId);
   const selectedIndex = selectedDatum?.index ?? null;
@@ -242,7 +242,7 @@ export const DecisionSignalTimeline: React.FC<DecisionSignalTimelineProps> = ({
               type="number"
               domain={[-3.5, 3.5]}
               ticks={[-3, -2, -1, 0, 1, 2, 3]}
-              tickFormatter={(value) => RANK_LABELS[Number(value)] ?? String(value)}
+              tickFormatter={(value) => rankLabels[Number(value) + 3] ?? String(value)}
               tick={{ fontSize: 11, fill: 'currentColor' }}
               stroke="rgba(148, 163, 184, 0.5)"
               width={76}
@@ -271,6 +271,26 @@ export const DecisionSignalTimeline: React.FC<DecisionSignalTimelineProps> = ({
         <span>{t('decisionSignals.timelineAlertShape')}</span>
         {selectedIndex !== null ? <span>{t('decisionSignals.timelineSelected', { index: selectedIndex + 1 })}</span> : null}
       </div>
+      <details className="rounded-xl border border-border/70">
+        <summary className="min-h-11 cursor-pointer rounded-xl px-3 py-3 text-sm font-medium text-foreground focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary">
+          {t('decisionSignals.timelineList')}
+        </summary>
+        <ol className="max-h-72 space-y-1 overflow-y-auto p-2">
+          {data.map(({ item }) => (
+            <li key={item.id}>
+              <button
+                type="button"
+                className="flex min-h-11 w-full flex-wrap items-center justify-between gap-x-3 gap-y-1 rounded-lg border border-transparent px-3 py-2 text-left text-sm hover:border-border focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary aria-pressed:border-primary"
+                aria-pressed={selectedId === item.id}
+                onClick={() => onSelect(item)}
+              >
+                <span>{formatDateTime(item.createdAt, language)} · {actionLabels[item.action]}</span>
+                <span className="text-secondary-text">{t(STATUS_LABEL_KEYS[item.status])}</span>
+              </button>
+            </li>
+          ))}
+        </ol>
+      </details>
     </div>
   );
 };

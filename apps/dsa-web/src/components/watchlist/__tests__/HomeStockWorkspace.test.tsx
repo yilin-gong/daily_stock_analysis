@@ -1,9 +1,14 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { watchlistQuotesApi } from '../../../api/watchlistQuotes';
 import { UiLanguageProvider } from '../../../contexts/UiLanguageContext';
 import { UI_LANGUAGE_STORAGE_KEY } from '../../../utils/uiLanguage';
 import { HomeStockWorkspace } from '../HomeStockWorkspace';
 import type { HomeWatchlistRow, HomeWorkspaceTab } from '../HomeStockWorkspace';
+
+vi.mock('../../../api/watchlistQuotes', () => ({
+  watchlistQuotesApi: { getSnapshot: vi.fn() },
+}));
 
 function renderWorkspace({
   watchlistRows,
@@ -62,6 +67,11 @@ function renderWorkspace({
 }
 
 describe('HomeStockWorkspace', () => {
+  beforeEach(() => {
+    vi.mocked(watchlistQuotesApi.getSnapshot).mockReset();
+    vi.mocked(watchlistQuotesApi.getSnapshot).mockImplementation(() => new Promise(() => undefined));
+  });
+
   it('uses the mobile scroll-shell contract for watchlist and today content', () => {
     renderWorkspace({ watchlistRows: [] });
 
@@ -107,6 +117,39 @@ describe('HomeStockWorkspace', () => {
     expect(onHistoryItemClick).toHaveBeenCalledWith(21);
     expect(row.tagName).toBe('BUTTON');
     expect(row).toHaveAttribute('aria-pressed', 'true');
+  });
+
+  it('shows the signed cached quotes and Eastern update time for US rows', async () => {
+    const fetchedAt = '2026-03-09T14:31:00Z';
+    vi.mocked(watchlistQuotesApi.getSnapshot).mockResolvedValue({
+      marketState: 'open',
+      updatedAt: fetchedAt,
+      nextRefreshAt: '2026-03-09T15:30:00Z',
+      quotes: [
+        { stockCode: 'AAPL', currentPrice: 189.25, changePercent: 1.25, fetchedAt, stale: false },
+        { stockCode: 'MSFT', currentPrice: 440.10, changePercent: -0.98, fetchedAt, stale: true },
+        { stockCode: 'NVDA', currentPrice: 0, changePercent: null, fetchedAt, stale: false },
+      ],
+    });
+
+    renderWorkspace({
+      language: 'en',
+      watchlistRows: ['AAPL.US', 'MSFT', 'NVDA', '600519'].map((code) => ({ code, analyzedToday: false })),
+    });
+
+    expect(await screen.findByText('Market open')).toBeVisible();
+    expect(screen.getByText(/Cache updated .*10:31 ET/)).toBeVisible();
+    const appleRow = within(screen.getByTestId('watchlist-row-AAPL.US'));
+    expect(appleRow.getByText('$189.25')).toBeVisible();
+    expect(appleRow.getByText('+1.25%')).toBeVisible();
+    expect(appleRow.getByRole('button', { name: /No analysis details for AAPL/ })).toHaveAccessibleDescription(
+      /Quote \$189\.25 · Daily change \+1\.25%/,
+    );
+    const microsoftRow = within(screen.getByTestId('watchlist-row-MSFT'));
+    expect(microsoftRow.getByText('-0.98%')).toBeVisible();
+    expect(microsoftRow.getByText('Older quote')).toBeVisible();
+    expect(within(screen.getByTestId('watchlist-row-NVDA')).getByText('Quote unavailable')).toBeVisible();
+    expect(within(screen.getByTestId('watchlist-row-600519')).queryByText('Quote unavailable')).not.toBeInTheDocument();
   });
 
   it('shows change state and next-action signals for watchlist rows', () => {
@@ -161,8 +204,7 @@ describe('HomeStockWorkspace', () => {
     const analyzedButton = analyzedRow.getByRole('button', { name: '打开 600519 最新分析详情' });
     expect(analyzedButton).toHaveAccessibleDescription('变化：今日已更新；状态：已完成；下一步：打开最新报告');
     const signalGrid = analyzedRow.getByText('变化').parentElement?.parentElement;
-    expect(signalGrid).toHaveClass('grid-cols-1');
-    expect(signalGrid).not.toHaveClass('sm:grid-cols-3');
+    expect(signalGrid).toHaveClass('col-span-full', 'grid-cols-3');
 
     const staleRow = within(screen.getByTestId('watchlist-row-00700'));
     expect(staleRow.getByText('有历史报告')).toBeInTheDocument();
@@ -177,7 +219,7 @@ describe('HomeStockWorkspace', () => {
     expect(taskRow.getAllByText('任务分析中')).toHaveLength(2);
     expect(taskRow.getByText('等待任务完成')).toBeInTheDocument();
     expect(taskRow.getByRole('button', { name: '暂无 AAPL 的分析详情，可先分析' })).toHaveAccessibleDescription(
-      '变化：等待首次分析；状态：任务分析中；下一步：等待任务完成',
+      '变化：等待首次分析；状态：任务分析中；下一步：等待任务完成 暂无报价',
     );
   });
 
@@ -219,7 +261,7 @@ describe('HomeStockWorkspace', () => {
     });
 
     expect(screen.getByRole('button', { name: 'Open the latest analysis details for AAPL' })).toHaveAccessibleDescription(
-      'Change: Has prior report; State: Pending update; Next action: Run today analysis',
+      'Change: Has prior report; State: Pending update; Next action: Run today analysis Quote unavailable',
     );
   });
 

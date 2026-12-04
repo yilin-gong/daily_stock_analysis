@@ -1,7 +1,8 @@
 import type React from 'react';
 import { useState } from 'react';
 import { Bell, Trash2 } from 'lucide-react';
-import { Badge, Button, Card, ConfirmDialog, EmptyState, Pagination, Select } from '../common';
+import { ApiErrorAlert, Badge, Button, Card, ConfirmDialog, EmptyState, Loading, Pagination, Select } from '../common';
+import type { ParsedApiError } from '../../api/error';
 import { useUiLanguage } from '../../contexts/UiLanguageContext';
 import { formatUiText, type UiLanguage } from '../../i18n/uiText';
 import {
@@ -96,6 +97,8 @@ interface AlertRuleListProps {
   pageSize: number;
   className?: string;
   isLoading?: boolean;
+  loadError?: ParsedApiError | null;
+  onRetry?: () => void;
   enabledFilter: AlertRuleEnabledFilter;
   alertTypeFilter: AlertTypeFilter;
   onEnabledFilterChange: (value: AlertRuleEnabledFilter) => void;
@@ -114,6 +117,8 @@ export const AlertRuleList: React.FC<AlertRuleListProps> = ({
   pageSize,
   className,
   isLoading = false,
+  loadError,
+  onRetry,
   enabledFilter,
   alertTypeFilter,
   onEnabledFilterChange,
@@ -124,11 +129,10 @@ export const AlertRuleList: React.FC<AlertRuleListProps> = ({
   onTest,
   busyRule = null,
 }) => {
-  const { language } = useUiLanguage();
+  const { language, t } = useUiLanguage();
   const text = ALERT_LIST_TEXT[language];
   const [pendingDelete, setPendingDelete] = useState<AlertRuleItem | null>(null);
   const totalPages = Math.max(1, Math.ceil(total / pageSize));
-  const isRuleBusy = (rule: AlertRuleItem) => busyRule?.id === rule.id;
   const isRuleActionBusy = (rule: AlertRuleItem, action: AlertRuleBusyAction) => (
     busyRule?.id === rule.id && busyRule.action === action
   );
@@ -136,7 +140,7 @@ export const AlertRuleList: React.FC<AlertRuleListProps> = ({
   return (
     <Card
       title={text.title}
-      subtitle={formatUiText(text.subtitle, { total })}
+      subtitle={!isLoading && !loadError ? formatUiText(text.subtitle, { total }) : undefined}
       variant="bordered"
       padding="md"
       className={className}
@@ -160,16 +164,20 @@ export const AlertRuleList: React.FC<AlertRuleListProps> = ({
         />
       </div>
 
-      {rules.length === 0 ? (
+      {isLoading ? (
+        <div role="status"><Loading label={text.loadingRules} /></div>
+      ) : loadError ? (
+        <ApiErrorAlert error={loadError} actionLabel={t('common.retry')} onAction={onRetry} />
+      ) : rules.length === 0 ? (
         <div className="flex min-h-[220px] flex-1 items-center justify-center">
           <EmptyState
             icon={<Bell className="h-6 w-6" />}
-            title={isLoading ? text.loadingRules : text.emptyTitle}
+            title={text.emptyTitle}
             description={text.emptyDescription}
           />
         </div>
       ) : (
-        <div className="min-h-0 flex-1 overflow-x-auto">
+        <div tabIndex={0} role="region" aria-label={text.title} className="min-h-0 flex-1 overflow-x-auto focus-visible:outline focus-visible:outline-cyan">
           <table className="w-full min-w-[960px] text-left text-sm">
             <thead className="border-b border-border/60 text-xs uppercase text-muted-text">
               <tr>
@@ -224,7 +232,7 @@ export const AlertRuleList: React.FC<AlertRuleListProps> = ({
                         onClick={() => onTest(rule)}
                         isLoading={isRuleActionBusy(rule, 'test')}
                         loadingText={text.testing}
-                        disabled={isRuleBusy(rule) && !isRuleActionBusy(rule, 'test')}
+                        disabled={busyRule !== null}
                       >
                         {text.test}
                       </Button>
@@ -234,7 +242,7 @@ export const AlertRuleList: React.FC<AlertRuleListProps> = ({
                         onClick={() => onToggleEnabled(rule)}
                         isLoading={isRuleActionBusy(rule, 'toggle')}
                         loadingText={rule.enabled ? text.disabling : text.enabling}
-                        disabled={isRuleBusy(rule) && !isRuleActionBusy(rule, 'toggle')}
+                        disabled={busyRule !== null}
                       >
                         {rule.enabled ? text.disable : text.enable}
                       </Button>
@@ -243,7 +251,7 @@ export const AlertRuleList: React.FC<AlertRuleListProps> = ({
                         variant="danger-subtle"
                         aria-label={formatUiText(text.deleteAria, { name: rule.name })}
                         onClick={() => setPendingDelete(rule)}
-                        disabled={isRuleBusy(rule)}
+                        disabled={busyRule !== null}
                       >
                         <Trash2 className="h-3.5 w-3.5" />
                         {text.delete}
@@ -257,12 +265,11 @@ export const AlertRuleList: React.FC<AlertRuleListProps> = ({
         </div>
       )}
 
-      <Pagination
-        currentPage={page}
-        totalPages={totalPages}
-        onPageChange={onPageChange}
-        className="mt-5"
-      />
+      {!isLoading && !loadError && totalPages > 1 && (
+        <nav aria-label={text.title}>
+          <Pagination currentPage={page} totalPages={totalPages} onPageChange={onPageChange} className="mt-5" />
+        </nav>
+      )}
 
       <ConfirmDialog
         isOpen={pendingDelete != null}

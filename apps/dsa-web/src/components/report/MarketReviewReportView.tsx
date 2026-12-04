@@ -437,7 +437,7 @@ export const MarketReviewReportView: React.FC<MarketReviewReportViewProps> = ({
       return;
     }
     try {
-      const value = type === 'markdown' ? content : markdownToPlainText(content);
+      const value = type === 'markdown' ? content : markdownToPlainText(content, { preserveLinks: true });
       await navigator.clipboard.writeText(value);
       setCopiedType(type);
       window.setTimeout(() => setCopiedType(null), 2000);

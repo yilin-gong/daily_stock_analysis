@@ -712,7 +712,7 @@ describe('SettingsPage', () => {
   it('renders first-run setup checks and routes setup actions', async () => {
     useSystemConfigMock.mockReturnValue(buildSystemConfigState({ activeCategory: 'base' }));
 
-    renderSettingsPage();
+    const { router } = renderSettingsPage(['/settings?source=setup']);
 
     expect(await screen.findByTestId('first-run-setup-card')).toBeInTheDocument();
     expect(screen.getByRole('heading', { name: '首次启动配置检查' })).toBeInTheDocument();
@@ -720,12 +720,13 @@ describe('SettingsPage', () => {
     expect(screen.getAllByText('已配置')).toHaveLength(2);
 
     fireEvent.click(screen.getByRole('button', { name: '配置模型' }));
-    fireEvent.click(screen.getByRole('button', { name: '维护自选股' }));
-    fireEvent.click(screen.getByRole('button', { name: '配置通知' }));
+    expect(router.state.location.search).toBe('?source=setup&category=ai_model');
+    expect(screen.queryByTestId('first-run-setup-card')).not.toBeInTheDocument();
 
-    expect(setActiveCategory).toHaveBeenNthCalledWith(1, 'ai_model');
-    expect(setActiveCategory).toHaveBeenNthCalledWith(2, 'base');
-    expect(setActiveCategory).toHaveBeenNthCalledWith(3, 'notification');
+    await act(async () => { await router.navigate(-1); });
+    expect(await screen.findByTestId('first-run-setup-card')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '配置通知' }));
+    expect(router.state.location.search).toBe('?source=setup&category=notification');
   });
 
   it('scrolls to and focuses the stock list field when the setup guide watchlist action is used', async () => {
@@ -752,11 +753,29 @@ describe('SettingsPage', () => {
       onUpdateStateChange: desktopOnUpdateStateChange,
     };
 
+    useSystemConfigMock.mockReturnValue(buildSystemConfigState({ activeCategory: 'base' }));
     renderSettingsPage(['/settings?category=system#desktop-version-info']);
 
-    await waitFor(() => expect(setActiveCategory).toHaveBeenCalledWith('system'));
     expect(await screen.findByText('桌面端更新')).toBeInTheDocument();
     await waitFor(() => expect(scrollIntoView).toHaveBeenCalled());
+  });
+
+  it('opens the first invalid setting category and focuses the described field', async () => {
+    const issue = { key: 'STOCK_LIST', code: 'invalid_stock', message: '请输入有效的股票代码', severity: 'error' };
+    useSystemConfigMock.mockReturnValue(buildSystemConfigState({
+      hasDirty: true,
+      dirtyCount: 1,
+      issueByKey: { STOCK_LIST: [issue] },
+      getChangedItems: () => [{ key: 'STOCK_LIST', value: 'invalid' }],
+    }));
+    save.mockResolvedValueOnce({ success: false, issues: [issue] });
+    const { router } = renderSettingsPage(['/settings?category=system']);
+
+    fireEvent.click(await screen.findByRole('button', { name: /保存配置/ }));
+    await waitFor(() => expect(router.state.location.search).toBe('?category=base'));
+    const item = await screen.findByTestId('settings-field-STOCK_LIST');
+    await waitFor(() => expect(within(item).getByRole('textbox')).toHaveFocus());
+    expect(item).toHaveAttribute('data-issues', 'invalid_stock');
   });
 
   it('keeps first-run setup summary neutral while setup status is loading', async () => {

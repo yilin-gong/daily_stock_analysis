@@ -9,7 +9,16 @@ const rows = [
 ];
 
 test('watchlist signals stay readable and accessible at sidebar widths', async ({ page }, testInfo) => {
-  await page.route('**/src/main.tsx', (route) => route.fulfill({
+  await page.route('**/api/v1/stocks/watchlist/quotes', (route) => route.fulfill({ json: {
+    market_state: 'open',
+    updated_at: '2026-12-04T15:30:04Z',
+    next_refresh_at: '2026-12-04T16:30:00Z',
+    quotes: [{
+      stock_code: 'AAPL', current_price: 213.47, change_percent: -1.09,
+      fetched_at: '2026-12-04T15:30:04Z', provider_timestamp: null, stale: false,
+    }],
+  } }));
+  await page.route(/\/src\/main\.tsx(?:\?|$)/, (route) => route.fulfill({
     contentType: 'application/javascript',
     body: `
       import React from '/node_modules/.vite/deps/react.js';
@@ -38,8 +47,11 @@ test('watchlist signals stay readable and accessible at sidebar widths', async (
   }));
   await page.goto('/');
   await expect(page.getByText('今日待分析 1')).toBeVisible();
+  const quoteRow = page.getByTestId('watchlist-row-AAPL');
+  await expect(quoteRow).toContainText('$213.47');
+  await expect(quoteRow).toContainText(/[-−]1\.09%/);
   await expect(page.getByRole('button', { name: '暂无 AAPL 的分析详情，可先分析' })).toHaveAccessibleDescription(
-    '变化：等待首次分析；状态：任务分析中；下一步：等待任务完成',
+    /^变化：等待首次分析；状态：任务分析中；下一步：等待任务完成/,
   );
   await page.getByRole('button', { name: '仅未分析', exact: true }).click();
   await expect(page.locator('html')).toHaveAttribute('data-analysis-mode', 'pending');

@@ -238,6 +238,8 @@ def _load_runtime_scheduler_args() -> dict:
 @asynccontextmanager
 async def app_lifespan(app: FastAPI):
     """Initialize and release shared services for the app lifecycle."""
+    from src.services.watchlist_quotes import run_watchlist_quote_worker, watchlist_quotes_enabled
+
     runtime_owns_schedule = os.getenv(CLI_SCHEDULER_OWNER_ENV, "").strip().lower() not in {
         "1",
         "true",
@@ -295,9 +297,16 @@ async def app_lifespan(app: FastAPI):
     from src.services.name_to_code_resolver import warmup_akshare_cache
 
     warmup_akshare_cache()
+    watchlist_quote_task = (
+        asyncio.create_task(run_watchlist_quote_worker()) if watchlist_quotes_enabled() else None
+    )
     try:
         yield
     finally:
+        if watchlist_quote_task is not None:
+            watchlist_quote_task.cancel()
+            with suppress(asyncio.CancelledError):
+                await watchlist_quote_task
         refresh_task = getattr(app.state, "stock_index_refresh_task", None)
         if refresh_task is not None and not refresh_task.done():
             refresh_task.cancel()

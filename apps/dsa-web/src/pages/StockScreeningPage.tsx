@@ -30,6 +30,7 @@ import { useNavigate } from 'react-router-dom';
 import {
   screeningApi,
   type ScreeningCandidate,
+  type ScreeningDailyObservation,
   type ScreeningExplanationItem,
   type ScreeningHotspotDetail,
   type ScreeningHotspot,
@@ -45,7 +46,8 @@ import type { UiLanguage } from '../i18n/uiText';
 import { SCREENING_TEXT, screeningText, type ScreeningTextKey } from '../locales/screening';
 import { AppPage, Button, InlineAlert, Select } from '../components/common';
 
-const MARKET_IDS = ['cn'];
+const MARKET_IDS = ['us', 'cn'];
+const DEFAULT_STRATEGIES: Record<string, string> = { us: 'us_momentum_liquidity', cn: 'dual_low' };
 const SCREEN_TASK_STORAGE_KEY = 'dsa.screening.activeScreenTask.v1';
 const SCREEN_TASK_POLL_INTERVAL_MS = 2000;
 const CUSTOM_STRATEGY_OPTION_VALUE = '__custom_strategy__';
@@ -98,8 +100,21 @@ const formatHistoryStrategyName = (language: UiLanguage, strategyId: string, str
   return matched?.name || matched?.title || strategyId || SCREENING_TEXT[language].unknownStrategy;
 };
 
-const formatHistoryMarketLabel = (language: UiLanguage, marketId: string | null | undefined): string =>
-  marketId === 'cn' ? SCREENING_TEXT[language].marketA : marketId || 'cn';
+const formatHistoryMarketLabel = (language: UiLanguage, marketId: string | null | undefined): string => {
+  if (marketId === 'us') return SCREENING_TEXT[language].marketUs;
+  return marketId && marketId !== 'cn' ? marketId : SCREENING_TEXT[language].marketA;
+};
+
+const supportsMarket = (strategy: ScreeningStrategy, market: string) => (
+  strategy.marketScope?.length
+    ? strategy.marketScope.includes(market)
+    : (strategy.market || 'cn') === market
+);
+
+const defaultStrategy = (strategies: ScreeningStrategy[], market: string) => {
+  const eligible = strategies.filter((item) => supportsMarket(item, market));
+  return eligible.find((item) => item.id === DEFAULT_STRATEGIES[market])?.id || eligible[0]?.id || '';
+};
 
 const readPersistedScreenTask = (): PersistedScreenTask | null => {
   if (typeof window === 'undefined') {
@@ -169,6 +184,12 @@ const formatNumber = (value: unknown, digits = 2) => {
   }
   return Number(value).toFixed(digits);
 };
+
+const formatCandidateChange = (changePct: ScreeningCandidate['changePct']) => (
+  typeof changePct === 'number' && Number.isFinite(changePct)
+    ? `${changePct > 0 ? '+' : ''}${changePct.toFixed(2)}%`
+    : '—'
+);
 
 const formatAmount = (language: UiLanguage, value: unknown) => {
   if (value == null || value === '' || Number.isNaN(Number(value))) {
@@ -311,19 +332,37 @@ const getSelectionExplanations = (language: UiLanguage, item: ScreeningCandidate
   }));
 };
 
-const ExplanationItems = ({ items, emptyText }: { items?: ScreeningExplanationItem[]; emptyText: string }) => {
+const ExplanationItems = ({ items, emptyText, dailyObservation }: {
+  items?: ScreeningExplanationItem[];
+  emptyText: string;
+  dailyObservation?: ScreeningDailyObservation;
+}) => {
   const { language } = useUiLanguage();
+  const copy = SCREENING_TEXT[language];
   if (!items?.length) return <p className="mt-1 text-sm leading-6 text-foreground">{emptyText}</p>;
   return (
     <ul className="mt-2 space-y-2">
-      {items.map((item, index) => (
-        <li key={`${item.code}-${item.source}-${index}`} className="rounded-lg border border-border/50 bg-background/30 p-2">
-          <p className="text-sm leading-6 text-foreground">{item.text}</p>
-          <p className="mt-1 text-xs text-secondary-text">
-            {SCREENING_TEXT[language].sourceLabel}{item.source || 'unknown'} {SCREENING_TEXT[language].qualityLabel}{item.quality || 'unknown'}
-          </p>
-        </li>
-      ))}
+      {items.map((item, index) => {
+        const observation = item.code === 'completed_us_session' && item.source === 'yfinance_us_daily'
+          ? dailyObservation
+          : undefined;
+        return (
+          <li key={`${item.code}-${item.source}-${index}`} className="rounded-lg border border-border/50 bg-background/30 p-2">
+            <p className="text-sm leading-6 text-foreground">
+              {observation ? screeningText(language, 'usDailyEvidence', {
+                date: observation.sessionDate,
+                close: formatNumber(observation.adjustedClose),
+                change: formatCandidateChange(observation.changePct),
+                amount: formatAmount(language, observation.estimatedDollarVolume),
+              }) : item.text}
+            </p>
+            <p className="mt-1 text-xs text-secondary-text">
+              {copy.sourceLabel}{observation ? copy.usDailySource : item.source || 'unknown'}{' '}
+              {copy.qualityLabel}{observation ? copy.usDailyObserved : item.quality || 'unknown'}
+            </p>
+          </li>
+        );
+      })}
     </ul>
   );
 };
@@ -879,7 +918,8 @@ const formatScreeningApiError = (language: UiLanguage, error: unknown, fallback:
   return parsed.rawMessage ? `${fallback}: ${parsed.rawMessage}` : fallback;
 };
 
-const formatScreenTaskMessage = (language: UiLanguage, message: string | null | undefined, status: string) => {
+const formatScreenTaskMessage = (language: UiLanguage, message: string | null | undefined, status: string, market: string) => {
+  if (market === 'us' && message === '正在读取全市场快照') return SCREENING_TEXT[language].usLoadingUniverse;
   if (language === 'zh') return message || '';
   // Built-in task progress strings have no language field in the API. Match only
   // known messages; provider-written messages remain untouched.
@@ -913,8 +953,11 @@ const StockScreeningPage: React.FC = () => {
   const [statusAttempt, setStatusAttempt] = useState(0);
   const [enabled, setEnabled] = useState(false);
   const [available, setAvailable] = useState(false);
-  const [market, setMarket] = useState(restoredTask?.market || 'cn');
-  const [strategy, setStrategy] = useState(restoredTask?.strategy || 'dual_low');
+  const [{ market, strategy }, setSelection] = useState(() => ({
+    market: restoredTask?.market || 'cn',
+    strategy: restoredTask?.strategy || DEFAULT_STRATEGIES.cn,
+  }));
+  const preferDefaultMarketRef = useRef(!restoredTask);
   const [strategies, setStrategies] = useState<ScreeningStrategy[]>([]);
   const [maxResults, setMaxResults] = useState(restoredTask?.maxResults || 3);
   const [candidates, setCandidates] = useState<ScreeningCandidate[]>([]);
@@ -952,6 +995,9 @@ const StockScreeningPage: React.FC = () => {
   const [taskMessage, setTaskMessage] = useScreeningMessage(language, (language) => restoredTask?.taskId ? SCREENING_TEXT[language].restoringTask : '');
 
   const copy = SCREENING_TEXT[language];
+  const marketOptions = MARKET_IDS.filter((id) => strategies.some((item) => supportsMarket(item, id)));
+  if (!marketOptions.includes(market)) marketOptions.push(market);
+  const marketStrategies = strategies.filter((item) => supportsMarket(item, market));
   const selectedStrategy = useMemo(() => strategies.find((item) => item.id === strategy), [strategies, strategy]);
   const selectedStrategyTitle = selectedStrategy?.name || selectedStrategy?.title || copy.customStrategy;
   const selectedStrategyTag = formatStrategyCategory(language,
@@ -964,6 +1010,8 @@ const StockScreeningPage: React.FC = () => {
     [hotspots, selectedHotspotTopic],
   );
   const factorRanking = Boolean(screenMeta && (screenMeta.rankingMode === 'factor' || screenMeta.llmRanked === false));
+  const isUsDailyResult = (screenMeta?.market ?? market) === 'us'
+    && (screenMeta?.strategy ?? strategy) === DEFAULT_STRATEGIES.us;
   const llmFailed = Boolean(factorRanking && screenMeta?.llmFailureReason);
   const alertMessages = llmFailed
     ? screenMessages.length > 0
@@ -1017,6 +1065,7 @@ const StockScreeningPage: React.FC = () => {
       if (detail?.result) {
         applyScreenResult(detail.result);
         historyContextStrategyRef.current = true;
+        preferDefaultMarketRef.current = false;
         // 同步持久化恢复指针：刷新后应恢复用户刚选中的历史 run，
         // 而不是停留在更早的 task/run。历史详情不携带 taskId，以 runId
         // 作为占位——正常路径刷新走 getRun(runId) 恢复、不会触发轮询；
@@ -1030,12 +1079,10 @@ const StockScreeningPage: React.FC = () => {
         });
         // 同步历史 run 的策略与市场上下文，确保结果区文案和后续深度分析
         // 使用该历史 run 对应的 strategy/market，而不是当前表单的选择
-        if (detail.strategy) {
-          setStrategy(detail.strategy);
-        }
-        if (detail.market) {
-          setMarket(detail.market);
-        }
+        setSelection((current) => ({
+          market: detail.market || current.market,
+          strategy: detail.strategy || current.strategy,
+        }));
         setError(null);
         setTaskProgress(100);
         setTaskMessage((language) => SCREENING_TEXT[language].historyLoaded);
@@ -1136,9 +1183,18 @@ const StockScreeningPage: React.FC = () => {
       // 历史 run 的自定义/下线策略不在当前列表属预期行为，不做“回退第一项”的归一化，
       // 否则迟到的策略列表会把刚恢复好的上下文改写回默认策略。
       if (loadedStrategies.length > 0 && !historyContextStrategyRef.current) {
-        setStrategy((currentStrategy) =>
-          loadedStrategies.some((item) => item.id === currentStrategy) ? currentStrategy : loadedStrategies[0].id,
-        );
+        const preferredMarket = preferDefaultMarketRef.current
+          ? MARKET_IDS.find((id) => loadedStrategies.some((item) => supportsMarket(item, id)))
+          : undefined;
+        preferDefaultMarketRef.current = false;
+        setSelection((current) => {
+          const nextMarket = preferredMarket || current.market;
+          const keepStrategy = loadedStrategies.some((item) => item.id === current.strategy && supportsMarket(item, nextMarket));
+          return {
+            market: nextMarket,
+            strategy: keepStrategy ? current.strategy : defaultStrategy(loadedStrategies, nextMarket),
+          };
+        });
       }
     } catch (err) {
       setStrategies([]);
@@ -1276,7 +1332,6 @@ const StockScreeningPage: React.FC = () => {
         setStatusState('ready');
         if (status.enabled && status.available) {
           void loadStrategies();
-          void loadHotspots(false);
           void loadHistory();
         }
       })
@@ -1289,7 +1344,13 @@ const StockScreeningPage: React.FC = () => {
     return () => {
       active = false;
     };
-  }, [loadHistory, loadHotspots, loadStrategies, setStatusError, statusAttempt]);
+  }, [loadHistory, loadStrategies, setStatusError, statusAttempt]);
+
+  useEffect(() => {
+    if (isScreeningEnabled && market === 'cn' && !loadingStrategies) {
+      void loadHotspots(false);
+    }
+  }, [isScreeningEnabled, loadHotspots, loadingStrategies, market]);
 
   // 刷新后优先从 history API 按 run_id 恢复结果；恢复失败再回退到 task 轮询
   useEffect(() => {
@@ -1315,12 +1376,10 @@ const StockScreeningPage: React.FC = () => {
           historyContextStrategyRef.current = true;
           // 同步恢复该历史 run 的策略与市场上下文，避免结果区展示和
           // 深度分析沿用当前表单策略（与 handleHistoryRunSelect 一致）
-          if (detail.strategy) {
-            setStrategy(detail.strategy);
-          }
-          if (detail.market) {
-            setMarket(detail.market);
-          }
+          setSelection((current) => ({
+            market: detail.market || current.market,
+            strategy: detail.strategy || current.strategy,
+          }));
           setError(null);
           setTaskProgress(100);
           setTaskMessage((language) => SCREENING_TEXT[language].historyRestored);
@@ -1367,7 +1426,7 @@ const StockScreeningPage: React.FC = () => {
     function applyTaskStatus(task: ScreeningScreenTaskStatus) {
       const nextProgress = Number(task.progress ?? 0);
       setTaskProgress(Number.isFinite(nextProgress) ? nextProgress : 0);
-      setTaskMessage((language) => formatScreenTaskMessage(language, task.message, task.status));
+      setTaskMessage((language) => formatScreenTaskMessage(language, task.message, task.status, market));
 
       if (task.status === 'completed') {
         if (task.result) {
@@ -1478,14 +1537,15 @@ const StockScreeningPage: React.FC = () => {
     if (nextStrategy !== strategy) {
       clearScreeningResults();
     }
-    setStrategy(nextStrategy);
+    setSelection({ market, strategy: nextStrategy });
   };
 
   const handleMarketChange = (nextMarket: string) => {
     if (nextMarket !== market) {
+      preferDefaultMarketRef.current = false;
       clearScreeningResults();
+      setSelection({ market: nextMarket, strategy: defaultStrategy(strategies, nextMarket) });
     }
-    setMarket(nextMarket);
   };
 
   const handleMaxResultsChange = (nextMaxResults: number) => {
@@ -1516,7 +1576,7 @@ const StockScreeningPage: React.FC = () => {
       });
       setActiveTaskId(task.taskId);
       setTaskProgress(0);
-      setTaskMessage((language) => formatScreenTaskMessage(language, task.message, 'pending') || SCREENING_TEXT[language].submitted);
+      setTaskMessage((language) => formatScreenTaskMessage(language, task.message, 'pending', market) || SCREENING_TEXT[language].submitted);
     } catch (err) {
       setCandidates([]);
       setLoading(false);
@@ -1584,7 +1644,7 @@ const StockScreeningPage: React.FC = () => {
 
       {error ? <InlineAlert variant="danger" title={copy.requestFailed} message={error} /> : null}
 
-      <section className="rounded-2xl border border-border/80 bg-card/95 p-4 shadow-soft-card">
+      {market === 'cn' ? <section className="rounded-2xl border border-border/80 bg-card/95 p-4 shadow-soft-card">
         <div className="mb-4 flex flex-col gap-3 lg:flex-row lg:items-start lg:justify-between">
           <div className="flex items-start gap-3">
             <span className="grid h-10 w-10 shrink-0 place-items-center rounded-full bg-orange-500/10 text-orange-500 shadow-[0_10px_30px_rgba(249,115,22,0.16)]">
@@ -1830,7 +1890,7 @@ const StockScreeningPage: React.FC = () => {
             ) : null}
           </div>
         ) : null}
-      </section>
+      </section> : null}
 
       <section className="rounded-2xl border border-cyan/35 bg-card/95 p-4 shadow-soft-card">
         <div className="mb-4 flex items-start justify-between gap-3">
@@ -1848,10 +1908,10 @@ const StockScreeningPage: React.FC = () => {
             {copy.market}<select
               className="h-11 w-full rounded-xl border border-border bg-surface px-3 text-sm text-foreground outline-none transition-colors focus:border-cyan"
               value={market}
-              disabled={loading}
+              disabled={loading || loadingStrategies}
               onChange={(event) => handleMarketChange(event.target.value)}
             >
-              {MARKET_IDS.map((id) => (
+              {marketOptions.map((id) => (
                 <option key={id} value={id}>
                   {formatHistoryMarketLabel(language, id)}
                 </option>
@@ -1867,7 +1927,7 @@ const StockScreeningPage: React.FC = () => {
               disabled={loading || loadingStrategies}
               placeholder=""
               options={[
-                ...strategies.map((item) => ({
+                ...marketStrategies.map((item) => ({
                   value: item.id,
                   label: item.name || item.title || item.id,
                 })),
@@ -1910,7 +1970,7 @@ const StockScreeningPage: React.FC = () => {
             className="h-11 min-w-40"
             isLoading={loading}
             loadingText={copy.screening}
-            disabled={!isScreeningEnabled || loading || !strategy.trim()}
+            disabled={!isScreeningEnabled || loading || loadingStrategies || !strategy.trim()}
             onClick={() => void handleSubmit()}
           >
             <Play className="h-4 w-4" />
@@ -1922,6 +1982,7 @@ const StockScreeningPage: React.FC = () => {
           {strategyLoadError
             ? strategyLoadError
             : selectedStrategy?.description || copy.strategyHint}
+          {market === 'us' && selectedStrategy?.id === DEFAULT_STRATEGIES.us ? <p>{copy.usUniverse}</p> : null}
         </div>
       </section>
 
@@ -1934,7 +1995,7 @@ const StockScreeningPage: React.FC = () => {
               </span>
               <div>
                 <h2 className="text-sm font-semibold text-foreground">{loading ? copy.running : copy.completed}</h2>
-                <p className="mt-1 text-xs text-secondary-text">
+                <p className="mt-1 text-xs text-secondary-text" role="status">
                   {loading
                     ? `${taskMessage || copy.executing} · ${taskProgress}%`
                     : `${displayedStrategy} · ${formatHistoryMarketLabel(language, market)}`}
@@ -1951,6 +2012,9 @@ const StockScreeningPage: React.FC = () => {
               <span>
                 {copy.snapshot} {screenMeta?.snapshotCount ?? '-'} {copy.filteredLabel} {screenMeta?.afterFilterCount ?? '-'} {copy.candidatesLabel} {screenMeta?.candidateCount ?? candidates.length}
               </span>
+              {screenMeta?.snapshotUniverseCount != null ? (
+                <span>{screeningText(language, 'snapshotUniverseCount', { count: screenMeta.snapshotUniverseCount })}</span>
+              ) : null}
               <span>
                 {copy.rankingLabel}{screenMeta?.llmRanked ? copy.reranking : screenMeta ? copy.deterministicFactors : '-'}
                 {screenMeta?.llmModelUsed ? ` · ${screenMeta.llmModelUsed}` : ''}
@@ -1983,10 +2047,24 @@ const StockScreeningPage: React.FC = () => {
       {screenMeta ? (
         <section className="rounded-2xl border border-border bg-card/95 p-4 shadow-soft-card">
           <div className="mb-5 flex flex-col gap-2 sm:flex-row sm:items-end sm:justify-between">
-            <h2 className="text-base font-semibold text-foreground">{copy.results}</h2>
-          <div className="flex items-center gap-2 rounded-full border border-border bg-surface px-3 py-2 text-xs text-secondary-text">
-            <Search className="h-4 w-4 text-cyan" />
-            {screeningText(language, 'candidateCount', { count: candidates.length })}</div>
+            <div>
+              <h2 id="screening-results-title" className="text-base font-semibold text-foreground">{copy.results}</h2>
+              {screenMeta.snapshotAsOf ? (
+                <div className="mt-1 flex flex-wrap gap-x-3 text-xs leading-5 text-secondary-text">
+                  <p>{screeningText(language, 'snapshotAsOf', { date: screenMeta.snapshotAsOf })}</p>
+                  {isUsDailyResult ? <p>{copy.usDailySource}</p> : null}
+                  {screenMeta.snapshotCount != null && screenMeta.snapshotUniverseCount != null ? (
+                    <p>{screeningText(language, 'snapshotCoverage', {
+                      available: screenMeta.snapshotCount, total: screenMeta.snapshotUniverseCount,
+                    })}</p>
+                  ) : null}
+                </div>
+              ) : null}
+            </div>
+            <div className="flex w-fit shrink-0 items-center gap-2 rounded-full border border-border bg-surface px-3 py-2 text-xs text-secondary-text">
+              <Search className="h-4 w-4 text-cyan" />
+              {screeningText(language, 'candidateCount', { count: candidates.length })}
+            </div>
           </div>
 
         {candidates.length === 0 ? (
@@ -1995,19 +2073,19 @@ const StockScreeningPage: React.FC = () => {
           </div>
         ) : (
           <div className="overflow-x-auto rounded-xl border border-border">
-            <table className="w-full min-w-[860px] border-collapse text-sm">
+            <table aria-labelledby="screening-results-title" className="w-full table-fixed border-collapse text-sm xl:table-auto">
               <thead className="bg-surface text-left text-xs text-secondary-text">
                 <tr>
-                  <th className="w-14 px-4 py-3 font-semibold">#</th>
-                  <th className="px-4 py-3 font-semibold">{copy.code}</th>
-                  <th className="px-4 py-3 font-semibold">{copy.name}</th>
-                  <th className="px-4 py-3 font-semibold">{copy.industry}</th>
-                  <th className="px-4 py-3 font-semibold">{copy.price}</th>
-                  <th className="px-4 py-3 font-semibold">{copy.change}</th>
-                  <th className="px-4 py-3 font-semibold">{copy.score}</th>
-                  <th className="px-4 py-3 font-semibold">{copy.rankingBasis}</th>
-                  <th className="px-4 py-3 font-semibold">{copy.risk}</th>
-                  <th className="px-4 py-3 font-semibold">{copy.details}</th>
+                  <th scope="col" className="hidden w-14 px-3 py-3 font-semibold xl:table-cell">#</th>
+                  <th scope="col" className="w-[30%] px-1.5 py-3 font-semibold sm:px-3 xl:w-auto">{copy.code}</th>
+                  <th scope="col" className="hidden px-3 py-3 font-semibold xl:table-cell">{copy.industry}</th>
+                  <th scope="col" className="w-[29%] px-1.5 py-3 font-semibold sm:px-3 xl:w-auto">
+                    {isUsDailyResult ? copy.usAdjustedClose : market === 'us' ? copy.usPrice : copy.price}
+                  </th>
+                  <th scope="col" className="px-1.5 py-3 font-semibold sm:px-3">{copy.score}</th>
+                  <th scope="col" className="hidden px-3 py-3 font-semibold xl:table-cell">{copy.rankingBasis}</th>
+                  <th scope="col" className="hidden px-3 py-3 font-semibold xl:table-cell">{copy.risk}</th>
+                  <th scope="col" className="w-14 px-1.5 py-3 font-semibold sm:w-24 sm:px-3 xl:w-auto">{copy.details}</th>
                 </tr>
               </thead>
               <tbody>
@@ -2015,6 +2093,9 @@ const StockScreeningPage: React.FC = () => {
                   const expanded = expandedCode === item.code;
                   const factors = getFactorEntries(item);
                   const selectionExplanations = getSelectionExplanations(language, item);
+                  const timingExplanations = isUsDailyResult
+                    ? item.whyNow?.filter((explanation) => explanation.code !== 'awaiting_evidence')
+                    : item.whyNow;
                   const selectionQuality = item.whySelected?.length
                     ? item.explanationQuality?.whySelected || 'unknown'
                     : 'unknown';
@@ -2022,35 +2103,50 @@ const StockScreeningPage: React.FC = () => {
                   const dsaWarnings = item.dsaContext?.warnings || [];
                   const dsaNews = item.dsaNews || [];
                   const dsaEvents = item.dsaEvents || [];
+                  const detailId = `screening-detail-${item.rank}`;
+                  const codeId = `${detailId}-stock`;
                   return (
                     <Fragment key={`${item.rank}-${item.code}`}>
                       <tr className="border-t border-border align-top transition-colors hover:bg-hover/50">
-                        <td className="px-4 py-3 text-secondary-text">{item.rank}</td>
-                        <td className="px-4 py-3 font-mono font-semibold text-foreground">{item.code}</td>
-                        <td className="px-4 py-3 font-semibold text-foreground">{item.name || '-'}</td>
-                        <td className="px-4 py-3 text-secondary-text">{item.industry || '-'}</td>
-                        <td className="px-4 py-3 text-secondary-text">{formatNumber(item.price)}</td>
-                        <td className="px-4 py-3 text-secondary-text">{formatNumber(item.changePct)}%</td>
-                        <td className="px-4 py-3 font-bold text-cyan">{formatScore(item.score)}</td>
-                        <td className="px-4 py-3 text-secondary-text">{factorRanking ? copy.factorRanking : formatScore(item.llmScore)}</td>
-                        <td className="px-4 py-3">
+                        <td className="hidden px-3 py-3 text-secondary-text xl:table-cell">{item.rank}</td>
+                        <th scope="row" className="px-1.5 py-3 text-left text-foreground [overflow-wrap:anywhere] sm:px-3">
+                          <span id={codeId} className="block font-mono font-semibold">{item.code}</span>
+                          {item.name && item.name !== item.code ? (
+                            <span className="mt-1 block text-xs font-normal text-secondary-text">{item.name}</span>
+                          ) : null}
+                        </th>
+                        <td className="hidden px-3 py-3 text-secondary-text xl:table-cell">{item.industry || '—'}</td>
+                        <td className="px-1.5 py-3 text-secondary-text [overflow-wrap:anywhere] sm:px-3">
+                          {formatNumber(item.price)}
+                          <span className="mt-1 block text-xs">
+                            <span className="sr-only">{copy.change} </span>{formatCandidateChange(item.changePct)}
+                          </span>
+                        </td>
+                        <td className="px-1.5 py-3 text-xs font-bold text-cyan [overflow-wrap:anywhere] sm:px-3 sm:text-sm">{formatScore(item.score)}</td>
+                        <td className="hidden px-3 py-3 text-secondary-text xl:table-cell">{factorRanking ? copy.factorRanking : formatScore(item.llmScore)}</td>
+                        <td className="hidden px-3 py-3 xl:table-cell">
                           <span className={`rounded-lg px-2.5 py-1 text-xs font-semibold ${getRiskClassName(item.riskLevel)}`}>
                             {getRiskLabel(language, item.riskLevel)}
                           </span>
                         </td>
-                        <td className="px-4 py-3">
+                        <td className="px-1 py-1 sm:px-2">
                           <button
-                            className="text-sm font-semibold text-cyan transition-colors hover:text-foreground"
+                            className="min-h-11 min-w-11 rounded-md px-2 text-xs font-semibold text-cyan transition-colors hover:text-foreground focus-visible:outline-2 focus-visible:outline-cyan sm:text-sm"
                             type="button"
+                            aria-controls={detailId}
+                            aria-label={expanded ? copy.collapse : copy.expand}
+                            aria-expanded={expanded}
+                            aria-describedby={codeId}
                             onClick={() => setExpandedCode(expanded ? null : item.code)}
                           >
-                            {expanded ? copy.collapse : copy.expand}
+                            <span className="sm:hidden">{expanded ? copy.collapse : copy.expandShort}</span>
+                            <span className="hidden sm:inline">{expanded ? copy.collapse : copy.expand}</span>
                           </button>
                         </td>
                       </tr>
-                      {expanded ? (
-                        <tr className="border-t border-border bg-surface/45">
-                          <td colSpan={10} className="px-4 py-4">
+                      <tr id={detailId} hidden={!expanded} className="border-t border-border bg-surface/45">
+                        {expanded ? (
+                          <td colSpan={8} className="px-3 py-4 sm:px-4">
                             <div className="grid gap-4 lg:grid-cols-[1.1fr_1fr]">
                               <div className="space-y-3">
                                 <div className="grid gap-3 md:grid-cols-2">
@@ -2063,9 +2159,17 @@ const StockScreeningPage: React.FC = () => {
                                   </div>
                                   <div className="rounded-xl border border-orange-400/25 bg-orange-500/5 px-3 py-2.5">
                                     <p className="text-xs font-semibold text-orange-500">{copy.whyNow}</p>
-                                    <ExplanationItems items={item.whyNow} emptyText={copy.noTimingEvidence} />
-                                    {item.whyNow?.length ? (
-                                      <p className="mt-2 text-xs text-secondary-text">{copy.overallQuality}{item.explanationQuality?.whyNow || 'unknown'}</p>
+                                    <ExplanationItems
+                                      items={timingExplanations}
+                                      emptyText={isUsDailyResult ? copy.usSavedEvidenceMissing : copy.noTimingEvidence}
+                                      dailyObservation={item.dailyObservation}
+                                    />
+                                    {timingExplanations?.length ? (
+                                      <p className="mt-2 text-xs text-secondary-text">
+                                        {copy.overallQuality}{item.dailyObservation && item.explanationQuality?.whyNow === 'ok'
+                                          ? copy.usDailyObserved
+                                          : item.explanationQuality?.whyNow || 'unknown'}
+                                      </p>
                                     ) : null}
                                   </div>
                                 </div>
@@ -2077,7 +2181,7 @@ const StockScreeningPage: React.FC = () => {
                                   <p className="text-xs font-semibold text-secondary-text">{copy.signal}</p>
                                   <p className="mt-1 text-sm text-foreground">{getSignal(language, item)}</p>
                                   <button
-                                    className="mt-2 rounded-lg border border-cyan/40 px-3 py-1.5 text-xs font-semibold text-cyan transition-colors hover:bg-cyan/10"
+                                    className="mt-2 min-h-11 rounded-lg border border-cyan/40 px-3 py-1.5 text-xs font-semibold text-cyan transition-colors hover:bg-cyan/10 focus-visible:outline-2 focus-visible:outline-cyan"
                                     type="button"
                                     onClick={() => handleAnalyzeCandidate(item)}
                                   >
@@ -2133,7 +2237,7 @@ const StockScreeningPage: React.FC = () => {
                                   </div>
                                 </div>
                                 <div>
-                                  <p className="text-xs font-semibold text-secondary-text">{copy.amount}</p>
+                                  <p className="text-xs font-semibold text-secondary-text">{market === 'us' ? copy.usAmount : copy.amount}</p>
                                   <p className="mt-1 text-sm text-foreground">{formatAmount(language, item.amount)}</p>
                                 </div>
                                 {item.llmWatchItems?.length ? (
@@ -2159,7 +2263,9 @@ const StockScreeningPage: React.FC = () => {
                                       ))}
                                     </ul>
                                   ) : (
-                                    <p className="mt-1 text-sm text-secondary-text">{copy.none}</p>
+                                    <p className="mt-1 text-sm text-secondary-text">
+                                      {isUsDailyResult && screenMeta.dsaEnrichment?.enabled === false ? copy.usPriceOnlyMissing : copy.none}
+                                    </p>
                                   )}
                                 </div>
                                 <div>
@@ -2173,7 +2279,9 @@ const StockScreeningPage: React.FC = () => {
                                       ))}
                                     </ul>
                                   ) : (
-                                    <p className="mt-1 text-sm text-secondary-text">{copy.none}</p>
+                                    <p className="mt-1 text-sm text-secondary-text">
+                                      {isUsDailyResult && screenMeta.dsaEnrichment?.enabled === false ? copy.usPriceOnlyMissing : copy.none}
+                                    </p>
                                   )}
                                 </div>
                                 {dsaWarnings.length > 0 ? (
@@ -2185,8 +2293,8 @@ const StockScreeningPage: React.FC = () => {
                               </div>
                             </div>
                           </td>
-                        </tr>
-                      ) : null}
+                        ) : null}
+                      </tr>
                     </Fragment>
                   );
                 })}

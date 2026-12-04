@@ -41,11 +41,16 @@ export const Shell: React.FC<ShellProps> = ({ children }) => {
       <div className="pointer-events-none fixed inset-x-0 top-3 z-40 flex items-start justify-between px-3">
         <button
           type="button"
-          onClick={() => setMobileOpen(true)}
-          className="pointer-events-auto inline-flex h-10 w-10 items-center justify-center rounded-xl border border-border/70 bg-card/85 text-secondary-text shadow-soft-card backdrop-blur-md transition-colors hover:bg-hover hover:text-foreground lg:hidden"
+          onClick={(event) => {
+            event.currentTarget.focus();
+            setMobileOpen(true);
+          }}
+          className="pointer-events-auto inline-flex h-11 w-11 items-center justify-center rounded-xl border border-border/70 bg-card/85 text-secondary-text shadow-soft-card backdrop-blur-md transition-colors hover:bg-hover hover:text-foreground lg:hidden"
           aria-label={t('layout.openNav')}
+          aria-haspopup="dialog"
+          aria-expanded={mobileOpen}
         >
-          <Menu className="h-5 w-5" />
+          <Menu className="h-5 w-5" aria-hidden="true" />
         </button>
         <div className="pointer-events-auto ml-auto flex items-center gap-2">
           <DesktopUpdateIndicator />

@@ -3,9 +3,11 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import time
 from datetime import date, timedelta
+from math import isfinite
 from threading import Lock
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -92,6 +94,7 @@ class PortfolioRiskService:
             cost_method=cost_method,
             threshold_pct=thresholds["drawdown_alert_pct"],
             lookback_days=thresholds["lookback_days"],
+            currency=snapshot.get("currency") or "CNY",
         )
         stop_loss = self._build_stop_loss(snapshot, thresholds)
         decision_signal_risk = self._build_decision_signal_risk(snapshot)
@@ -290,20 +293,25 @@ class PortfolioRiskService:
 
     def _build_concentration(self, snapshot: Dict[str, Any], threshold_pct: float, *, as_of_date: date) -> Dict[str, Any]:
         total_mv = float(snapshot.get("total_market_value", 0.0) or 0.0)
+        currency = snapshot.get("currency") or "CNY"
         exposure_by_symbol: Dict[str, float] = {}
         for account in snapshot.get("accounts", []):
             for pos in account.get("positions", []):
                 symbol = str(pos.get("symbol") or "").strip().upper()
-                if not symbol:
+                if not symbol or pos.get("price_available") is False or pos.get("fx_available") is False:
                     continue
                 market_value = float(pos.get("market_value_base") or 0.0)
+                if not isfinite(market_value) or market_value <= 0:
+                    continue
                 valuation_currency = str(pos.get("valuation_currency") or account.get("base_currency") or "CNY")
-                converted, _, _ = self.portfolio_service.convert_amount(
+                converted, _, source = self.portfolio_service.convert_amount(
                     amount=market_value,
                     from_currency=valuation_currency,
-                    to_currency="CNY",
+                    to_currency=currency,
                     as_of_date=as_of_date,
                 )
+                if source == "missing_rate":
+                    continue
                 exposure_by_symbol[symbol] = exposure_by_symbol.get(symbol, 0.0) + converted
 
         rows = []
@@ -335,6 +343,7 @@ class PortfolioRiskService:
         as_of_date: date,
     ) -> Dict[str, Any]:
         total_mv = float(snapshot.get("total_market_value", 0.0) or 0.0)
+        currency = snapshot.get("currency") or "CNY"
         sector_exposure: Dict[str, float] = {}
         sector_symbols: Dict[str, set] = {}
         coverage = {
@@ -354,10 +363,10 @@ class PortfolioRiskService:
 
                 market_value = float(pos.get("market_value_base") or 0.0)
                 valuation_currency = str(pos.get("valuation_currency") or account.get("base_currency") or "CNY")
-                converted, _, _ = self.portfolio_service.convert_amount(
+                converted, _, source = self.portfolio_service.convert_amount(
                     amount=market_value,
                     from_currency=valuation_currency,
-                    to_currency="CNY",
+                    to_currency=currency,
                     as_of_date=as_of_date,
                 )
 
@@ -368,6 +377,11 @@ class PortfolioRiskService:
                     coverage=coverage,
                     errors=errors,
                 )
+                if (
+                    pos.get("price_available") is False or pos.get("fx_available") is False
+                    or source == "missing_rate" or not isfinite(converted) or converted <= 0
+                ):
+                    continue
                 sector_exposure[sector] = sector_exposure.get(sector, 0.0) + converted
                 sector_symbols.setdefault(sector, set()).add(symbol)
 
@@ -502,6 +516,7 @@ class PortfolioRiskService:
         cost_method: str,
         threshold_pct: float,
         lookback_days: int,
+        currency: str = "CNY",
     ) -> Dict[str, Any]:
         rows = self.repo.list_daily_snapshots_for_risk(
             as_of=as_of_date,
@@ -519,19 +534,37 @@ class PortfolioRiskService:
             }
 
         grouped: Dict[str, float] = {}
+        incomplete_dates: set[str] = set()
         stale_flag = False
         for row in rows:
             key = row.snapshot_date.isoformat()
-            converted, stale, _ = self.portfolio_service.convert_amount(
+            converted, stale, source = self.portfolio_service.convert_amount(
                 amount=float(row.total_equity or 0.0),
                 from_currency=str(row.base_currency or "CNY"),
-                to_currency="CNY",
+                to_currency=currency,
                 as_of_date=row.snapshot_date,
             )
+            raw_payload = getattr(row, "payload", None)
+            try:
+                payload = json.loads(raw_payload) if isinstance(raw_payload, str) and raw_payload else {}
+            except ValueError:
+                incomplete_dates.add(key)
+                continue
+            if not isinstance(payload, dict):
+                incomplete_dates.add(key)
+                continue
+            bad_prices = any(
+                pos.get("price_available") is False or pos.get("fx_available") is False
+                or (pos.get("market") == "us" and pos.get("price_stale") is True)
+                for pos in payload.get("positions", [])
+            )
+            if source == "missing_rate" or "fx_rates_missing" in payload.get("limitations", []) or bad_prices:
+                incomplete_dates.add(key)
+                continue
             grouped[key] = grouped.get(key, 0.0) + converted
             stale_flag = stale_flag or stale or bool(row.fx_stale)
 
-        series: List[Tuple[str, float]] = sorted(grouped.items(), key=lambda item: item[0])
+        series = sorted((key, value) for key, value in grouped.items() if key not in incomplete_dates)
         peak = 0.0
         max_drawdown = 0.0
         current_drawdown = 0.0
@@ -559,12 +592,21 @@ class PortfolioRiskService:
         near_threshold = stop_loss_pct * near_ratio
 
         warnings: List[Dict[str, Any]] = []
+        evaluated_count = 0
+        unavailable_count = 0
         for account in snapshot.get("accounts", []):
             for pos in account.get("positions", []):
                 avg_cost = float(pos.get("avg_cost", 0.0) or 0.0)
                 last_price = float(pos.get("last_price", 0.0) or 0.0)
-                if avg_cost <= 0:
+                price_currency = pos.get("price_currency") or pos.get("currency")
+                if (
+                    pos.get("price_available") is False or pos.get("price_stale") is True
+                    or price_currency != pos.get("currency")
+                    or not isfinite(avg_cost) or avg_cost <= 0 or not isfinite(last_price) or last_price <= 0
+                ):
+                    unavailable_count += 1
                     continue
+                evaluated_count += 1
                 loss_pct = max(0.0, (avg_cost - last_price) / avg_cost * 100.0)
                 if loss_pct < near_threshold:
                     continue
@@ -585,5 +627,7 @@ class PortfolioRiskService:
             "near_alert": len(warnings) > 0,
             "triggered_count": sum(1 for item in warnings if item["is_triggered"]),
             "near_count": len(warnings),
+            "evaluated_count": evaluated_count,
+            "unavailable_count": unavailable_count,
             "items": warnings[:20],
         }

@@ -183,7 +183,7 @@ class PortfolioApiTestCase(unittest.TestCase):
         cn_id = self._create_position(name="CNY Account", quantity=1)
         us_id = self._create_position(name="USD Account", symbol="AAPL", quantity=1, market="us", currency="USD")
         self._save_close("600519", date(2026, 1, 3), 70)
-        self._save_close("AAPL", date(2026, 1, 3), 100)
+        self._save_close("AAPL", date(2026, 1, 2), 100)
         service = PortfolioService()
 
         for stale in (False, True):
@@ -213,8 +213,10 @@ class PortfolioApiTestCase(unittest.TestCase):
                 )
                 self.assertEqual(response.status_code, 200, response.text)
                 selected = response.json()
-                self.assertEqual(selected["total_market_value"], 700)
-                self.assertEqual(selected["accounts"][0]["total_market_value_aggregate"], 700)
+                self.assertEqual(selected["currency"], "USD")
+                self.assertEqual(selected["total_market_value"], 100)
+                self.assertFalse(selected["fx_stale"])
+                self.assertEqual(selected["accounts"][0]["total_market_value_aggregate"], 100)
 
     def test_snapshot_include_realtime_false_skips_realtime_quote(self) -> None:
         today = date.today()

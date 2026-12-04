@@ -76,6 +76,7 @@ function renderFieldControl(
   isPasswordEditable: boolean,
   onPasswordFocus: () => void,
   controlId: string,
+  accessibility: Pick<React.AriaAttributes, 'aria-describedby' | 'aria-invalid'>,
   language: UiLanguage,
   t: (key: UiTextKey) => string,
 ) {
@@ -88,6 +89,7 @@ function renderFieldControl(
     return (
       <textarea
         id={controlId}
+        {...accessibility}
         className={`${commonClass} min-h-[92px] resize-y py-3`}
         value={value}
         disabled={disabled || !schema?.isEditable}
@@ -99,7 +101,7 @@ function renderFieldControl(
   if (controlType === 'select' && schema?.options?.length) {
     if (item.key === 'AGENT_BACKEND' && value.trim().toLowerCase() === 'codex_app_server') {
       return (
-        <select id={controlId} value={value} className={commonClass}
+        <select id={controlId} {...accessibility} value={value} className={commonClass}
           disabled={disabled || !schema.isEditable}
           onChange={(event) => onChange(event.target.value)}>
           <option value={value} disabled>{t('settings.agentBackendRemovedLabel')}</option>
@@ -112,6 +114,7 @@ function renderFieldControl(
     return (
         <Select
           id={controlId}
+          {...accessibility}
           value={value}
           onChange={onChange}
           options={normalizeSelectOptions(item.key, schema.options, language)}
@@ -127,6 +130,7 @@ function renderFieldControl(
       <label className="inline-flex cursor-pointer items-center gap-3">
         <input
           id={controlId}
+          {...accessibility}
           type="checkbox"
           checked={checked}
           disabled={disabled || !schema?.isEditable}
@@ -153,6 +157,7 @@ function renderFieldControl(
                   allowTogglePassword
                   iconType={iconType}
                   id={index === 0 ? controlId : `${controlId}-${index}`}
+                  {...accessibility}
                   readOnly={!isPasswordEditable}
                   onFocus={onPasswordFocus}
                   value={entry}
@@ -202,6 +207,7 @@ function renderFieldControl(
         allowTogglePassword
         iconType={iconType}
         id={controlId}
+        {...accessibility}
         readOnly={!isPasswordEditable}
         onFocus={onPasswordFocus}
         value={value}
@@ -216,6 +222,7 @@ function renderFieldControl(
   return (
     <input
       id={controlId}
+      {...accessibility}
       type={inputType}
       className={commonClass}
       value={value}
@@ -247,6 +254,13 @@ export const SettingsField: React.FC<SettingsFieldProps> = ({
   const hasError = issues.some((issue) => issue.severity === 'error');
   const [isPasswordEditable, setIsPasswordEditable] = useState(false);
   const controlId = `setting-${item.key}`;
+  const descriptionId = description ? `${controlId}-description` : undefined;
+  const issuesId = issues.length ? `${controlId}-issues` : undefined;
+  const sensitiveHintId = schema?.isSensitive ? `${controlId}-sensitive` : undefined;
+  const accessibility = {
+    'aria-describedby': [issuesId, descriptionId, sensitiveHintId].filter(Boolean).join(' ') || undefined,
+    'aria-invalid': hasError || undefined,
+  };
   const displayValue = resolveDisplayValue(item, value);
 
   return (
@@ -280,7 +294,7 @@ export const SettingsField: React.FC<SettingsFieldProps> = ({
         </div>
 
         {description ? (
-          <p className="text-xs leading-5 text-muted-text">
+          <p id={descriptionId} className="text-xs leading-5 text-muted-text">
             {description}
           </p>
         ) : null}
@@ -295,19 +309,20 @@ export const SettingsField: React.FC<SettingsFieldProps> = ({
           isPasswordEditable,
           () => setIsPasswordEditable(true),
           controlId,
+          accessibility,
           language,
           t,
         )}
 
         {schema?.isSensitive ? (
-          <p className="mt-2 text-[11px] leading-5 text-secondary-text">
+          <p id={sensitiveHintId} className="mt-2 text-[11px] leading-5 text-secondary-text">
             {t('settings.fieldSensitiveHint')}
             {isMultiValue ? t('settings.fieldSensitiveMultiHint') : ''}
           </p>
         ) : null}
 
         {issues.length ? (
-          <div className="mt-2 space-y-1">
+          <div id={issuesId} className="mt-2 space-y-1">
             {issues.map((issue, index) => (
               <p
                 key={`${issue.code}-${issue.key}-${index}`}

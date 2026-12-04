@@ -1,5 +1,6 @@
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { formatDateTime } from '../../utils/format';
 import AlertsPage from '../AlertsPage';
 
 const {
@@ -154,6 +155,48 @@ describe('AlertsPage', () => {
     });
     expect(listTriggers).toHaveBeenCalledWith({ page: 1, pageSize: 20 });
     expect(listNotifications).toHaveBeenCalledWith({ page: 1, pageSize: 20 });
+  });
+
+  it('loads trigger and notification history when rules fail, and retries failed history separately', async () => {
+    listRules.mockRejectedValueOnce({ parsedError });
+    listNotifications.mockRejectedValueOnce({ parsedError: { ...parsedError, title: '通知读取失败' } });
+    render(<AlertsPage />);
+
+    expect(await screen.findByText('加载失败')).toBeInTheDocument();
+    expect(await screen.findByText('600519 price above 1800')).toBeInTheDocument();
+    expect(await screen.findByText('通知读取失败')).toBeInTheDocument();
+    expect(screen.queryByText('暂无通知尝试记录')).not.toBeInTheDocument();
+    const notificationError = screen.getAllByRole('alert').find((alert) => within(alert).queryByText('通知读取失败'));
+    expect(notificationError).toBeDefined();
+    fireEvent.click(within(notificationError!).getByRole('button', { name: '重试' }));
+    expect(await screen.findByText('暂无通知尝试记录')).toBeInTheDocument();
+    expect(listRules).toHaveBeenCalledTimes(1);
+    expect(listTriggers).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps unknown quote time distinct from evaluation time and pages through history', async () => {
+    const recordedAt = '2026-05-18T09:30:01';
+    const firstResult = { id: 10, target: 'AAPL', triggeredAt: recordedAt, status: 'degraded' };
+    listTriggers
+      .mockResolvedValueOnce({ items: [firstResult], total: 21, page: 1, pageSize: 20 })
+      .mockResolvedValueOnce({ items: [{ id: 31, target: 'MSFT', status: 'triggered' }], total: 21, page: 2, pageSize: 20 });
+    render(<AlertsPage />);
+
+    const history = await screen.findByRole('region', { name: '触发历史' });
+    expect(history).toHaveAttribute('tabindex', '0');
+    const row = within(history).getByRole('row', { name: /AAPL/ });
+    const cells = within(row).getAllByRole('cell');
+    expect(cells[6]).toHaveTextContent('数据时间未知');
+    expect(cells[7]).toHaveTextContent(formatDateTime(recordedAt));
+    const pages = screen.getByRole('navigation', { name: '触发历史分页' });
+    const next = within(pages).getByRole('button', { name: '下一页' });
+    next.focus();
+    fireEvent.click(next);
+
+    expect(await screen.findByText('MSFT')).toBeInTheDocument();
+    expect(listTriggers).toHaveBeenLastCalledWith({ page: 2, pageSize: 20 });
+    expect(within(pages).getByRole('button', { name: '下一页' })).toHaveAttribute('aria-disabled', 'true');
+    expect(next).toHaveFocus();
   });
 
   it('runs a dry-run test and renders only declared response fields', async () => {

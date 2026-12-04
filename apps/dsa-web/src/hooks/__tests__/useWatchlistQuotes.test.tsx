@@ -1,0 +1,145 @@
+import { act, cleanup, renderHook } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { watchlistQuotesApi, type WatchlistQuotesSnapshot } from '../../api/watchlistQuotes';
+import { useWatchlistQuotes } from '../useWatchlistQuotes';
+
+vi.mock('../../api/watchlistQuotes', () => ({
+  watchlistQuotesApi: { getSnapshot: vi.fn() },
+}));
+
+const getSnapshot = vi.mocked(watchlistQuotesApi.getSnapshot);
+const openSnapshot: WatchlistQuotesSnapshot = {
+  marketState: 'open',
+  updatedAt: '2026-12-04T15:30:00Z',
+  nextRefreshAt: '2026-12-04T16:30:00Z',
+  quotes: [],
+};
+
+async function advance(ms = 0) {
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(ms);
+  });
+}
+
+describe('useWatchlistQuotes', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-04T16:29:55Z'));
+    getSnapshot.mockReset().mockResolvedValue(openSnapshot);
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.useRealTimers();
+  });
+
+  it('reads the cache on enabled mount and after the next slot grace period', async () => {
+    const updatedSnapshot = {
+      ...openSnapshot,
+      updatedAt: '2026-12-04T16:30:02Z',
+      nextRefreshAt: '2026-12-04T17:30:00Z',
+    };
+    getSnapshot.mockResolvedValueOnce(openSnapshot).mockResolvedValueOnce(updatedSnapshot);
+    const { result } = renderHook(() => useWatchlistQuotes(true, 'AAPL'));
+    await advance();
+
+    expect(getSnapshot).toHaveBeenCalledTimes(1);
+    expect(result.current.snapshot).toEqual(openSnapshot);
+    await advance(7_999);
+    expect(getSnapshot).toHaveBeenCalledTimes(1);
+    await advance(1);
+
+    expect(getSnapshot).toHaveBeenCalledTimes(2);
+    expect(result.current.snapshot).toEqual(updatedSnapshot);
+  });
+
+  it('limits the delay between cache reads to one minute while the market is open', async () => {
+    getSnapshot.mockResolvedValue({
+      ...openSnapshot,
+      nextRefreshAt: '2026-12-04T17:30:00Z',
+    });
+    renderHook(() => useWatchlistQuotes(true, 'AAPL'));
+    await advance(59_999);
+    expect(getSnapshot).toHaveBeenCalledTimes(1);
+    await advance(1);
+    expect(getSnapshot).toHaveBeenCalledTimes(2);
+  });
+
+  it('checks an overdue slot again while the server snapshot is pending', async () => {
+    getSnapshot.mockResolvedValue({
+      ...openSnapshot,
+      nextRefreshAt: '2026-12-04T16:28:45Z',
+    });
+    renderHook(() => useWatchlistQuotes(true, 'AAPL'));
+    await advance(14_999);
+    expect(getSnapshot).toHaveBeenCalledTimes(1);
+    await advance(1);
+    expect(getSnapshot).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps the previous snapshot when a cache read fails and retries after one minute', async () => {
+    const updated = { ...openSnapshot, updatedAt: '2026-12-04T16:30:02Z' };
+    getSnapshot.mockResolvedValueOnce(openSnapshot).mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce(updated);
+    const { result } = renderHook(() => useWatchlistQuotes(true, 'AAPL'));
+    await advance(8_000);
+
+    expect(result.current.isError).toBe(true);
+    expect(result.current.snapshot).toEqual(openSnapshot);
+    await advance(59_999);
+    expect(getSnapshot).toHaveBeenCalledTimes(2);
+    await advance(1);
+
+    expect(result.current.isError).toBe(false);
+    expect(result.current.snapshot).toEqual(updated);
+  });
+
+  it('waits for the advertised slot instead of polling every minute while closed', async () => {
+    getSnapshot.mockResolvedValue({
+      ...openSnapshot,
+      marketState: 'closed',
+      nextRefreshAt: '2026-12-04T16:31:00Z',
+    });
+    renderHook(() => useWatchlistQuotes(true, 'AAPL'));
+    await advance(67_999);
+    expect(getSnapshot).toHaveBeenCalledTimes(1);
+    await advance(1);
+    expect(getSnapshot).toHaveBeenCalledTimes(2);
+  });
+
+  it('reloads cached quotes on focus and watchlist changes after being enabled', async () => {
+    const { result, rerender } = renderHook(
+      ({ enabled, key }) => useWatchlistQuotes(enabled, key),
+      { initialProps: { enabled: false, key: 'AAPL' } },
+    );
+    await advance();
+    expect(getSnapshot).not.toHaveBeenCalled();
+
+    rerender({ enabled: true, key: 'AAPL' });
+    await advance();
+    expect(getSnapshot).toHaveBeenCalledTimes(1);
+    act(() => window.dispatchEvent(new Event('focus')));
+    await advance();
+    expect(getSnapshot).toHaveBeenCalledTimes(2);
+
+    rerender({ enabled: true, key: 'AAPL,MSFT' });
+    await advance();
+    expect(getSnapshot).toHaveBeenCalledTimes(3);
+    act(() => result.current.refresh());
+    await advance();
+    expect(getSnapshot).toHaveBeenCalledTimes(4);
+  });
+
+  it('aborts an in-flight read and stops reloading on unmount', async () => {
+    getSnapshot.mockImplementationOnce(() => new Promise(() => undefined));
+    const { unmount } = renderHook(() => useWatchlistQuotes(true, 'AAPL'));
+    await advance();
+    const [signal] = getSnapshot.mock.calls[0];
+    expect(signal?.aborted).toBe(false);
+
+    unmount();
+    expect(signal?.aborted).toBe(true);
+    act(() => window.dispatchEvent(new Event('focus')));
+    await advance(60_000);
+    expect(getSnapshot).toHaveBeenCalledTimes(1);
+  });
+});

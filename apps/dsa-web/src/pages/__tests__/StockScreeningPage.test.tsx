@@ -1088,6 +1088,76 @@ describe('StockScreeningPage', () => {
     });
   });
 
+  it('defaults to the advertised U.S. strategy and switches to A-share strategies when selected', async () => {
+    getScreeningStatus.mockResolvedValueOnce({ enabled: true, available: true });
+    getStrategies.mockResolvedValueOnce({
+      enabled: true,
+      strategies: [...mockStrategiesResponse.strategies, {
+        id: 'us_momentum_liquidity',
+        name: '美股动量与流动性',
+        description: '按流动性与价格动量筛选。',
+        marketScope: ['us'],
+      }],
+      strategyCount: 2,
+    });
+    screenStocks.mockResolvedValueOnce({
+      enabled: true,
+      candidates: [{
+        rank: 1,
+        code: 'AAPL',
+        name: 'Apple',
+        price: 185,
+        changePct: 0,
+        reason: '',
+        raw: {},
+        dailyObservation: {
+          source: 'yfinance_us_daily',
+          sessionDate: '2026-12-03',
+          adjustedClose: 185,
+          changePct: 0,
+          estimatedDollarVolume: 220_000_000,
+        },
+        whyNow: [{ code: 'completed_us_session', text: 'seeded fallback', source: 'yfinance_us_daily', quality: 'observed' }],
+        explanationQuality: { whyNow: 'ok' },
+      }],
+      candidateCount: 1,
+      snapshotCount: 55,
+      snapshotAsOf: '2026-12-03',
+      snapshotUniverseCount: 60,
+      dsaEnrichment: { enabled: false },
+    });
+
+    render(<StockScreeningPage />);
+
+    await screen.findByText('扫描美股自选与精选大盘股，最多 60 只。');
+    expect(screen.getByLabelText('市场')).toHaveValue('us');
+    expect(screen.getByLabelText('策略')).toHaveValue('us_momentum_liquidity');
+    expect(screen.queryByRole('option', { name: 'Dual Low' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('heading', { name: '热点题材' })).not.toBeInTheDocument();
+    expect(getHotspots).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole('button', { name: /运行选股/ }));
+    expect(await screen.findByText('行情日期（美东）：2026-12-03')).toBeInTheDocument();
+    expect(screen.getByText('取得行情：55 / 60 只')).toBeVisible();
+    expect(screen.getByText('本次扫描范围：60 只')).toBeInTheDocument();
+    expect(screen.getByText('2026-12-03 美东已收盘。复权收盘价 185.00 美元，较上一个交易日 0.00%，估算成交额 2.20 亿 美元。')).toBeVisible();
+    expect(screen.getByText('来源：Yahoo Finance 日线 · 质量：收盘行情')).toBeVisible();
+    expect(screen.getAllByText('本次选股未检索')).toHaveLength(2);
+    const collapse = screen.getByRole('button', { name: '收起' });
+    expect(collapse).toHaveAccessibleDescription('AAPL');
+    expect(collapse).toHaveAttribute('aria-expanded', 'true');
+    fireEvent.click(collapse);
+    expect(screen.getByRole('button', { name: '展开查看' })).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.queryByText('来源：Yahoo Finance 日线 · 质量：收盘行情')).not.toBeInTheDocument();
+    expect(startScreenTask).toHaveBeenCalledWith({ market: 'us', strategy: 'us_momentum_liquidity', maxResults: 3 });
+
+    fireEvent.change(screen.getByLabelText('市场'), { target: { value: 'cn' } });
+    expect(screen.getByLabelText('策略')).toHaveValue('dual_low');
+    expect(screen.queryByRole('option', { name: '美股动量与流动性' })).not.toBeInTheDocument();
+    expect(screen.queryByText('本次扫描范围：60 只')).not.toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: '热点题材' })).toBeInTheDocument();
+  });
+
   it('clears previous screening candidates when strategy changes', async () => {
     getStrategies.mockResolvedValueOnce({
       enabled: true,
