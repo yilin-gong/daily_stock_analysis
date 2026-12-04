@@ -94,6 +94,14 @@ def is_us_stock_code(code: str) -> bool:
     return bool(_US_STOCK_PATTERN.match(normalized))
 
 
+def is_us_market_symbol(code: str) -> bool:
+    """Recognize U.S. stocks and indices, including common exchange and class aliases."""
+    normalized = (code or "").strip().upper()
+    if normalized.endswith((".US", ".N", ".O")):
+        normalized = normalized.rsplit(".", 1)[0]
+    return is_us_index_code(normalized) or is_us_stock_code(normalized.replace("-", "."))
+
+
 def get_us_index_yf_symbol(code: str) -> tuple:
     """
     获取美股指数的 Yahoo Finance 符号与中文名称。

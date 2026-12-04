@@ -35,17 +35,22 @@ REPAIR_SOURCES = (
     "data_provider/base.py",
     "data_provider/finnhub_fetcher.py",
     "data_provider/realtime_types.py",
+    "data_provider/us_index_mapping.py",
     "data_provider/yfinance_fetcher.py",
     "src/analysis_context_pack_overview.py",
     "src/core/pipeline.py",
     "src/repositories/portfolio_repo.py",
     "src/services/analysis_context_builder.py",
+    "src/services/data_capability_service.py",
+    "src/services/data_center_observations.py",
     "src/services/portfolio_market_quotes.py",
     "src/services/portfolio_sectors.py",
     "src/services/portfolio_service.py",
     "src/services/portfolio_risk_service.py",
     "src/services/decision_signal_outcome_service.py",
     "src/services/decision_signal_us_prices.py",
+    "src/services/run_diagnostics.py",
+    "src/services/run_flow.py",
 )
 
 

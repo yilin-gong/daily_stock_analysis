@@ -36,4 +36,48 @@ describe('dataCapabilityApi', () => {
     expect(apiClient.get).toHaveBeenCalledWith('/api/v1/data/overview');
     expect(result.providers[0].datasetMarkets).toEqual({ 'financial.snapshot': ['HK', 'US'] });
   });
+
+  it('keeps routing and observed market evidence separate', async () => {
+    vi.mocked(apiClient.get).mockResolvedValue({
+      data: {
+        as_of: '2026-08-29T09:30:00+08:00',
+        providers: [],
+        datasets: [
+          {
+            dataset: 'quote.realtime', status: 'partial', source: null,
+            coverage: {
+              markets: {
+                US: {
+                  status: 'ok', source: 'yfinance', fallback_from: ['longbridge'], warnings: [],
+                  last_success: '2026-08-29T09:29:00+08:00', observed_source: 'longbridge',
+                },
+                cn: { status: 'unavailable', warnings: ['priority_empty'] },
+              },
+            },
+          },
+          {
+            dataset: 'news.events', status: 'unknown', source: null,
+            last_success: '2026-08-29T09:28:00+08:00',
+            coverage: { observed_market: 'cn', observed_source: 'intelligence', configured_sources: ['intelligence', 'codex_web'] },
+          },
+        ],
+        priorities: [],
+        warnings: [],
+      },
+    });
+
+    const { datasets } = await dataCapabilityApi.getOverview();
+    expect(datasets[0].coverage?.markets?.us).toMatchObject({
+      status: 'ok', source: 'yfinance', observedSource: 'longbridge',
+      lastSuccess: '2026-08-29T09:29:00+08:00', fallbackFrom: ['longbridge'],
+    });
+    expect(datasets[0].coverage?.markets?.cn).toMatchObject({
+      status: 'unavailable', source: null, lastSuccess: null, observedSource: null,
+    });
+    expect(datasets[1]).toMatchObject({
+      observedSource: 'intelligence',
+      lastSuccess: '2026-08-29T09:28:00+08:00',
+      coverage: { observedMarket: 'cn', configuredSources: ['intelligence', 'codex_web'] },
+    });
+  });
 });

@@ -2620,9 +2620,12 @@ class DataFetcherManager:
                 primary_quote = self._supplement_quote(
                     stock_code, primary_quote, secondary_src, **secondary_kw, **target_kwargs,
                 )
-            for extra_src in ("FinnhubFetcher", "AlphaVantageFetcher"):
-                if extra_src in available_sources:
-                    primary_quote = self._supplement_quote(stock_code, primary_quote, extra_src, **target_kwargs)
+            if "FinnhubFetcher" in available_sources:
+                primary_quote = self._supplement_quote(stock_code, primary_quote, "FinnhubFetcher", **target_kwargs)
+            # Alpha Vantage's quote carries none of the optional supplement fields.
+            # Keep its limited quota for requests that still need a usable price.
+            if primary_quote is None and "AlphaVantageFetcher" in available_sources:
+                primary_quote = self._try_fetcher_quote(stock_code, "AlphaVantageFetcher", **target_kwargs)
             if primary_quote is not None:
                 return self._enrich_realtime_quote(
                     primary_quote,
@@ -2988,7 +2991,12 @@ class DataFetcherManager:
         stock_code = normalize_stock_code(stock_code)
 
         from .realtime_types import get_chip_circuit_breaker
+        from .us_index_mapping import is_us_market_symbol
         from src.config import get_config
+
+        if is_us_market_symbol(stock_code):
+            logger.debug("[筹码分布] 美股暂不支持筹码分布，跳过 %s", stock_code)
+            return None
 
         config = get_config()
 

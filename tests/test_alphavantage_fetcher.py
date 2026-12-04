@@ -165,6 +165,23 @@ class TestAlphaVantageFetcherRealtimeQuote(unittest.TestCase):
         quote = self.fetcher.get_realtime_quote('600519')
         self.assertIsNone(quote)
 
+    @patch('data_provider.alphavantage_fetcher.requests.get')
+    def test_realtime_provider_notices_are_classified_without_raw_contents(self, mock_get):
+        from data_provider.base import DataFetchError
+
+        with patch.object(self.fetcher, 'random_sleep'):
+            for payload, expected in (
+                ({'Note': 'Call frequency exceeded private-request-id'}, 'rate limit'),
+                ({'Information': 'This is a premium endpoint private-request-id'}, 'premium entitlement'),
+                ({'Information': 'Invalid API key private-request-id'}, 'key missing or invalid'),
+                ({'Error Message': 'Invalid symbol private-request-id'}, 'rejected the quote request'),
+            ):
+                with self.subTest(expected=expected):
+                    mock_get.return_value = _make_mock_response(payload)
+                    with self.assertRaisesRegex(DataFetchError, expected) as raised:
+                        self.fetcher.get_realtime_quote('AAPL')
+                    self.assertNotIn('private-request-id', str(raised.exception))
+
 
 class TestAlphaVantageFetcherStockName(unittest.TestCase):
     """Test get_stock_name with mocked HTTP."""

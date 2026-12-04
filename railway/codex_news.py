@@ -14,6 +14,7 @@ from src.llm.generation_backend import GenerationError
 from src.llm.local_cli_backend import CODEX_CLI_PRESET, LocalCliGenerationBackend
 from src.llm.usage import should_persist_usage_telemetry
 from src.services.report_news import CODEX_NEWS_SECTION, _web_url
+from src.services.run_diagnostics import record_provider_run
 from src.storage import persist_llm_usage
 
 
@@ -134,6 +135,19 @@ def _verified_articles(text: str, observed_urls: set[str], since: date, today: d
     return articles
 
 
+def _record_news_retrieval(started_at: float, *, count: int = 0, error_type: str | None = None) -> None:
+    record_provider_run(
+        data_type="news_search",
+        provider="codex_web",
+        operation="search_stock_news",
+        success=count > 0,
+        latency_ms=int((monotonic() - started_at) * 1000),
+        error_type=error_type,
+        cache_hit=False,
+        record_count=count,
+    )
+
+
 def get_report_news_context(config, *, code: str, market: str) -> str | None:
     """Return only this report's accepted Codex results, with no writes to the RSS pool."""
     if market != "us" or os.getenv("DSA_CODEX_NEWS_ENABLED", "").lower() != "true":
@@ -143,6 +157,7 @@ def get_report_news_context(config, *, code: str, market: str) -> str | None:
     if not is_us_stock_code(symbol):
         return None
 
+    started_at = monotonic()
     try:
         today = datetime.now(_US_MARKET_TZ).date()
         window_days = max(1, min(30, int(config.get_effective_news_window_days() or 1)))
@@ -162,13 +177,16 @@ def get_report_news_context(config, *, code: str, market: str) -> str | None:
             persist_llm_usage(result.usage, result.model, call_type="analysis", stock_code=symbol)
         articles = _verified_articles(result.text, observed_urls, since, today)
     except GenerationError as error:
+        _record_news_retrieval(started_at, error_type=error.error_code.value)
         logger.info("Codex report news unavailable for %s (%s)", symbol, error.error_code.value)
         return None
     except Exception as error:
+        _record_news_retrieval(started_at, error_type="CodexNewsError")
         logger.warning("Codex report news failed for %s (%s)", symbol, type(error).__name__)
         return None
 
     if not articles:
+        _record_news_retrieval(started_at, error_type="NoUsableNews")
         logger.info("Codex report news returned no validated articles for %s", symbol)
         return None
     lines = [f"## {CODEX_NEWS_SECTION}（{symbol}/{report_code}）"]
@@ -178,5 +196,6 @@ def get_report_news_context(config, *, code: str, market: str) -> str | None:
             f"   摘要：{summary}",
             f"   来源：{url}",
         ))
+    _record_news_retrieval(started_at, count=len(articles))
     logger.info("Codex report news accepted %d articles for %s", len(articles), symbol)
     return "\n".join(lines)

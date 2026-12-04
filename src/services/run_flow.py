@@ -10,6 +10,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 from api.v1.schemas.run_flow import RunFlowSnapshot
+from data_provider.us_index_mapping import is_us_market_symbol
 from src.analysis_context_pack_overview import extract_analysis_context_pack_overview
 from src.services.run_diagnostics import (
     safe_diagnostic_key,
@@ -155,6 +156,12 @@ def build_task_run_flow_snapshot(
         _as_list(getattr(task, "flow_events", None)),
         flow_status=flow_status,
     )
+    if (
+        _safe_key(getattr(task, "report_type", None)) != "market_review"
+        and is_us_market_symbol(stock_code)
+        and "context_block_chip" not in nodes
+    ):
+        _append_unsupported_us_chip(nodes, edges)
     _prune_active_skeleton_tail(nodes, edges)
 
     summary = _build_summary(
@@ -210,6 +217,7 @@ def build_history_run_flow_snapshot(
         or "unknown"
     )
     stock_name = _safe_text(getattr(record, "name", None), max_length=80) or _safe_text(raw.get("name"), max_length=80)
+    us_chip_not_supported = diagnostics.get("scope") != "market_review" and is_us_market_symbol(stock_code)
     created_at = _datetime_to_iso(getattr(record, "created_at", None))
     now_iso = _datetime_to_iso(generated_at or datetime.now()) or datetime.now().isoformat()
 
@@ -279,7 +287,9 @@ def build_history_run_flow_snapshot(
             "data_quality": (overview or {}).get("data_quality"),
         },
     )
-    _append_context_blocks(nodes, edges, events, overview, provider_success_by_block)
+    _append_context_blocks(nodes, edges, events, overview, provider_success_by_block, us_chip_not_supported)
+    if us_chip_not_supported and "context_block_chip" not in nodes:
+        _append_unsupported_us_chip(nodes, edges)
     if not any(edge["to"] == "context_pack" for edge in edges):
         _append_edge(edges, "task_queue", "context_pack", "data", context_status, label="输入")
 
@@ -477,6 +487,7 @@ def _append_context_blocks(
     events: List[Dict[str, Any]],
     overview: Optional[Dict[str, Any]],
     provider_success_by_block: Dict[str, str],
+    us_chip_not_supported: bool = False,
 ) -> None:
     if not overview:
         return
@@ -486,6 +497,12 @@ def _append_context_blocks(
         block_map = _as_mapping(block)
         key = _safe_key(block_map.get("key"))
         if not key:
+            continue
+        if (
+            key == "chip" and us_chip_not_supported
+            and block_map.get("status") in {"missing", "not_supported"}
+        ):
+            _append_unsupported_us_chip(nodes, edges)
             continue
         status = _CONTEXT_STATUS_TO_FLOW.get(str(block_map.get("status") or ""), "unknown")
         node_id = f"context_block_{key}"
@@ -531,6 +548,24 @@ def _append_context_blocks(
                     "missing_reasons": block_map.get("missing_reasons"),
                 },
             )
+
+
+def _append_unsupported_us_chip(nodes: Dict[str, Dict[str, Any]], edges: List[Dict[str, Any]]) -> None:
+    node_id = "context_block_chip"
+    _put_node(
+        nodes,
+        node_id,
+        lane="data_source",
+        kind="data_source",
+        label=_DATA_TYPE_LABELS["chip"],
+        status="skipped",
+        attempts=0,
+        message="美股暂不支持筹码分布",
+        metadata={"block_key": "chip", "missing_reasons": ["chip_not_supported"]},
+    )
+    _append_edge(edges, "task_queue", node_id, "control", "skipped", label="跳过")
+    if "context_pack" in nodes:
+        _append_edge(edges, node_id, "context_pack", "data", "skipped", label="组装")
 
 
 def _append_llm_runs(
@@ -760,6 +795,12 @@ def _normalize_history_diagnostics_for_record(
         ]
         return normalized
 
+    if is_us_market_symbol(code or _safe_text(normalized.get("stock_code"), max_length=32) or ""):
+        normalized["provider_runs"] = [
+            run for run in _as_list(normalized.get("provider_runs"))
+            if not _is_legacy_unsupported_us_chip_run(_as_mapping(run))
+        ]
+
     first_llm_at = _first_timestamp(_as_list(normalized.get("llm_runs")))
     if first_llm_at is not None:
         normalized["history_runs"] = [
@@ -788,6 +829,17 @@ def _normalize_history_diagnostics_for_record(
             or not _timestamp_before(_as_mapping(run).get("created_at"), first_stock_data_at)
         ]
     return normalized
+
+
+def _is_legacy_unsupported_us_chip_run(run: Dict[str, Any]) -> bool:
+    return (
+        _safe_key(run.get("data_type")) == "chip"
+        and run.get("operation") == "get_chip_distribution"
+        and _safe_key(run.get("provider")) in {"aksharefetcher", "tusharefetcher", "miaoxiangfetcher"}
+        and run.get("success") is False
+        and run.get("error_type") == "empty"
+        and run.get("record_count") == 0
+    )
 
 
 def _first_timestamp(items: List[Any]) -> Optional[datetime]:

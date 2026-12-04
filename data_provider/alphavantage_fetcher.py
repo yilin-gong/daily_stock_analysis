@@ -10,6 +10,7 @@ Markets: US only
 import logging
 import os
 from datetime import date, datetime
+from math import isfinite
 from typing import Optional
 from zoneinfo import ZoneInfo
 
@@ -23,6 +24,22 @@ from .us_index_mapping import is_us_stock_code
 logger = logging.getLogger(__name__)
 
 _AV_BASE_URL = "https://www.alphavantage.co/query"
+
+
+def _quote_api_issue(data: dict) -> Optional[str]:
+    """Classify provider envelopes without retaining the raw response or API key."""
+    information = str(data.get("Information") or "").casefold()
+    if data.get("Note") or any(term in information for term in ("rate limit", "call frequency", "requests per")):
+        return "Alpha Vantage rate limit reached"
+    if "premium" in information and any(term in information for term in ("endpoint", "subscription", "entitlement")):
+        return "Alpha Vantage quote requires a premium entitlement"
+    if "api key" in information and any(term in information for term in ("invalid", "missing", "not valid")):
+        return "Alpha Vantage API key missing or invalid"
+    if data.get("Error Message"):
+        return "Alpha Vantage rejected the quote request"
+    if information:
+        return "Alpha Vantage returned a notice with no quote"
+    return None
 
 
 class AlphaVantageFetcher(BaseFetcher):
@@ -128,16 +145,36 @@ class AlphaVantageFetcher(BaseFetcher):
             }, timeout=15)
             resp.raise_for_status()
             data = resp.json()
-        except Exception as e:
-            logger.warning(f"[AlphaVantage] Realtime quote failed for {symbol}: {e}")
-            return None
+        except requests.HTTPError as exc:
+            status = exc.response.status_code if exc.response is not None else None
+            if status == 429:
+                raise DataFetchError("Alpha Vantage rate limit reached") from None
+            if status in {401, 403}:
+                raise DataFetchError("Alpha Vantage quote authorization failed") from None
+            raise DataFetchError(f"Alpha Vantage quote request failed (HTTP {status or 'unknown'})") from None
+        except requests.Timeout:
+            raise DataFetchError("Alpha Vantage quote request timed out") from None
+        except (requests.RequestException, ValueError):
+            raise DataFetchError("Alpha Vantage quote response could not be read") from None
 
+        if not isinstance(data, dict):
+            return None
         gq = data.get('Global Quote', {})
+        if not isinstance(gq, dict):
+            return None
         price_str = gq.get('05. price')
         if not price_str:
+            message = _quote_api_issue(data)
+            if message:
+                raise DataFetchError(message)
             return None
 
-        price = float(price_str)
+        try:
+            price = float(price_str)
+        except (TypeError, ValueError):
+            return None
+        if price <= 0 or not isfinite(price):
+            return None
         prev_close = float(gq.get('08. previous close', 0))
         change_pct_str = gq.get('10. change percent', '0%').replace('%', '')
         change_pct = float(change_pct_str) if change_pct_str else None

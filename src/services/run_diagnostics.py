@@ -1131,6 +1131,14 @@ def _reconcile_daily_provider_with_analysis_input(
     context_snapshot: Dict[str, Any],
 ) -> RunDiagnosticComponent:
     input_block = _analysis_input_block(context_snapshot, "daily_bars")
+    if component.status == "unknown" and input_block.get("status") == "available":
+        return _component(
+            component.key,
+            component.label,
+            "ok",
+            "本次分析已使用日线数据，没有新抓取记录",
+            {"analysis_input_source": input_block.get("source"), "evidence_scope": "analysis_input_only"},
+        )
     input_message = _analysis_input_status_message(input_block)
     if not input_message or component.status not in {"ok", "degraded"}:
         return component
@@ -1172,11 +1180,17 @@ def _provider_component(
     if not runs:
         return _component(key, label, "unknown", f"{label}未记录诊断信息")
 
-    successes = [run for run in runs if run.get("success") is True]
+    successes = [index for index, run in enumerate(runs) if run.get("success") is True]
     failures = [run for run in runs if run.get("success") is False]
     last_run = runs[-1]
     if successes:
-        success_run = successes[-1]
+        if data_type == "realtime_quote":
+            # Later attempts can fill optional fields without changing the price source.
+            selected = successes[0]
+            failures = [run for run in runs[:selected] if run.get("success") is False]
+        else:
+            selected = successes[-1]
+        success_run = runs[selected]
         provider = success_run.get("provider") or "unknown"
         record_count = success_run.get("record_count")
         details = {
@@ -1230,6 +1244,17 @@ def _news_component(context_snapshot: Dict[str, Any], raw_result: Dict[str, Any]
     has_retrieval_news = "news_retrieval_content" in context_snapshot
     has_snapshot_news = has_retrieval_news or "news_content" in context_snapshot
     news_result_count = context_snapshot.get("news_result_count")
+    if (
+        input_block.get("status") == "available"
+        and (not isinstance(news_result_count, int) or news_result_count <= 0)
+    ):
+        return _component(
+            "news",
+            label,
+            "ok",
+            "本次分析已使用新闻内容",
+            {"analysis_input_source": input_block.get("source"), "evidence_scope": "analysis_input_only"},
+        )
     if isinstance(news_result_count, int):
         if news_result_count > 0:
             if input_message:

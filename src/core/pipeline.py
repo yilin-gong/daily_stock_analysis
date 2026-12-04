@@ -60,11 +60,20 @@ from src.agent.final_explanation import (
     build_pipeline_final_explanation,
     capture_pipeline_action_adjustment,
 )
+from src.agent.litellm_route_resolution import resolve_agent_litellm_route
 from src.agent.news_evidence import (
     activate_news_evidence_scope,
     get_current_news_evidence,
     reset_news_evidence_scope,
 )
+from src.llm.backend_registry import (
+    AUTO_AGENT_BACKEND_ID,
+    GENERATION_ONLY_BACKEND_IDS,
+    LITELLM_BACKEND_ID,
+    normalize_backend_id,
+    resolve_generation_backend_id,
+)
+from src.llm.generation_backend import GenerationError
 from src.services.empty_news import news_evidence_present
 from src.formatters import strip_hidden_markdown_metadata
 from src.phase_decision_guardrail import apply_phase_decision_guardrails
@@ -573,6 +582,29 @@ class StockAnalysisPipeline:
                     use_agent = True
                     logger.info(f"{stock_name}({code}) Auto-enabled agent mode due to configured skills: {configured_skills}")
 
+            try:
+                report_backend = resolve_generation_backend_id(self.config)
+            except GenerationError:
+                # The analyzer reports the invalid generation setting if this run uses it.
+                report_backend = None
+            if use_agent and report_backend in GENERATION_ONLY_BACKEND_IDS:
+                agent_backend = normalize_backend_id(
+                    getattr(self.config, "agent_generation_backend", None),
+                    default=AUTO_AGENT_BACKEND_ID,
+                )
+                explicit_litellm_agent = (
+                    agent_backend == LITELLM_BACKEND_ID
+                    or (
+                        agent_backend == AUTO_AGENT_BACKEND_ID
+                        and bool((getattr(self.config, "agent_litellm_model", None) or "").strip())
+                    )
+                )
+                if not explicit_litellm_agent or not resolve_agent_litellm_route(self.config).available:
+                    # The stock report pipeline supplies deterministic analysis and retrieved
+                    # news; its configured generator does not need to execute app tools.
+                    use_agent = False
+                    logger.info("[%s] Using %s stock report generation without Agent tools", code, report_backend)
+
             self._emit_progress(32, f"{stock_name}：正在聚合基本面与趋势数据")
 
             # Step 2.5: 基本面能力聚合（统一入口，异常降级）
@@ -860,9 +892,11 @@ class StockAnalysisPipeline:
 
             self._emit_progress(64, f"{stock_name}：正在请求 LLM 生成报告")
             llm_started_at = time.monotonic()
+            report_model = getattr(self.config, "litellm_model", None) if report_backend == LITELLM_BACKEND_ID else None
             try:
                 record_llm_run_started(
-                    model=getattr(self.config, "litellm_model", None),
+                    provider=report_backend,
+                    model=report_model,
                     call_type="analysis",
                 )
                 result = self.analyzer.analyze(
@@ -904,7 +938,8 @@ class StockAnalysisPipeline:
             except Exception as exc:
                 record_llm_run(
                     success=False,
-                    model=getattr(self.config, "litellm_model", None),
+                    provider=exc.provider if isinstance(exc, GenerationError) else None,
+                    model=report_model,
                     call_type="analysis",
                     duration_ms=int((time.monotonic() - llm_started_at) * 1000),
                     error_type=type(exc).__name__,

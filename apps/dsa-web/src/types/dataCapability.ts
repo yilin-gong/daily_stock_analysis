@@ -24,16 +24,25 @@ export type DataProviderCapability = {
   cooldown?: boolean | null;
 };
 
-export type DataDatasetQuality = {
-  dataset: string;
+export type DataDatasetStatus = {
   status: DatasetQualityStatus;
+  /** Source selected by routing, without assuming a successful fetch. */
   source?: string | null;
+  observedSource?: string | null;
   stale?: boolean | null;
   lastSuccess?: string | null;
   lastError?: string | null;
   fallbackFrom: string[];
-  coverage?: Record<string, unknown> | null;
   warnings: string[];
+};
+
+export type DataDatasetQuality = DataDatasetStatus & {
+  dataset: string;
+  coverage?: (Record<string, unknown> & {
+    markets?: Record<string, DataDatasetStatus>;
+    observedMarket?: string | null;
+    configuredSources?: string[];
+  }) | null;
 };
 
 export type DataPriorityView = {

@@ -403,6 +403,98 @@ class PipelineMarketPhaseContextTestCase(unittest.TestCase):
         self.assertEqual(news["source"], "Local intelligence + Tavily")
         self.assertEqual(news["status"], "available")
 
+    def test_generation_only_report_never_starts_an_incompatible_agent(self):
+        phase_context = SimpleNamespace(to_dict=MagicMock(return_value=_phase_payload()))
+        for agent_mode, agent_backend, requested_skills, configured_skills in (
+            (True, "auto", None, []),
+            (False, "auto", ["bull_trend"], []),
+            (False, "auto", None, ["bull_trend"]),
+            (True, "codex_cli", ["bull_trend"], []),
+            (True, "litellm", None, []),
+        ):
+            with self.subTest(agent_mode=agent_mode, agent_backend=agent_backend, skills=requested_skills or configured_skills):
+                pipeline = _make_pipeline(agent_mode=agent_mode)
+                pipeline.config.generation_backend = "codex_cli"
+                pipeline.config.agent_generation_backend = agent_backend
+                pipeline.config.agent_skills = configured_skills
+                pipeline.analysis_skills = requested_skills
+                pipeline._load_report_intelligence_context = MagicMock(return_value=("Verified company news", ["Codex Web"]))
+                pipeline._analyze_with_agent = MagicMock()
+                pipeline.analyzer.analyze.return_value.model_used = "gpt-6.2-sol"
+                token = activate_run_diagnostic_context(
+                    trace_id="trace-codex", query_id="q-codex", stock_code="600519", trigger_source="api",
+                )
+                try:
+                    with (
+                        patch("src.core.pipeline.build_market_phase_context", return_value=phase_context),
+                        patch("src.core.pipeline.record_llm_run_started") as record_start,
+                    ):
+                        result = pipeline.analyze_stock("600519", ReportType.SIMPLE, "q-codex")
+                    snapshot = pipeline.db.save_analysis_history.call_args.kwargs["context_snapshot"]
+                finally:
+                    reset_run_diagnostic_context(token)
+
+                pipeline._analyze_with_agent.assert_not_called()
+                self.assertTrue(result.success)
+                self.assertEqual(pipeline.analyzer.analyze.call_args.kwargs["news_context"], "Verified company news")
+                self.assertTrue(result.news_evidence_present)
+                news = next(block for block in snapshot["analysis_context_pack_overview"]["blocks"] if block["key"] == "news")
+                self.assertEqual(news["source"], "Codex Web")
+                record_start.assert_called_once_with(provider="codex_cli", model=None, call_type="analysis")
+                llm_runs = snapshot["diagnostics"]["llm_runs"]
+                self.assertEqual([(run["call_type"], run["model"], run["success"]) for run in llm_runs],
+                                 [("analysis", "gpt-6.2-sol", True)])
+
+    def test_report_keeps_the_separately_configured_litellm_agent(self):
+        for report_backend, agent_backend, agent_model in (
+            ("litellm", "auto", ""),
+            ("codex_cli", "litellm", ""),
+            ("codex_cli", "auto", "openai/gpt-5"),
+        ):
+            with self.subTest(report_backend=report_backend, agent_backend=agent_backend, agent_model=agent_model):
+                pipeline = _make_pipeline(agent_mode=True)
+                pipeline.config.generation_backend = report_backend
+                pipeline.config.agent_generation_backend = agent_backend
+                pipeline.config.litellm_model = "openai/gpt-5"
+                pipeline.config.agent_litellm_model = agent_model
+                expected = _analysis_result()
+                pipeline._analyze_with_agent = MagicMock(return_value=expected)
+                phase_context = SimpleNamespace(to_dict=MagicMock(return_value=_phase_payload()))
+
+                with patch("src.core.pipeline.build_market_phase_context", return_value=phase_context):
+                    result = pipeline.analyze_stock("600519", ReportType.SIMPLE, "q-agent")
+
+                self.assertIs(result, expected)
+                pipeline._analyze_with_agent.assert_called_once()
+                pipeline.analyzer.analyze.assert_not_called()
+
+    def test_generation_only_report_preserves_real_generation_failure(self):
+        pipeline = _make_pipeline(agent_mode=True)
+        pipeline.config.generation_backend = "codex_cli"
+        pipeline._load_report_intelligence_context = MagicMock(return_value=(None, []))
+        pipeline._analyze_with_agent = MagicMock()
+        failure = _analysis_result()
+        failure.success = False
+        failure.error_message = "timeout at execution for backend codex_cli"
+        pipeline.analyzer.analyze.return_value = failure
+        token = activate_run_diagnostic_context(
+            trace_id="trace-codex-failure", query_id="q-codex-failure", stock_code="600519", trigger_source="api",
+        )
+        try:
+            phase_context = SimpleNamespace(to_dict=MagicMock(return_value=_phase_payload()))
+            with patch("src.core.pipeline.build_market_phase_context", return_value=phase_context):
+                result = pipeline.analyze_stock("600519", ReportType.SIMPLE, "q-codex-failure")
+            llm_runs = current_diagnostic_snapshot()["llm_runs"]
+        finally:
+            reset_run_diagnostic_context(token)
+
+        self.assertFalse(result.success)
+        self.assertEqual(result.error_message, failure.error_message)
+        self.assertEqual([(run["call_type"], run["success"]) for run in llm_runs], [("analysis", False)])
+        self.assertIn("timeout", llm_runs[0]["error_message_sanitized"])
+        pipeline._analyze_with_agent.assert_not_called()
+        pipeline.db.save_analysis_history.assert_not_called()
+
     def test_legacy_pipeline_omits_zero_hit_placeholder_from_news_inputs(self):
         pipeline = _make_pipeline()
         pipeline._load_persisted_intelligence_context = MagicMock(return_value=None)
