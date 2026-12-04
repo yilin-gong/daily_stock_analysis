@@ -25,6 +25,14 @@ logger = logging.getLogger(__name__)
 _FINNHUB_BASE_URL = "https://finnhub.io/api/v1"
 
 
+def _request_failure(exc: Exception) -> str:
+    if isinstance(exc, requests.HTTPError) and exc.response is not None:
+        status = exc.response.status_code
+        if isinstance(status, int) and 100 <= status <= 599:
+            return f"HTTP {status}"
+    return type(exc).__name__
+
+
 class FinnhubFetcher(BaseFetcher):
     name = "FinnhubFetcher"
     priority = 2
@@ -39,6 +47,22 @@ class FinnhubFetcher(BaseFetcher):
     def _is_us_stock(self, stock_code: str) -> bool:
         return is_us_stock_code(stock_code)
 
+    def _request(self, path: str, params: dict, *, timeout: int) -> dict:
+        response = requests.get(
+            f"{_FINNHUB_BASE_URL}/{path}",
+            params=params,
+            headers={"X-Finnhub-Token": self._api_key},
+            timeout=timeout,
+            allow_redirects=False,
+        )
+        response.raise_for_status()
+        if response.is_redirect is True:
+            raise DataFetchError("[Finnhub] Unexpected redirect")
+        data = response.json()
+        if not isinstance(data, dict):
+            raise DataFetchError("[Finnhub] Invalid response")
+        return data
+
     def _fetch_raw_data(self, stock_code: str, start_date: str, end_date: str) -> pd.DataFrame:
         if not self._api_key:
             raise DataFetchError("[Finnhub] API key not configured")
@@ -49,22 +73,18 @@ class FinnhubFetcher(BaseFetcher):
         start_ts = int(datetime.strptime(start_date, '%Y-%m-%d').timestamp())
         end_ts = int(datetime.strptime(end_date, '%Y-%m-%d').timestamp())
 
-        url = f"{_FINNHUB_BASE_URL}/stock/candle"
         params = {
             'symbol': symbol,
             'resolution': 'D',
             'from': start_ts,
             'to': end_ts,
-            'token': self._api_key,
         }
 
         try:
             self.random_sleep(0.3, 0.8)
-            resp = requests.get(url, params=params, timeout=15)
-            resp.raise_for_status()
-            data = resp.json()
+            data = self._request("stock/candle", params, timeout=15)
         except Exception as e:
-            raise DataFetchError(f"[Finnhub] HTTP request failed for {symbol}: {e}") from e
+            raise DataFetchError(f"[Finnhub] Candle request failed ({_request_failure(e)})") from None
 
         if data.get('s') != 'ok' or not data.get('c'):
             raise DataFetchError(f"[Finnhub] No data returned for {symbol}")
@@ -104,15 +124,9 @@ class FinnhubFetcher(BaseFetcher):
         symbol = stock_code.strip().upper()
         try:
             self.random_sleep(0.3, 0.8)
-            resp = requests.get(
-                f"{_FINNHUB_BASE_URL}/quote",
-                params={'symbol': symbol, 'token': self._api_key},
-                timeout=15,
-            )
-            resp.raise_for_status()
-            data = resp.json()
+            data = self._request("quote", {"symbol": symbol}, timeout=15)
         except Exception as e:
-            logger.warning(f"[Finnhub] Realtime quote failed for {symbol}: {e}")
+            logger.warning("[Finnhub] Realtime quote failed for %s (%s)", symbol, _request_failure(e))
             return None
 
         price = data.get('c')
@@ -166,15 +180,9 @@ class FinnhubFetcher(BaseFetcher):
 
         symbol = stock_code.strip().upper()
         try:
-            resp = requests.get(
-                f"{_FINNHUB_BASE_URL}/search",
-                params={'q': symbol, 'token': self._api_key},
-                timeout=10,
-            )
-            resp.raise_for_status()
-            data = resp.json()
+            data = self._request("search", {"q": symbol}, timeout=10)
         except Exception as e:
-            logger.debug(f"[Finnhub] Symbol search failed for {symbol}: {e}")
+            logger.debug("[Finnhub] Symbol search failed for %s (%s)", symbol, _request_failure(e))
             return None
 
         for item in data.get('result', []):

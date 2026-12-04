@@ -29,10 +29,11 @@ _OPERATIONS = {
     ("daily_data", "get_daily_data"): "kline.daily",
     ("realtime_quote", "get_realtime_quote"): "quote.realtime",
     ("news_search", "search_stock_news"): "news.events",
+    ("news_search", "search_comprehensive_intel"): "news.events",
 }
 _STOCK_PROVIDERS = frozenset({
     "akshare", "alphavantage", "baostock", "efinance", "finnhub", "futu", "longbridge",
-    "pytdx", "tencent", "tickflow", "tickplus", "tushare", "yfinance",
+    "pytdx", "stooq", "tencent", "tickflow", "tickplus", "tushare", "yfinance",
 })
 _NEWS_PROVIDERS = frozenset({"anspire", "bocha", "brave", "codex_web", "finnhub", "minimax", "searxng", "serpapi", "tavily"})
 _VOLUME_PROFILE_PROVIDERS = {"alpaca_sip": "alpaca", "akshare_eastmoney": "akshare"}
@@ -128,6 +129,7 @@ def _successful_volume_profile_query(reports):
         func.json_extract(snapshot, f"{profile}.stock_code"),
         func.json_extract(snapshot, f"{profile}.window_start"),
         func.json_extract(snapshot, f"{profile}.window_end"),
+        func.json_extract(snapshot, f"{profile}.retrieved_at"),
     ).where(
         source.in_(tuple(_VOLUME_PROFILE_PROVIDERS)),
         func.json_extract(snapshot, f"{profile}.status") == "available",
@@ -239,21 +241,23 @@ def load_data_center_evidence(
 
             profiles = session.execute(_successful_volume_profile_query(reports))
             for profile in profiles:
-                code, diagnostic_code, recorded_market, created_at, source, profile_code, window_start, window_end = profile
+                (
+                    code, diagnostic_code, recorded_market, created_at, source, profile_code,
+                    window_start, window_end, retrieved_at,
+                ) = profile
                 if _report_market(code, diagnostic_code, recorded_market) != "us":
                     continue
                 stock = _profile_stock(code)
                 if stock is None or stock != _profile_stock(profile_code):
                     continue
-                timestamp = created_at.astimezone(timezone.utc)
+                report_time = created_at.astimezone(timezone.utc) if isinstance(created_at, datetime) else None
+                timestamp = _timestamp(retrieved_at, require_timezone=True)
                 first_bar = _timestamp(window_start, require_timezone=True)
                 last_bar = _timestamp(window_end, require_timezone=True)
-                if first_bar is None or last_bar is None or not first_bar <= last_bar <= timestamp:
+                if None in (first_bar, last_bar, timestamp, report_time):
                     continue
-                if not start <= timestamp <= clock:
+                if not (first_bar <= last_bar <= timestamp <= report_time <= clock and start <= timestamp):
                     continue
-                # The report time is the evidence timestamp. The last minute in
-                # a volume profile describes market coverage, not retrieval time.
                 record("volume.profile", "us", _VOLUME_PROFILE_PROVIDERS[source], timestamp)
     except (SQLAlchemyError, RuntimeError, ValueError):
         logger.debug("Persisted data center observations are unavailable")

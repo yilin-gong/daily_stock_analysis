@@ -145,6 +145,16 @@ class OrchestratorResult:
     runtime_facts: Optional[AgentRuntimeFacts] = None
     stage_trajectories: List[Dict[str, Any]] = field(default_factory=list)
 
+    def execution_metrics(self, wall_time_ms: int) -> Dict[str, int]:
+        metrics = {"wall_time_ms": wall_time_ms, "tool_call_count": len(self.tool_calls_log)}
+        if self.stats is not None:
+            stages = self.stats.stage_results
+            metrics["stage_count"] = len(stages)
+            model_counts = [stage.meta.get("model_call_count") for stage in stages]
+            if all(type(count) is int and count >= 0 for count in model_counts):
+                metrics["model_call_count"] = sum(model_counts)
+        return metrics
+
 
 @dataclass(frozen=True)
 class PreparedOrchestratorChatTurn:
@@ -414,6 +424,7 @@ class AgentOrchestrator:
 
         ctx = self._build_context(task, context)
         ctx.meta["response_mode"] = "dashboard"
+        started = time.monotonic()
         orch_result = self._execute_pipeline(ctx, parse_dashboard=True)
 
         return AgentResult(
@@ -428,6 +439,7 @@ class AgentOrchestrator:
             error=orch_result.error,
             stage_trajectories=orch_result.stage_trajectories,
             runtime_facts=orch_result.runtime_facts,
+            metrics=orch_result.execution_metrics(round((time.monotonic() - started) * 1000)),
         )
 
     def chat(
@@ -527,11 +539,13 @@ class AgentOrchestrator:
         from src.agent.executor import AgentResult
         from src.agent.conversation import conversation_manager
 
+        started = time.monotonic()
         orch_result = self._execute_pipeline(
             turn.context,
             parse_dashboard=False,
             progress_callback=progress_callback,
         )
+        metrics = orch_result.execution_metrics(round((time.monotonic() - started) * 1000))
 
         # Persist assistant response
         if turn.accepted_snapshot is not None:
@@ -560,6 +574,7 @@ class AgentOrchestrator:
             error=orch_result.error,
             stage_trajectories=orch_result.stage_trajectories,
             runtime_facts=orch_result.runtime_facts,
+            metrics=metrics,
         )
 
     # -----------------------------------------------------------------

@@ -16,7 +16,7 @@ from unittest.mock import patch
 import pandas as pd
 
 from src.config import Config
-from src.core.backtest_engine import OVERALL_SENTINEL_CODE
+from src.core.backtest_engine import DEFAULT_BACKTEST_ENGINE_VERSION, OVERALL_SENTINEL_CODE
 from src.repositories.backtest_repo import BacktestRepository
 from src.services.backtest_service import BacktestService
 from src.services.stock_daily_start_resolver import (
@@ -239,7 +239,7 @@ class BacktestServiceTestCase(unittest.TestCase):
         analysis_history_id: int,
         analysis_date: date,
         eval_window_days: int = 1,
-        engine_version: str = "v1",
+        engine_version: str = DEFAULT_BACKTEST_ENGINE_VERSION,
     ) -> BacktestResult:
         return BacktestResult(
             analysis_history_id=analysis_history_id,
@@ -276,7 +276,7 @@ class BacktestServiceTestCase(unittest.TestCase):
             min_age_days=0,
             limit=10,
             eval_window_days=1,
-            engine_version="v1",
+            engine_version=DEFAULT_BACKTEST_ENGINE_VERSION,
             force=True,
         )
 
@@ -301,7 +301,7 @@ class BacktestServiceTestCase(unittest.TestCase):
             min_age_days=0,
             limit=10,
             eval_window_days=1,
-            engine_version="v1",
+            engine_version=DEFAULT_BACKTEST_ENGINE_VERSION,
             force=True,
         )
 
@@ -437,7 +437,7 @@ class BacktestServiceTestCase(unittest.TestCase):
             min_age_days=0,
             limit=10,
             eval_window_days=1,
-            engine_version="v1",
+            engine_version=DEFAULT_BACKTEST_ENGINE_VERSION,
             force=True,
         )
         stats = BacktestService(self.db).run_backtest(
@@ -479,6 +479,16 @@ class BacktestServiceTestCase(unittest.TestCase):
         stats3 = service.run_backtest(code="600519", force=True, eval_window_days=3, min_age_days=0, limit=10)
         self.assertEqual(stats3["saved"], 1)
         self.assertEqual(self._count_results(), 1)
+
+    def test_failed_summary_rolls_back_backtest_results(self) -> None:
+        service = BacktestService(self.db)
+        args = dict(code="600519", eval_window_days=3, min_age_days=0, limit=10)
+        with patch.object(service, "_recompute_summaries", side_effect=RuntimeError("summary unavailable")):
+            with self.assertRaisesRegex(RuntimeError, "summary unavailable"):
+                service.run_backtest(**args)
+
+        self.assertEqual(self._count_results(), 0)
+        self.assertEqual(service.run_backtest(**args)["completed"], 1)
 
     def test_run_backtest_rejects_invalid_eval_window_days_at_entry(self) -> None:
         service = BacktestService(self.db)
@@ -845,7 +855,7 @@ class BacktestServiceTestCase(unittest.TestCase):
             min_age_days=0,
             limit=10,
             eval_window_days=3,
-            engine_version="v1",
+            engine_version=DEFAULT_BACKTEST_ENGINE_VERSION,
             force=True,
         )
 
@@ -860,7 +870,7 @@ class BacktestServiceTestCase(unittest.TestCase):
                     min_age_days=0,
                     limit=10,
                     eval_window_days=3,
-                    engine_version="v1",
+                    engine_version=DEFAULT_BACKTEST_ENGINE_VERSION,
                     force=True,
                 )
                 self.assertEqual(matches, [])
@@ -1627,6 +1637,7 @@ class BacktestServiceTestCase(unittest.TestCase):
             trend_prediction="看多",
             start_close=100.0,
             forward_bars=[
+                StockDaily(code="NASDAQ", date=date(2024, 1, 6), close=500.0),
                 StockDaily(
                     code="NASDAQ",
                     date=date(2024, 1, 8),
@@ -1660,18 +1671,19 @@ class BacktestServiceTestCase(unittest.TestCase):
         )
         self.assertEqual(data["total"], 1)
         self.assertEqual(data["items"][0]["code"], "NASDAQ")
+        self.assertEqual(data["items"][0]["stock_return_pct"], 2.0)
 
     def test_run_backtest_us_suffix_query_matches_bare_history_and_summary(self) -> None:
         self._seed_analysis(
             query_id="q_aapl_bare_history",
             code="AAPL",
-            analysis_date=date(2024, 1, 6),
-            created_at=datetime(2024, 1, 6, 0, 0, 0),
+            analysis_date=date(2024, 1, 5),
+            created_at=datetime(2024, 1, 5, 0, 0, 0),
             operation_advice="买入",
             trend_prediction="看多",
             start_close=100.0,
             forward_bars=[
-                StockDaily(code="AAPL", date=date(2024, 1, 7), high=104.0, low=99.0, close=103.0),
+                StockDaily(code="AAPL", date=date(2024, 1, 8), high=104.0, low=99.0, close=103.0),
             ],
             market="us",
         )
@@ -1682,8 +1694,8 @@ class BacktestServiceTestCase(unittest.TestCase):
             force=False,
             eval_window_days=1,
             min_age_days=0,
-            analysis_date_from=date(2024, 1, 6),
-            analysis_date_to=date(2024, 1, 6),
+            analysis_date_from=date(2024, 1, 5),
+            analysis_date_to=date(2024, 1, 5),
             limit=10,
         )
 
@@ -1696,8 +1708,8 @@ class BacktestServiceTestCase(unittest.TestCase):
             eval_window_days=1,
             limit=10,
             page=1,
-            analysis_date_from=date(2024, 1, 6),
-            analysis_date_to=date(2024, 1, 6),
+            analysis_date_from=date(2024, 1, 5),
+            analysis_date_to=date(2024, 1, 5),
         )
         self.assertEqual(data["total"], 1)
         self.assertEqual(data["items"][0]["code"], "AAPL")
@@ -1707,6 +1719,42 @@ class BacktestServiceTestCase(unittest.TestCase):
         assert summary is not None
         self.assertEqual(summary["code"], "AAPL")
         self.assertEqual(summary["completed_count"], 1)
+
+    def test_us_backtest_retries_missing_next_session_without_mixing_legacy_results(self) -> None:
+        self._seed_analysis(
+            query_id="us-backtest-missing-next-session", code="AMD", analysis_date=date(2024, 1, 2),
+            created_at=datetime(2024, 1, 2, 22), operation_advice="买入", trend_prediction="看多",
+            start_close=100, forward_bars=[StockDaily(code="AMD", date=date(2024, 1, 8), close=110)],
+            phase="postmarket", market="us",
+        )
+        with self.db.session_scope() as session:
+            analysis = session.query(AnalysisHistory).filter_by(code="AMD").one()
+            session.add(BacktestResult(
+                analysis_history_id=analysis.id, code="AMD", engine_version="v1", eval_window_days=1,
+                eval_status="completed", stock_return_pct=10,
+            ))
+
+        service = BacktestService(self.db)
+        params = dict(code="AMD", eval_window_days=1, min_age_days=0)
+        with patch.object(service, "_try_fill_daily_data") as refill:
+            first = service.run_backtest(**params)
+        self.assertEqual(first["insufficient"], 1)
+        self.assertEqual(first["completed"], 0)
+        refill.assert_called_once()
+
+        with self.db.session_scope() as session:
+            fresh = session.query(BacktestResult).filter_by(code="AMD", engine_version=DEFAULT_BACKTEST_ENGINE_VERSION).one()
+            first_id = fresh.id
+            session.add(StockDaily(code="AMD", date=date(2024, 1, 3), close=103))
+
+        self.assertEqual(service.run_backtest(**params)["completed"], 1)
+        data = service.get_recent_evaluations(code="AMD", eval_window_days=1)["items"]
+        self.assertEqual([item["stock_return_pct"] for item in data], [3.0])
+        with self.db.session_scope() as session:
+            self.assertEqual(session.get(BacktestResult, first_id).eval_status, "completed")
+        legacy = service.get_recent_evaluations(code="AMD", eval_window_days=1, engine_version="v1")["items"]
+        self.assertEqual([item["stock_return_pct"] for item in legacy], [10])
+        self.assertEqual(service.run_backtest(**params)["processed"], 0)
 
     def test_run_backtest_bare_us_query_matches_us_suffix_history_and_summary(self) -> None:
         self._seed_analysis(
@@ -1790,7 +1838,7 @@ class BacktestServiceTestCase(unittest.TestCase):
                         code="AAPL",
                         analysis_date=date(2024, 1, 10),
                         eval_window_days=1,
-                        engine_version="v1",
+                        engine_version=DEFAULT_BACKTEST_ENGINE_VERSION,
                         eval_status="completed",
                         evaluated_at=datetime(2024, 1, 20, 0, 0, 0),
                         operation_advice="买入",
@@ -1808,7 +1856,7 @@ class BacktestServiceTestCase(unittest.TestCase):
                         code="AAPL.US",
                         analysis_date=date(2024, 1, 11),
                         eval_window_days=1,
-                        engine_version="v1",
+                        engine_version=DEFAULT_BACKTEST_ENGINE_VERSION,
                         eval_status="completed",
                         evaluated_at=datetime(2024, 1, 21, 0, 0, 0),
                         operation_advice="买入",
@@ -2244,7 +2292,7 @@ class BacktestServiceTestCase(unittest.TestCase):
                     code="000005",
                     analysis_date=date(2024, 1, 5),
                     eval_window_days=1,
-                    engine_version="v1",
+                    engine_version=DEFAULT_BACKTEST_ENGINE_VERSION,
                     eval_status="completed",
                     evaluated_at=datetime(2024, 1, 8, 0, 0, 0),
                     operation_advice="买入",
@@ -2329,7 +2377,7 @@ class BacktestServiceTestCase(unittest.TestCase):
                     code="000006",
                     analysis_date=date(2024, 1, 5),
                     eval_window_days=1,
-                    engine_version="v1",
+                    engine_version=DEFAULT_BACKTEST_ENGINE_VERSION,
                     eval_status="completed",
                     evaluated_at=datetime(2024, 1, 8, 0, 0, 0),
                     operation_advice="买入",
@@ -2745,7 +2793,7 @@ class BacktestServiceTestCase(unittest.TestCase):
             base_result = session.query(BacktestResult).filter(
                 BacktestResult.code == "600519",
                 BacktestResult.eval_window_days == 3,
-                BacktestResult.engine_version == "v1",
+                BacktestResult.engine_version == DEFAULT_BACKTEST_ENGINE_VERSION,
             ).one()
             session.add_all([
                 BacktestResult(
@@ -2753,7 +2801,7 @@ class BacktestServiceTestCase(unittest.TestCase):
                     code=base_result.code,
                     analysis_date=base_result.analysis_date,
                     eval_window_days=1,
-                    engine_version="v1",
+                    engine_version=DEFAULT_BACKTEST_ENGINE_VERSION,
                     eval_status="completed",
                     evaluated_at=datetime(2024, 1, 5, 0, 0, 0),
                     operation_advice="买入",
@@ -2771,7 +2819,7 @@ class BacktestServiceTestCase(unittest.TestCase):
                     code=base_result.code,
                     analysis_date=base_result.analysis_date,
                     eval_window_days=3,
-                    engine_version="v2",
+                    engine_version="v1",
                     eval_status="completed",
                     evaluated_at=datetime(2024, 1, 6, 0, 0, 0),
                     operation_advice="买入",
@@ -2790,7 +2838,7 @@ class BacktestServiceTestCase(unittest.TestCase):
         rows = service.repo.list_results(
             code="600519",
             eval_window_days=3,
-            engine_version="v1",
+            engine_version=DEFAULT_BACKTEST_ENGINE_VERSION,
             analysis_date_from=date(2024, 1, 1),
             analysis_date_to=date(2024, 1, 1),
         )
@@ -2806,7 +2854,7 @@ class BacktestServiceTestCase(unittest.TestCase):
         )
         self.assertEqual(evaluations["total"], 1)
         self.assertEqual(len(evaluations["items"]), 1)
-        self.assertEqual(evaluations["items"][0]["engine_version"], "v1")
+        self.assertEqual(evaluations["items"][0]["engine_version"], DEFAULT_BACKTEST_ENGINE_VERSION)
         self.assertEqual(evaluations["items"][0]["operation_advice"], "买入")
         self.assertEqual(evaluations["items"][0]["action"], "buy")
         self.assertEqual(evaluations["items"][0]["action_label"], "买入")
@@ -2824,7 +2872,7 @@ class BacktestServiceTestCase(unittest.TestCase):
         self.assertIsNotNone(summary_inferred)
         assert summary_inferred is not None
         self.assertEqual(summary_inferred["eval_window_days"], 1)
-        self.assertEqual(summary_inferred["engine_version"], "v1")
+        self.assertEqual(summary_inferred["engine_version"], DEFAULT_BACKTEST_ENGINE_VERSION)
         self.assertEqual(summary_inferred["total_evaluations"], 1)
         self.assertEqual(summary_inferred["completed_count"], 1)
         self.assertEqual(summary_inferred["win_count"], 0)
@@ -2842,7 +2890,7 @@ class BacktestServiceTestCase(unittest.TestCase):
         self.assertIsNotNone(summary_explicit)
         assert summary_explicit is not None
         self.assertEqual(summary_explicit["eval_window_days"], 3)
-        self.assertEqual(summary_explicit["engine_version"], "v1")
+        self.assertEqual(summary_explicit["engine_version"], DEFAULT_BACKTEST_ENGINE_VERSION)
         self.assertEqual(summary_explicit["total_evaluations"], 1)
         self.assertEqual(summary_explicit["completed_count"], 1)
         self.assertEqual(summary_explicit["win_count"], 1)
@@ -2930,7 +2978,7 @@ class BacktestServiceTestCase(unittest.TestCase):
             base_result = session.query(BacktestResult).filter(
                 BacktestResult.code == "600519",
                 BacktestResult.eval_window_days == 3,
-                BacktestResult.engine_version == "v1",
+                BacktestResult.engine_version == DEFAULT_BACKTEST_ENGINE_VERSION,
             ).one()
             session.add(
                 BacktestResult(
@@ -2938,7 +2986,7 @@ class BacktestServiceTestCase(unittest.TestCase):
                     code=base_result.code,
                     analysis_date=base_result.analysis_date,
                     eval_window_days=1,
-                    engine_version="v1",
+                    engine_version=DEFAULT_BACKTEST_ENGINE_VERSION,
                     eval_status="completed",
                     evaluated_at=datetime(2024, 1, 5, 0, 0, 0),
                     operation_advice="买入",

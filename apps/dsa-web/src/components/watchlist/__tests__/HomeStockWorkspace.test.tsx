@@ -79,6 +79,17 @@ describe('HomeStockWorkspace', () => {
     vi.mocked(earningsCalendarApi.getSnapshot).mockImplementation(() => new Promise(() => undefined));
   });
 
+  it.each([['us', 'AAPL'], ['cn', '600519']])('uses a %s stock example for an empty watchlist', (market, ticker) => {
+    vi.stubEnv('VITE_DSA_DEFAULT_MARKET', market);
+    try {
+      renderWorkspace({ watchlistRows: [] });
+
+      expect(screen.getByRole('textbox', { name: `添加代码，如 ${ticker}` })).toHaveAttribute('placeholder', `添加代码，如 ${ticker}`);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it('shows the calendar in the watchlist and only requests US equity codes', () => {
     renderWorkspace({
       watchlistRows: [

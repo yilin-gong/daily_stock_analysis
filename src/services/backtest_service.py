@@ -9,10 +9,11 @@ from datetime import date, datetime, timedelta
 from typing import Any, Dict, List, Optional, Tuple
 
 from sqlalchemy import and_, select
+from sqlalchemy.orm import Session
 
 from data_provider.base import canonical_stock_code, normalize_stock_code
 from src.config import get_config
-from src.core.backtest_engine import OVERALL_SENTINEL_CODE, BacktestEngine, EvaluationConfig
+from src.core.backtest_engine import DEFAULT_BACKTEST_ENGINE_VERSION, OVERALL_SENTINEL_CODE, BacktestEngine, EvaluationConfig
 from src.market_phase_summary import (
     extract_market_phase_summary,
     normalize_analysis_phase_bucket,
@@ -20,6 +21,7 @@ from src.market_phase_summary import (
 from src.repositories.backtest_repo import BacktestRepository
 from src.repositories.stock_repo import StockRepository
 from src.schemas.decision_action import build_action_fields
+from src.services.decision_signal_us_prices import UsSignalOutcomePrices
 from src.services.stock_code_utils import (
     normalize_code as normalize_backtest_code,
     resolve_daily_stock_identity,
@@ -33,6 +35,13 @@ from src.storage import BacktestResult, BacktestSummary, DatabaseManager
 from src.utils.data_processing import parse_json_field
 
 logger = logging.getLogger(__name__)
+
+
+def _selected_version(config, requested: Optional[str] = None) -> str:
+    if requested is not None:
+        return requested
+    configured = getattr(config, "backtest_engine_version", None)
+    return DEFAULT_BACKTEST_ENGINE_VERSION if configured in {None, "", "v1"} else configured
 
 
 class BacktestService:
@@ -75,7 +84,7 @@ class BacktestService:
         if min_age_days is None:
             min_age_days = getattr(config, "backtest_min_age_days", 14)
 
-        engine_version = getattr(config, "backtest_engine_version", "v1")
+        engine_version = _selected_version(config)
         neutral_band_pct = float(getattr(config, "backtest_neutral_band_pct", 2.0))
 
         eval_config = EvaluationConfig(
@@ -101,6 +110,7 @@ class BacktestService:
         insufficient = 0
         errors = 0
         touched_codes: set[str] = set()
+        us_sessions: Optional[UsSignalOutcomePrices] = None
 
         results_to_save: List[BacktestResult] = []
 
@@ -139,6 +149,19 @@ class BacktestService:
                 )
                 expected_start_date = start_resolution.expected_start_date
                 local_start_date = start_resolution.backtest_start_date
+                expected_forward_dates = None
+                if daily_identity is not None and daily_identity.market == "us":
+                    local_start_date = expected_start_date
+                    if expected_start_date is not None:
+                        if us_sessions is None:
+                            us_sessions = UsSignalOutcomePrices()
+                        sessions, reason = us_sessions.expected_dates(expected_start_date, eval_window_days)
+                        if reason:
+                            # No price provider can complete a window the calendar
+                            # cannot verify or that has yet to close.
+                            expected_start_date = local_start_date = None
+                        else:
+                            expected_forward_dates = sessions[1:]
                 daily_window = None
                 if local_start_date is not None:
                     daily_window = resolve_stock_daily_window(
@@ -146,6 +169,7 @@ class BacktestService:
                         code_candidates=daily_code_candidates,
                         expected_start_date=local_start_date,
                         eval_window_days=int(eval_window_days),
+                        expected_forward_dates=expected_forward_dates,
                     )
 
                 if (
@@ -166,6 +190,7 @@ class BacktestService:
                         code_candidates=daily_code_candidates,
                         expected_start_date=expected_start_date,
                         eval_window_days=int(eval_window_days),
+                        expected_forward_dates=expected_forward_dates,
                     )
 
                 if daily_window is None:
@@ -251,16 +276,15 @@ class BacktestService:
                     )
                 )
 
-        saved = 0
-        if results_to_save:
-            saved = self.repo.save_results_batch(results_to_save, replace_existing=force)
-
-        if saved:
+        def update_summaries(session: Session) -> None:
             self._recompute_summaries(
+                session=session,
                 touched_codes=sorted(touched_codes),
                 eval_window_days=int(eval_window_days),
                 engine_version=str(engine_version),
             )
+
+        saved = self.repo.save_results_batch(results_to_save, replace_existing=force, after_save=update_summaries)
 
         has_matching_analysis = False
         aligned_existing_result_dates = 0
@@ -553,9 +577,10 @@ class BacktestService:
         analysis_date_to: Optional[date] = None,
         analysis_phase: Optional[str] = None,
         analysis_target: Optional[AnalysisTarget] = None,
+        engine_version: Optional[str] = None,
     ) -> Dict[str, Any]:
         config = get_config()
-        engine_version = str(getattr(config, "backtest_engine_version", "v1"))
+        engine_version = _selected_version(config, engine_version)
         code, identity_kwargs = self._read_identity(
             code, analysis_target, analysis_date_from=analysis_date_from,
             analysis_date_to=analysis_date_to, analysis_phase=analysis_phase,
@@ -620,9 +645,10 @@ class BacktestService:
         analysis_date_to: Optional[date] = None,
         analysis_phase: Optional[str] = None,
         analysis_target: Optional[AnalysisTarget] = None,
+        engine_version: Optional[str] = None,
     ) -> Optional[Dict[str, Any]]:
         config = get_config()
-        engine_version = str(getattr(config, "backtest_engine_version", "v1"))
+        engine_version = _selected_version(config, engine_version)
         if analysis_target is not None and scope != "stock":
             raise ValueError("Validated backtest identity requires stock scope")
         code, identity_kwargs = self._read_identity(
@@ -911,51 +937,45 @@ class BacktestService:
         except Exception as exc:
             logger.warning(f"补全日线数据失败({refill_code}): {exc}")
 
-    def _recompute_summaries(self, *, touched_codes: List[str], eval_window_days: int, engine_version: str) -> None:
-        with self.db.get_session() as session:
-            # overall
-            overall_rows = session.execute(
+    def _recompute_summaries(
+        self, *, session: Session, touched_codes: List[str], eval_window_days: int, engine_version: str,
+    ) -> None:
+        overall_rows = session.execute(
+            select(BacktestResult).where(
+                and_(
+                    BacktestResult.eval_window_days == eval_window_days,
+                    BacktestResult.engine_version == engine_version,
+                )
+            )
+        ).scalars().all()
+        overall_data = BacktestEngine.compute_summary(
+            results=overall_rows,
+            scope="overall",
+            code=OVERALL_SENTINEL_CODE,
+            eval_window_days=eval_window_days,
+            engine_version=engine_version,
+        )
+        self.repo.upsert_summary(self._build_summary_model(overall_data), session=session)
+
+        for code in touched_codes:
+            code_conditions = BacktestRepository._build_code_conditions(BacktestResult.code, code)
+            rows = session.execute(
                 select(BacktestResult).where(
                     and_(
+                        *code_conditions,
                         BacktestResult.eval_window_days == eval_window_days,
                         BacktestResult.engine_version == engine_version,
                     )
                 )
             ).scalars().all()
-            overall_data = BacktestEngine.compute_summary(
-                results=overall_rows,
-                scope="overall",
-                code=OVERALL_SENTINEL_CODE,
+            data = BacktestEngine.compute_summary(
+                results=rows,
+                scope="stock",
+                code=code,
                 eval_window_days=eval_window_days,
                 engine_version=engine_version,
             )
-            overall_summary = self._build_summary_model(overall_data)
-            self.repo.upsert_summary(overall_summary)
-
-            for code in touched_codes:
-                normalized_code = self._normalize_summary_code(code)
-                if not normalized_code:
-                    continue
-
-                code_conditions = BacktestRepository._build_code_conditions(BacktestResult.code, normalized_code)
-                rows = session.execute(
-                    select(BacktestResult).where(
-                        and_(
-                            *code_conditions,
-                            BacktestResult.eval_window_days == eval_window_days,
-                            BacktestResult.engine_version == engine_version,
-                        )
-                    )
-                ).scalars().all()
-                data = BacktestEngine.compute_summary(
-                    results=rows,
-                    scope="stock",
-                    code=normalized_code,
-                    eval_window_days=eval_window_days,
-                    engine_version=engine_version,
-                )
-                summary = self._build_summary_model(data)
-                self.repo.upsert_summary(summary)
+            self.repo.upsert_summary(self._build_summary_model(data), session=session)
 
     @staticmethod
     def _build_summary_model(summary_data: Dict[str, Any]) -> BacktestSummary:

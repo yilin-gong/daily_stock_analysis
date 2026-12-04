@@ -186,6 +186,7 @@ const PORTFOLIO_RISK_DASHBOARD_TEXT = {
       missing_prices: '历史价格覆盖不足，暂无法计算回撤。',
       missing_fx: '缺少历史汇率，暂无法折算组合权益。',
       stale_fx: '权益快照含过期汇率，暂无法计算回撤。',
+      nonpositive_equity: '资金流调整后的权益基数不足，暂无法计算回撤。',
     } satisfies Record<PortfolioDrawdownUnavailableReason, string>,
     topPosition: 'Top1',
     topSector: 'Top1',
@@ -257,6 +258,7 @@ const PORTFOLIO_RISK_DASHBOARD_TEXT = {
       missing_prices: 'Historical price coverage is insufficient to calculate drawdown.',
       missing_fx: 'Missing historical FX prevents conversion of portfolio equity.',
       stale_fx: 'Equity snapshots contain stale FX rates. Drawdown is unavailable.',
+      nonpositive_equity: 'Cash-flow-adjusted equity is insufficient to calculate drawdown.',
     } satisfies Record<PortfolioDrawdownUnavailableReason, string>,
     topPosition: 'Top1',
     topSector: 'Top1',
@@ -361,7 +363,7 @@ function hasCompletePositionPriceCoverage(snapshot: PortfolioSnapshotResponse | 
 function getValidTopPositionRows(risk: PortfolioRiskResponse | null) {
   const concentration = risk?.concentration;
   const rows = concentration?.topPositions;
-  if (!Array.isArray(rows) || rows.length === 0) return [];
+  if (concentration?.coverageComplete === false || !Array.isArray(rows) || rows.length === 0) return [];
   // Keep the summary, Top1 label and chart on the same complete evidence.
   // Filtering malformed rows could silently promote a different holding to Top1.
   const valid = rows.every((item, index) => (
@@ -598,8 +600,9 @@ function buildPortfolioRiskFlags(
   const decisionSignalRisk = risk?.decisionSignalRisk;
   const availability = getPortfolioRiskAvailability(risk, snapshot);
   const partialSectorLeader = availability.partialSectorLeader;
-  const snapshotAvailable = snapshot !== null;
-  const defensiveSignalCount = availability.decisionSignalRisk ? (decisionSignalRisk?.total ?? 0) : 0;
+  const hasPositions = snapshot !== null && positions.length > 0;
+  const hasSignalCoverage = hasPositions && availability.decisionSignalRisk;
+  const defensiveSignalCount = hasSignalCoverage ? (decisionSignalRisk?.total ?? 0) : 0;
 
   return [
     {
@@ -639,18 +642,18 @@ function buildPortfolioRiskFlags(
     {
       key: 'ai-signal',
       label: text.aiSignal,
-      value: availability.decisionSignalRisk ? String(defensiveSignalCount) : '--',
-      detail: availability.decisionSignalRisk ? `${text.active}: ${defensiveSignalCount}` : text.unavailable,
-      tone: availability.decisionSignalRisk ? (defensiveSignalCount > 0 ? 'warning' : 'success') : 'neutral',
+      value: hasSignalCoverage ? String(defensiveSignalCount) : '--',
+      detail: hasSignalCoverage ? `${text.active}: ${defensiveSignalCount}` : text.unavailable,
+      tone: hasSignalCoverage ? (defensiveSignalCount > 0 ? 'warning' : 'success') : 'neutral',
     },
     {
       key: 'price-quality',
       label: text.priceQuality,
-      value: snapshotAvailable ? String(priceIssueCount) : '--',
-      detail: snapshotAvailable
+      value: hasPositions ? String(priceIssueCount) : '--',
+      detail: hasPositions
         ? `${text.missingPrice}: ${missingPriceCount} · ${text.stalePrice}: ${stalePriceCount}`
         : text.unavailable,
-      tone: snapshotAvailable
+      tone: hasPositions
         ? missingPriceCount > 0 ? 'danger' : stalePriceCount > 0 ? 'warning' : 'success'
         : 'neutral',
     },
@@ -724,6 +727,9 @@ const PortfolioExposureList: React.FC<{
 
 const DECISION_SIGNAL_MARKETS = new Set<DecisionSignalMarket>(['cn', 'hk', 'us', 'jp', 'kr', 'tw']);
 type PortfolioAccountMarket = 'cn' | 'hk' | 'us' | 'jp' | 'kr' | 'tw';
+const ACCOUNT_MARKET_CURRENCIES: Record<PortfolioAccountMarket, string> = {
+  cn: 'CNY', hk: 'HKD', us: 'USD', jp: 'JPY', kr: 'KRW', tw: 'TWD',
+};
 
 function toDecisionSignalMarket(value: string | null | undefined): DecisionSignalMarket | undefined {
   const normalized = String(value || '').toLowerCase();
@@ -785,12 +791,13 @@ const PortfolioPage: React.FC = () => {
   const [accountCreating, setAccountCreating] = useState(false);
   const [accountCreateError, setAccountCreateError] = useState<string | null>(null);
   const [accountCreateSuccess, setAccountCreateSuccess] = useState<string | null>(null);
-  const [accountForm, setAccountForm] = useState({
+  const [accountForm, setAccountForm] = useState(() => ({
     name: '',
-    broker: 'Demo',
-    market: 'cn' as PortfolioAccountMarket,
-    baseCurrency: 'CNY',
-  });
+    broker: '',
+    market: (import.meta.env.VITE_DSA_DEFAULT_MARKET === 'us' ? 'us' : 'cn') as PortfolioAccountMarket,
+    baseCurrency: null as string | null,
+  }));
+  const accountCurrency = accountForm.baseCurrency ?? ACCOUNT_MARKET_CURRENCIES[accountForm.market];
   const [costMethod, setCostMethod] = useState<PortfolioCostMethod>('fifo');
   const [portfolioData, setPortfolioData] = useState<{
     viewKey: string;
@@ -1497,7 +1504,7 @@ const PortfolioPage: React.FC = () => {
     e.preventDefault();
     const name = accountForm.name.trim();
     if (!name) {
-      setAccountCreateError('账户名称不能为空。');
+      setAccountCreateError(language === 'en' ? 'Enter an account name.' : '请输入账户名称。');
       setAccountCreateSuccess(null);
       return;
     }
@@ -1509,7 +1516,7 @@ const PortfolioPage: React.FC = () => {
         name,
         broker: accountForm.broker.trim() || undefined,
         market: accountForm.market,
-        baseCurrency: accountForm.baseCurrency.trim() || 'CNY',
+        baseCurrency: accountCurrency.trim() || ACCOUNT_MARKET_CURRENCIES[accountForm.market],
       });
       await loadAccounts();
       setSelectedAccount(created.id);
@@ -1517,11 +1524,11 @@ const PortfolioPage: React.FC = () => {
       setWriteWarning(null);
       setAccountForm({
         name: '',
-        broker: 'Demo',
+        broker: '',
         market: accountForm.market,
         baseCurrency: accountForm.baseCurrency,
       });
-      setAccountCreateSuccess('账户创建成功，已自动切换到该账户。');
+      setAccountCreateSuccess(language === 'en' ? 'Account created and selected.' : '账户创建成功，已自动切换到该账户。');
     } catch (err) {
       const parsed = getParsedApiError(err);
       setAccountCreateError(parsed.message || '创建账户失败，请稍后重试。');
@@ -1701,7 +1708,7 @@ const PortfolioPage: React.FC = () => {
       {(showCreateAccount || !hasAccounts) ? (
         <Card padding="md">
           <div className="flex items-center justify-between gap-2">
-            <h2 className="text-sm font-semibold text-foreground">新建账户</h2>
+            <h2 className="text-sm font-semibold text-foreground">{language === 'en' ? 'New account' : '新建账户'}</h2>
             {hasAccounts ? (
               <button
                 type="button"
@@ -1715,14 +1722,14 @@ const PortfolioPage: React.FC = () => {
                 收起
               </button>
             ) : (
-              <span className="text-xs text-secondary">创建后自动切换到该账户</span>
+              <span className="text-xs text-secondary">{language === 'en' ? 'New accounts are selected automatically' : '创建后自动切换到该账户'}</span>
             )}
           </div>
           {accountCreateError ? (
             <InlineAlert
               variant="danger"
               className="mt-2 rounded-lg px-2 py-1 text-xs shadow-none"
-              title="创建账户失败"
+              title={language === 'en' ? 'Could not create account' : '创建账户失败'}
               message={accountCreateError}
             />
           ) : null}
@@ -1730,43 +1737,41 @@ const PortfolioPage: React.FC = () => {
             <InlineAlert
               variant="success"
               className="mt-2 rounded-lg px-2 py-1 text-xs shadow-none"
-              title="创建账户成功"
+              title={language === 'en' ? 'Account created' : '创建账户成功'}
               message={accountCreateSuccess}
             />
           ) : null}
           <form className="mt-3 grid grid-cols-1 md:grid-cols-2 gap-2" onSubmit={handleCreateAccount}>
-            <input
-              className={`${PORTFOLIO_INPUT_CLASS} md:col-span-2`}
-              placeholder="账户名称（必填）"
-              value={accountForm.name}
-              onChange={(e) => setAccountForm((prev) => ({ ...prev, name: e.target.value }))}
-            />
-            <input
-              className={PORTFOLIO_INPUT_CLASS}
-              placeholder="券商（可选，如 Demo/华泰）"
-              value={accountForm.broker}
-              onChange={(e) => setAccountForm((prev) => ({ ...prev, broker: e.target.value }))}
-            />
-            <input
-              className={PORTFOLIO_INPUT_CLASS}
-              placeholder="基准币（如 CNY/USD/HKD）"
-              value={accountForm.baseCurrency}
-              onChange={(e) => setAccountForm((prev) => ({ ...prev, baseCurrency: e.target.value.toUpperCase() }))}
-            />
-            <select
-              className={PORTFOLIO_SELECT_CLASS}
-              value={accountForm.market}
-              onChange={(e) => setAccountForm((prev) => ({ ...prev, market: e.target.value as PortfolioAccountMarket }))}
-            >
-              <option value="cn">市场：A 股（cn）</option>
-              <option value="hk">市场：港股（hk）</option>
-              <option value="us">市场：美股（us）</option>
-              <option value="jp">市场：日股（jp）</option>
-              <option value="kr">市场：韩股（kr）</option>
-              <option value="tw">市场：台股（tw）</option>
-            </select>
+            <label className="grid gap-1 text-xs text-secondary md:col-span-2">
+              {language === 'en' ? 'Account name (required)' : '账户名称（必填）'}
+              <input className={PORTFOLIO_INPUT_CLASS} required value={accountForm.name}
+                onChange={(e) => setAccountForm((prev) => ({ ...prev, name: e.target.value }))} />
+            </label>
+            <label className="grid gap-1 text-xs text-secondary">
+              {language === 'en' ? 'Broker (optional)' : '券商（可选）'}
+              <input className={PORTFOLIO_INPUT_CLASS} value={accountForm.broker}
+                onChange={(e) => setAccountForm((prev) => ({ ...prev, broker: e.target.value }))} />
+            </label>
+            <label className="grid gap-1 text-xs text-secondary">
+              {language === 'en' ? 'Base currency' : '基准币种'}
+              <input className={PORTFOLIO_INPUT_CLASS}
+                placeholder={ACCOUNT_MARKET_CURRENCIES[accountForm.market]} value={accountCurrency}
+                onChange={(e) => setAccountForm((prev) => ({ ...prev, baseCurrency: e.target.value.toUpperCase() }))} />
+            </label>
+            <label className="grid gap-1 text-xs text-secondary">
+              {language === 'en' ? 'Account market' : '账户市场'}
+              <select className={PORTFOLIO_SELECT_CLASS} value={accountForm.market}
+                onChange={(e) => setAccountForm((prev) => ({ ...prev, market: e.target.value as PortfolioAccountMarket }))}>
+                <option value="cn">{language === 'en' ? 'China A shares' : 'A 股'}</option>
+                <option value="hk">{language === 'en' ? 'Hong Kong' : '港股'}</option>
+                <option value="us">{language === 'en' ? 'United States' : '美股'}</option>
+                <option value="jp">{language === 'en' ? 'Japan' : '日股'}</option>
+                <option value="kr">{language === 'en' ? 'South Korea' : '韩股'}</option>
+                <option value="tw">{language === 'en' ? 'Taiwan' : '台股'}</option>
+              </select>
+            </label>
             <button type="submit" className="btn-secondary text-sm" disabled={accountCreating}>
-              {accountCreating ? '创建中...' : '创建账户'}
+              {accountCreating ? (language === 'en' ? 'Creating…' : '创建中…') : (language === 'en' ? 'Create account' : '创建账户')}
             </button>
           </form>
         </Card>
@@ -1823,7 +1828,9 @@ const PortfolioPage: React.FC = () => {
               {fxRefreshing ? text.refreshing : text.refreshFx}
             </button>
           </div>
-          <div className="mt-2">{missingFx
+          <div className="mt-2">{!hasAccounts
+            ? <Badge variant="default">{language === 'en' ? 'No account' : '暂无账户'}</Badge>
+            : missingFx
             ? <Badge variant="warning">{riskDashboardText.unavailable}</Badge>
             : valuation?.fxStale === true
               ? <Badge variant="warning">{text.stale}</Badge>
@@ -2079,6 +2086,9 @@ const PortfolioPage: React.FC = () => {
           <h3 className="text-sm font-semibold text-foreground mb-2">{text.drawdownMonitor}</h3>
           <div className="text-xs text-secondary space-y-1">
             {!riskAvailability.drawdown && drawdownReason ? <p className="font-medium text-foreground">{drawdownReason}</p> : null}
+            {drawdown?.method === 'cashflow_adjusted_end_of_period' ? (
+              <p>{language === 'en' ? 'Investment drawdown, adjusted for deposits and withdrawals' : '投资回撤已剔除入金和出金影响'}</p>
+            ) : null}
             <div>{text.maxDrawdown}: {riskAvailability.drawdown ? formatPct(drawdown?.maxDrawdownPct) : '--'}</div>
             <div>{text.currentDrawdown}: {riskAvailability.drawdown ? formatPct(drawdown?.currentDrawdownPct) : '--'}</div>
             <div>{text.alert}: {riskAvailability.drawdown ? (drawdown?.alert ? text.yes : text.no) : riskDashboardText.unavailable}</div>
@@ -2152,7 +2162,7 @@ const PortfolioPage: React.FC = () => {
         <Card padding="md">
           <h3 className="text-sm font-semibold text-foreground mb-3">手工录入：交易</h3>
           <form className="space-y-2" onSubmit={handleTradeSubmit}>
-            <input className={PORTFOLIO_INPUT_CLASS} placeholder="股票代码（例如 600519）" aria-label={language === 'en' ? 'Stock symbol' : '股票代码'} value={tradeForm.symbol}
+            <input className={PORTFOLIO_INPUT_CLASS} placeholder={(writableAccount?.market ?? accountForm.market) === 'us' ? 'AAPL' : '600519'} aria-label={language === 'en' ? 'Stock symbol' : '股票代码'} value={tradeForm.symbol}
               onChange={(e) => setTradeForm((prev) => ({ ...prev, symbol: e.target.value }))} required />
             <div className="grid grid-cols-2 gap-2">
               <input className={PORTFOLIO_INPUT_CLASS} type="date" aria-label={language === 'en' ? 'Trade date' : '交易日期'} value={tradeForm.tradeDate}

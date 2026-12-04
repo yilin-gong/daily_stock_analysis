@@ -372,6 +372,44 @@ describe('agentChatStore authoritative session owner', () => {
 });
 
 describe('agentChatStore.startStream', () => {
+  it('accepts a matching Codex CLI stream and keeps the Codex backend on both turns', async () => {
+    const onAccepted = vi.fn();
+    vi.mocked(agentApi.chatStream).mockResolvedValue(createStreamResponse([
+      acceptedState('codex-request', 'codex-generation', 1, stockA, null).replace('litellm', 'codex_cli'),
+      'data: {"type":"done","success":true,"content":"unrelated","backend":"codex_cli","total_steps":9,"request_id":"other","session_id":"session-test"}',
+      'data: {"type":"done","success":true,"content":"Codex reply","backend":"codex_cli","total_steps":1,"metrics":{"model_call_count":9},"request_id":"codex-request","session_id":"session-test"}',
+    ]));
+
+    await useAgentChatStore.getState().startStream({ message: '分析 600519', request_id: 'codex-request' }, { onAccepted });
+
+    expect(onAccepted).toHaveBeenCalledWith(expect.objectContaining({ backend: 'codex_cli', session_id: 'session-test' }));
+    const state = useAgentChatStore.getState();
+    expect(state.chatError).toBeNull();
+    expect(state.sessionGeneration).toBe('codex-generation');
+    expect(state.messages).toMatchObject([
+      { content: '分析 600519', backend: 'codex_cli' },
+      { content: 'Codex reply', backend: 'codex_cli', cliInvocationCount: 1 },
+    ]);
+    expect(state.messages[0]).not.toHaveProperty('cliInvocationCount');
+    expect(state.messages[1]).not.toHaveProperty('metrics');
+  });
+
+  it('retains only valid metrics from the matching successful LiteLLM turn', async () => {
+    vi.mocked(agentApi.chatStream).mockResolvedValue(createStreamResponse([
+      accepted('litellm-request'),
+      'data: {"type":"done","success":true,"content":"Unrelated reply","backend":"litellm","metrics":{"stage_count":4},"request_id":"other","session_id":"session-test"}',
+      'data: {"type":"done","success":true,"content":"LiteLLM reply","backend":"litellm","total_steps":87,"metrics":{"stage_count":3,"model_call_count":0,"tool_call_count":1.5,"wall_time_ms":2400,"ignored":99},"request_id":"litellm-request","session_id":"session-test"}',
+    ]));
+
+    await useAgentChatStore.getState().startStream({ message: '分析 600519', request_id: 'litellm-request' });
+
+    const { messages } = useAgentChatStore.getState();
+    expect(messages[0]).not.toHaveProperty('metrics');
+    expect(messages[1].content).toBe('LiteLLM reply');
+    expect(messages[1].metrics).toEqual({ stage_count: 3, model_call_count: 0, wall_time_ms: 2400 });
+    expect(messages[1]).not.toHaveProperty('cliInvocationCount');
+  });
+
   it('preserves the current request conflict before accepted without accepting a message or selection', async () => {
     useAgentChatStore.setState({ selectedSkillIds: ['risk'] });
     vi.mocked(agentApi.chatStream).mockResolvedValue(createStreamResponse([

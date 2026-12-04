@@ -74,6 +74,9 @@ WEB_SETTINGS_HIDDEN_FROM_UI = {
     # Optional FXMacroData authorization is read from the process environment
     # when a tool runs; it is not a Web settings or model-input field.
     "FXMACRODATA_API_KEY",
+    # Railway selects these deployment features through process variables.
+    "DSA_WATCHLIST_AUTO_QUOTES_ENABLED",
+    "DSA_US_SIGNAL_OUTCOME_REFILL_ENABLED",
     "DATABASE_PATH",
     "SQLITE_WAL_ENABLED",
     "SQLITE_BUSY_TIMEOUT_MS",
@@ -3896,13 +3899,13 @@ _FIELD_DEFINITIONS: Dict[str, Dict[str, Any]] = {
         "is_sensitive": False,
         "is_required": False,
         "is_editable": True,
-        "default_value": "v1",
+        "default_value": "v2",
         "options": [],
         "validation": {},
         "display_order": 40,
         "help_key": "settings.backtest.BACKTEST_ENGINE_VERSION",
         "examples": [
-            "BACKTEST_ENGINE_VERSION=v1",
+            "BACKTEST_ENGINE_VERSION=v2",
         ],
         "docs": [
             {

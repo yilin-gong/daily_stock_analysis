@@ -83,6 +83,8 @@ export interface ReportMeta {
   currentPrice?: number;
   changePct?: number;
   modelUsed?: string;  // 历史元数据快照，仅用于展示，不用于运行时模型选择
+  requestedModel?: string | null;
+  responseModel?: string | null;
   marketPhaseSummary?: MarketPhaseSummary | null;
   assetType?: 'stock' | 'index';  // 后端权威资产类型；index 用于隐藏 stock-only 自选操作
 }
@@ -395,6 +397,7 @@ export interface UsVolumeProfile {
 export interface ReportDetails {
   newsContent?: string;
   emptyNewsDisclosure?: string;
+  newsSearchStatus?: NewsSearchStatus | null;
   rawResult?: Record<string, unknown>;
   contextSnapshot?: Record<string, unknown> & { marketReviewPayload?: MarketReviewPayload };
   analysisContextPackOverview?: AnalysisContextPackOverview | null;
@@ -599,11 +602,18 @@ export interface HistoryListResponse {
   items: HistoryItem[];
 }
 
+export type NewsSearchStatus = 'results' | 'no_results' | 'filtered' | 'unconfigured' | 'error' | 'not_searched';
+
 /** News item */
 export interface NewsIntelItem {
   title: string;
   snippet: string;
   url: string;
+  publisher?: string | null;
+  publishedAt?: string | null;
+  sourceChannel?: string | null;
+  summary?: string | null;
+  verification?: 'source_metadata' | 'link_only' | null;
 }
 
 /** News response */

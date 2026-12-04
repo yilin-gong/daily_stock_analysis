@@ -17,6 +17,8 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Any, Callable, Dict, List, Optional
 
+from src.services.empty_news import persisted_news_search_status
+
 logger = logging.getLogger(__name__)
 
 _CURRENT_CONTEXT: ContextVar[Optional["RunDiagnosticContext"]] = ContextVar(
@@ -1255,6 +1257,17 @@ def _news_component(context_snapshot: Dict[str, Any], raw_result: Dict[str, Any]
             "本次分析已使用新闻内容",
             {"analysis_input_source": input_block.get("source"), "evidence_scope": "analysis_input_only"},
         )
+    search_status = persisted_news_search_status(raw_result, context_snapshot)
+    empty_states = {
+        "no_results": ("degraded", "新闻检索未返回结果"),
+        "filtered": ("degraded", "新闻候选未通过日期、相关性或来源核验"),
+        "unconfigured": ("unknown", "未配置新闻检索渠道"),
+        "error": ("failed", "新闻检索失败"),
+        "not_searched": ("unknown", "本次未执行新闻检索"),
+    }
+    if search_status in empty_states:
+        status, message = empty_states[search_status]
+        return _component("news", label, status, message, {"search_status": search_status})
     if isinstance(news_result_count, int):
         if news_result_count > 0:
             if input_message:

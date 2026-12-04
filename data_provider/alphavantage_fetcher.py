@@ -76,31 +76,37 @@ class AlphaVantageFetcher(BaseFetcher):
             resp.raise_for_status()
             data = resp.json()
         except Exception as e:
-            raise DataFetchError(f"[AlphaVantage] HTTP request failed for {symbol}: {e}") from e
+            raise DataFetchError(f"[AlphaVantage] Daily request failed ({type(e).__name__})") from None
 
+        if not isinstance(data, dict):
+            raise DataFetchError("[AlphaVantage] Invalid daily response")
         if 'Note' in data:
-            raise DataFetchError(f"[AlphaVantage] Rate limited: {data['Note']}")
+            raise DataFetchError("[AlphaVantage] Rate limited")
         if 'Error Message' in data:
-            raise DataFetchError(f"[AlphaVantage] API error for {symbol}: {data['Error Message']}")
+            raise DataFetchError("[AlphaVantage] API rejected the daily request")
 
         ts_key = 'Time Series (Daily)'
-        if ts_key not in data or not data[ts_key]:
+        series = data.get(ts_key)
+        if not isinstance(series, dict) or not series:
             raise DataFetchError(f"[AlphaVantage] No time series data for {symbol}")
 
         rows = []
         start = datetime.strptime(start_date, '%Y-%m-%d').date()
         end = datetime.strptime(end_date, '%Y-%m-%d').date()
-        for date_str, values in data[ts_key].items():
-            row_date = datetime.strptime(date_str, '%Y-%m-%d').date()
-            if start <= row_date <= end:
-                rows.append({
-                    'date': date_str,
-                    '1. open': float(values.get('1. open', 0)),
-                    '2. high': float(values.get('2. high', 0)),
-                    '3. low': float(values.get('3. low', 0)),
-                    '4. close': float(values.get('4. close', 0)),
-                    '5. volume': float(values.get('5. volume', 0)),
-                })
+        try:
+            for date_str, values in series.items():
+                row_date = datetime.strptime(date_str, '%Y-%m-%d').date()
+                if start <= row_date <= end:
+                    rows.append({
+                        'date': date_str,
+                        '1. open': float(values.get('1. open', 0)),
+                        '2. high': float(values.get('2. high', 0)),
+                        '3. low': float(values.get('3. low', 0)),
+                        '4. close': float(values.get('4. close', 0)),
+                        '5. volume': float(values.get('5. volume', 0)),
+                    })
+        except (AttributeError, TypeError, ValueError, OverflowError):
+            raise DataFetchError("[AlphaVantage] Invalid daily price data") from None
 
         if not rows:
             raise DataFetchError(f"[AlphaVantage] No data in date range for {symbol}")
@@ -156,6 +162,8 @@ class AlphaVantageFetcher(BaseFetcher):
             raise DataFetchError("Alpha Vantage quote request timed out") from None
         except (requests.RequestException, ValueError):
             raise DataFetchError("Alpha Vantage quote response could not be read") from None
+        except Exception as exc:
+            raise DataFetchError(f"Alpha Vantage quote request failed ({type(exc).__name__})") from None
 
         if not isinstance(data, dict):
             return None
@@ -171,13 +179,18 @@ class AlphaVantageFetcher(BaseFetcher):
 
         try:
             price = float(price_str)
-        except (TypeError, ValueError):
+            prev_close = float(gq.get('08. previous close', 0))
+            change_pct_str = gq.get('10. change percent', '0%').replace('%', '')
+            change_pct = float(change_pct_str) if change_pct_str else None
+            change_amount = round(float(gq.get('09. change', 0)), 4)
+            volume = int(float(gq.get('06. volume', 0)))
+            open_price = float(gq.get('02. open', 0))
+            high = float(gq.get('03. high', 0))
+            low = float(gq.get('04. low', 0))
+        except (AttributeError, TypeError, ValueError, OverflowError):
             return None
         if price <= 0 or not isfinite(price):
             return None
-        prev_close = float(gq.get('08. previous close', 0))
-        change_pct_str = gq.get('10. change percent', '0%').replace('%', '')
-        change_pct = float(change_pct_str) if change_pct_str else None
         raw_quote_date = gq.get('07. latest trading day')
         quote_date = None
         if isinstance(raw_quote_date, str):
@@ -195,15 +208,15 @@ class AlphaVantageFetcher(BaseFetcher):
             quote_date=quote_date,
             price=price,
             change_pct=round(change_pct, 2) if change_pct is not None else None,
-            change_amount=round(float(gq.get('09. change', 0)), 4),
-            volume=int(float(gq.get('06. volume', 0))),
+            change_amount=change_amount,
+            volume=volume,
             amount=None,
             volume_ratio=None,
             turnover_rate=None,
             amplitude=None,
-            open_price=float(gq.get('02. open', 0)),
-            high=float(gq.get('03. high', 0)),
-            low=float(gq.get('04. low', 0)),
+            open_price=open_price,
+            high=high,
+            low=low,
             pre_close=prev_close,
         )
 
@@ -221,7 +234,7 @@ class AlphaVantageFetcher(BaseFetcher):
             resp.raise_for_status()
             data = resp.json()
         except Exception as e:
-            logger.debug(f"[AlphaVantage] Symbol search failed for {symbol}: {e}")
+            logger.debug("[AlphaVantage] Symbol search failed for %s (%s)", symbol, type(e).__name__)
             return None
 
         for match in data.get('bestMatches', []):

@@ -19,9 +19,62 @@ news_result_count 因此退居第二位，只用来解释「确实没有证据�
 from __future__ import annotations
 
 from collections.abc import Mapping
-from typing import Any, Optional, Tuple
+from typing import Any, Literal, Optional, Tuple
 
 from src.report_language import SUPPORTED_REPORT_LANGUAGES
+
+
+NewsSearchStatus = Literal["results", "no_results", "filtered", "unconfigured", "error", "not_searched"]
+_NEWS_SEARCH_STATES = {"results", "no_results", "filtered", "unconfigured", "error", "not_searched"}
+
+
+def classify_news_search(
+    diagnostics: Mapping[str, Any] | None,
+    *,
+    configured: bool,
+    result_count: Optional[int] = None,
+) -> NewsSearchStatus:
+    recorded_runs = diagnostics.get("provider_runs") if diagnostics else None
+    runs = [
+        run for run in (recorded_runs if isinstance(recorded_runs, list) else [])
+        if isinstance(run, Mapping) and run.get("data_type") == "news_search"
+        and run.get("operation") in {
+            "search_stock_news", "search_stock_news_cache",
+            "search_stock_news_cache_wait", "search_comprehensive_intel",
+        }
+    ]
+    if (type(result_count) is int and result_count > 0) or any(
+        run.get("success") is True and type(run.get("record_count")) is int and run["record_count"] > 0
+        for run in runs
+    ):
+        return "results"
+    errors = {run.get("error_type") for run in runs if isinstance(run.get("error_type"), str)}
+    if errors & {"NewsFiltered", "NoUsableNews", "UnverifiedNews"}:
+        return "filtered"
+    if (
+        "NoNewsResults" in errors or (result_count == 0 and not runs)
+        or any(run.get("success") is True and run.get("record_count") == 0 for run in runs)
+    ):
+        return "no_results"
+    if runs:
+        return "error"
+    return "not_searched" if configured else "unconfigured"
+
+
+def persisted_news_search_status(raw_result: Any, context_snapshot: Any = None) -> Optional[NewsSearchStatus]:
+    for source in (raw_result, context_snapshot):
+        if isinstance(source, Mapping):
+            state = source.get("news_search_status")
+            if isinstance(state, str) and state in _NEWS_SEARCH_STATES:
+                return state
+    # Restore verified retrieval outcomes for old reports when the run was recorded.
+    if isinstance(context_snapshot, Mapping):
+        diagnostics = context_snapshot.get("diagnostics")
+        if isinstance(diagnostics, Mapping) and isinstance(diagnostics.get("provider_runs"), list):
+            legacy = classify_news_search(diagnostics, configured=True)
+            if legacy != "not_searched":
+                return legacy
+    return None
 
 _ZH_NOT_CONFIGURED = "⚠️ 未配置搜索渠道，本次分析未纳入新闻面证据。"
 _EN_NOT_CONFIGURED = (
@@ -46,6 +99,27 @@ _DISCLOSURES = {
     "zh": (_ZH_NOT_CONFIGURED, _ZH_ZERO_RESULTS),
     "en": (_EN_NOT_CONFIGURED, _EN_ZERO_RESULTS),
     "ko": (_KO_NOT_CONFIGURED, _KO_ZERO_RESULTS),
+}
+
+_DETAILED_DISCLOSURES = {
+    "zh": {
+        "no_results": "⚠️ 本次已检索新闻，渠道未返回结果。结论未纳入新闻证据。",
+        "filtered": "⚠️ 已检索新闻，候选未通过日期、相关性或来源核验。结论未纳入新闻证据。",
+        "error": "⚠️ 新闻检索失败。结论未纳入新闻证据。",
+        "not_searched": "⚠️ 本次没有执行新闻检索。结论未纳入新闻证据。",
+    },
+    "en": {
+        "no_results": "⚠️ News search returned no results. The analysis has no news evidence.",
+        "filtered": "⚠️ News results did not meet date, relevance, or source checks. The analysis has no news evidence.",
+        "error": "⚠️ News retrieval failed. The analysis has no news evidence.",
+        "not_searched": "⚠️ News search did not run for this report. The analysis has no news evidence.",
+    },
+    "ko": {
+        "no_results": "⚠️ 뉴스 검색 결과가 없어 분석에 뉴스 근거가 반영되지 않았습니다.",
+        "filtered": "⚠️ 날짜, 관련성 또는 출처 확인 기준을 충족한 뉴스가 없어 분석에 반영되지 않았습니다.",
+        "error": "⚠️ 뉴스 검색에 실패해 분석에 뉴스 근거가 반영되지 않았습니다.",
+        "not_searched": "⚠️ 이번 리포트는 뉴스 검색을 실행하지 않아 뉴스 근거가 반영되지 않았습니다.",
+    },
 }
 
 if set(_DISCLOSURES) != set(SUPPORTED_REPORT_LANGUAGES):
@@ -109,16 +183,21 @@ def _disclosure_for_state(
     known: bool,
     evidence_present: bool,
     language: str,
+    search_status: Optional[NewsSearchStatus] = None,
 ) -> Optional[str]:
     try:
         not_configured, zero_results = _DISCLOSURES[language]
     except KeyError as exc:
         raise ValueError(f"Unsupported report language for empty-news disclosure: {language}") from exc
 
-    if not known:
-        return None
-    # 证据存在就不提示，无论它来自哪一路来源；计数只解释「没有证据」的原因。
+    # 证据存在就不提示，无论它来自哪一路来源。
     if evidence_present:
+        return None
+    if search_status == "unconfigured":
+        return not_configured
+    if search_status in _DETAILED_DISCLOSURES[language]:
+        return _DETAILED_DISCLOSURES[language][search_status]
+    if search_status == "results" or not known:
         return None
     if news_result_count is None:
         return not_configured
@@ -138,15 +217,18 @@ def empty_news_disclosure(result: Any, language: str = "zh") -> Optional[str]:
     if isinstance(result, Mapping):
         news_result_count, known = persisted_news_result_state(result)
         evidence_present = persisted_news_evidence_present(result, news_result_count)
+        search_status = persisted_news_search_status(result)
     else:
         news_result_count = getattr(result, "news_result_count", None)
         known = getattr(result, "news_result_count_known", True)
         evidence_present = bool(getattr(result, "news_evidence_present", False))
+        search_status = getattr(result, "news_search_status", None)
     return _disclosure_for_state(
         news_result_count,
         known=known,
         evidence_present=evidence_present,
         language=language,
+        search_status=search_status,
     )
 
 
@@ -162,6 +244,7 @@ def empty_news_disclosure_from_stored(
         known=known,
         evidence_present=persisted_news_evidence_present(raw_result, news_result_count),
         language=language,
+        search_status=persisted_news_search_status(raw_result, context_snapshot),
     )
 
 

@@ -174,6 +174,7 @@ const formattedCreatedAt = new Intl.DateTimeFormat('zh-CN', {
   day: '2-digit',
   hour: '2-digit',
   minute: '2-digit',
+  timeZoneName: 'short',
 }).format(new Date('2026-06-17T09:30:00Z'));
 
 function listResponse(items: DecisionSignalItem[] = [signal], total = items.length): DecisionSignalListResponse {
@@ -483,25 +484,28 @@ describe('DecisionSignalsPage', () => {
     expect(screen.queryByText('0%')).not.toBeInTheDocument();
   });
 
-  it('runs a non-force review and reports completed, waiting, and missing prices separately', async () => {
+  it('runs a non-force review and separates waiting, incomplete prices and unsupported windows', async () => {
     const item = outcomeList.items[0];
     vi.mocked(decisionSignalsApi.runOutcomes).mockResolvedValue({
       items: [
         item,
         { ...item, id: 102, evalStatus: 'unable', unableReason: 'window_not_due' },
         { ...item, id: 103, evalStatus: 'unable', unableReason: 'insufficient_forward_bars' },
+        { ...item, id: 104, evalStatus: 'unable', unableReason: 'inconsistent_price_basis' },
+        { ...item, id: 105, evalStatus: 'unable', unableReason: 'invalid_price_window' },
+        { ...item, id: 106, evalStatus: 'unable', unableReason: 'unsupported_horizon' },
       ],
-      evaluated: 3,
-      created: 3,
+      evaluated: 6,
+      created: 6,
       updated: 0,
       skipped: 0,
       engineVersion: 'decision-signal-v1',
     });
     renderPage();
 
-    fireEvent.click(await screen.findByRole('button', { name: '运行复盘' }));
+    fireEvent.click(await screen.findByRole('button', { name: '复盘待评估信号' }));
 
-    expect(await screen.findByText('本批已完成 1 条 · 等待交易日 1 条 · 行情不足 1 条 · 其他无法评估 0 条')).toBeInTheDocument();
+    expect(await screen.findByText('本批已完成 1 条 · 等待交易日 1 条 · 行情不足 3 条 · 周期不支持 1 条 · 其他无法评估 0 条')).toBeInTheDocument();
     expect(decisionSignalsApi.runOutcomes).toHaveBeenCalledWith({ market: undefined, force: false, limit: 100 });
     expect(decisionSignalsApi.getOutcomeStats).toHaveBeenCalledTimes(2);
   });

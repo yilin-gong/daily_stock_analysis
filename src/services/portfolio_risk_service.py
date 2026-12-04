@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 import logging
 import time
+from collections import defaultdict
 from datetime import date, timedelta
 from math import isfinite
 from threading import Lock
@@ -26,6 +27,7 @@ DEFENSIVE_DECISION_SIGNAL_ACTIONS = ("sell", "reduce", "alert")
 _MAX_DRAWDOWN_REPLAYS = 24
 _MAX_DRAWDOWN_REPAIR_DAYS = 366
 _DRAWDOWN_REPAIR_LOCK = Lock()
+_EQUITY_EPSILON = 1e-8
 
 
 class PortfolioRiskService:
@@ -399,25 +401,38 @@ class PortfolioRiskService:
         total_mv = float(snapshot.get("total_market_value", 0.0) or 0.0)
         currency = snapshot.get("currency") or "CNY"
         exposure_by_symbol: Dict[str, float] = {}
+        coverage_complete = not bool(snapshot.get("fx_stale")) and "fx_rates_missing" not in (
+            snapshot.get("limitations") or []
+        )
+        position_count = 0
         for account in snapshot.get("accounts", []):
             for pos in account.get("positions", []):
+                position_count += 1
                 symbol = str(pos.get("symbol") or "").strip().upper()
                 if not symbol or pos.get("price_available") is False or pos.get("fx_available") is False:
+                    coverage_complete = False
                     continue
+                if pos.get("price_stale") or pos.get("fx_stale"):
+                    coverage_complete = False
                 market_value = float(pos.get("market_value_base") or 0.0)
                 if not isfinite(market_value) or market_value <= 0:
+                    coverage_complete = False
                     continue
                 valuation_currency = str(pos.get("valuation_currency") or account.get("base_currency") or "CNY")
-                converted, _, source = self.portfolio_service.convert_amount(
+                converted, stale, source = self.portfolio_service.convert_amount(
                     amount=market_value,
                     from_currency=valuation_currency,
                     to_currency=currency,
                     as_of_date=as_of_date,
                 )
-                if source == "missing_rate":
+                if stale or source == "missing_rate":
+                    coverage_complete = False
+                if source == "missing_rate" or not isfinite(converted) or converted <= 0:
+                    coverage_complete = False
                     continue
                 exposure_by_symbol[symbol] = exposure_by_symbol.get(symbol, 0.0) + converted
 
+        coverage_complete = coverage_complete and position_count > 0 and isfinite(total_mv) and total_mv > 0
         rows = []
         for symbol, exposure in exposure_by_symbol.items():
             weight = (exposure / total_mv * 100.0) if total_mv > 0 else 0.0
@@ -426,7 +441,7 @@ class PortfolioRiskService:
                     "symbol": symbol,
                     "market_value_base": round(exposure, 6),
                     "weight_pct": round(weight, 4),
-                    "is_alert": bool(weight >= threshold_pct),
+                    "is_alert": bool(coverage_complete and weight >= threshold_pct),
                 }
             )
         rows.sort(key=lambda item: item["market_value_base"], reverse=True)
@@ -435,7 +450,11 @@ class PortfolioRiskService:
         return {
             "total_market_value": round(total_mv, 6),
             "top_weight_pct": round(float(top_weight), 4),
-            "alert": bool(top_weight >= threshold_pct),
+            "alert": bool(coverage_complete and top_weight >= threshold_pct),
+            "coverage_complete": coverage_complete,
+            "unavailable_reason": None if coverage_complete else (
+                "incomplete_valuation" if position_count else "no_positions"
+            ),
             "top_positions": rows[:10],
         }
 
@@ -460,6 +479,9 @@ class PortfolioRiskService:
         errors: List[str] = []
         board_cache: Dict[Tuple[str, str], str] = {}
         sources: set[str] = set()
+        valuation_complete = not bool(snapshot.get("fx_stale")) and "fx_rates_missing" not in (
+            snapshot.get("limitations") or []
+        )
         us_symbols = [
             str(pos.get("symbol") or "").strip().upper()
             for account in snapshot.get("accounts", [])
@@ -474,11 +496,12 @@ class PortfolioRiskService:
                 symbol = str(pos.get("symbol") or "").strip().upper()
                 market = str(pos.get("market") or account.get("market") or "").strip().lower()
                 if not symbol:
+                    valuation_complete = False
                     continue
 
                 market_value = float(pos.get("market_value_base") or 0.0)
                 valuation_currency = str(pos.get("valuation_currency") or account.get("base_currency") or "CNY")
-                converted, _, source = self.portfolio_service.convert_amount(
+                converted, stale, source = self.portfolio_service.convert_amount(
                     amount=market_value,
                     from_currency=valuation_currency,
                     to_currency=currency,
@@ -493,16 +516,21 @@ class PortfolioRiskService:
                     errors=errors,
                     us_sectors=us_sectors,
                 )
+                if stale or pos.get("price_stale") or pos.get("fx_stale"):
+                    valuation_complete = False
                 if (
                     pos.get("price_available") is False or pos.get("fx_available") is False
                     or source == "missing_rate" or not isfinite(converted) or converted <= 0
                 ):
+                    valuation_complete = False
                     continue
                 sector_exposure[sector] = sector_exposure.get(sector, 0.0) + converted
                 sector_symbols.setdefault(sector, set()).add(symbol)
                 if sector != "UNCLASSIFIED":
                     sources.add("yfinance" if market == "us" else "a_share_board_membership")
 
+        coverage_complete = valuation_complete and bool(sector_exposure) and coverage["unclassified_count"] == 0
+        coverage_complete = coverage_complete and isfinite(total_mv) and total_mv > 0
         rows = []
         for sector, exposure in sector_exposure.items():
             weight = (exposure / total_mv * 100.0) if total_mv > 0 else 0.0
@@ -512,7 +540,7 @@ class PortfolioRiskService:
                     "market_value_base": round(exposure, 6),
                     "weight_pct": round(weight, 4),
                     "symbol_count": len(sector_symbols.get(sector, set())),
-                    "is_alert": bool(sector != "UNCLASSIFIED" and weight >= threshold_pct),
+                    "is_alert": bool(coverage_complete and weight >= threshold_pct),
                 }
             )
         rows.sort(key=lambda item: item["market_value_base"], reverse=True)
@@ -521,7 +549,8 @@ class PortfolioRiskService:
         return {
             "total_market_value": round(total_mv, 6),
             "top_weight_pct": round(float(top_weight), 4),
-            "alert": bool(coverage["unclassified_count"] == 0 and top_weight >= threshold_pct),
+            "alert": bool(coverage_complete and top_weight >= threshold_pct),
+            "coverage_complete": coverage_complete,
             "top_sectors": rows[:10],
             "coverage": coverage,
             "classified_market_value_pct": round(
@@ -721,13 +750,17 @@ class PortfolioRiskService:
         elif stale_flag:
             unavailable_reason = "stale_fx"
 
-        peak = 0.0
-        max_drawdown = 0.0
-        current_drawdown = 0.0
-        for _, equity in series:
-            peak = max(peak, equity)
-            current_drawdown = (peak - equity) / peak * 100.0 if peak > 0 else 0.0
-            max_drawdown = max(max_drawdown, current_drawdown)
+        max_drawdown = current_drawdown = 0.0
+        if unavailable_reason is None:
+            flows, missing_flow_fx, stale_flow_fx = self._drawdown_cash_flows(series, expected_accounts, currency)
+            missing_fx_dates.update(missing_flow_fx)
+            if missing_flow_fx:
+                unavailable_reason = "missing_fx"
+            elif stale_flow_fx:
+                stale_flag = True
+                unavailable_reason = "stale_fx"
+            else:
+                max_drawdown, current_drawdown, unavailable_reason = self._cashflow_adjusted_drawdown(series, flows)
 
         return {
             "series_points": len(series),
@@ -736,11 +769,75 @@ class PortfolioRiskService:
             "alert": unavailable_reason is None and max_drawdown >= threshold_pct,
             "fx_stale": stale_flag,
             "unavailable_reason": unavailable_reason,
+            "method": "cashflow_adjusted_end_of_period",
             "first_snapshot_date": series[0][0] if series else None,
             "latest_snapshot_date": series[-1][0] if series else None,
             "excluded_missing_price_dates": len(missing_price_dates),
             "excluded_missing_fx_dates": len(missing_fx_dates),
         }
+
+    def _drawdown_cash_flows(
+        self, series: List[Tuple[str, float]], account_ids: set[int], currency: str,
+    ) -> Tuple[Dict[str, float], set[str], set[str]]:
+        dates = [date.fromisoformat(key) for key, _ in series]
+        events = self.repo.list_cash_ledger_window(account_ids, dates[0], dates[-1])
+        # Same-day same-currency transfers within the selected scope net to zero.
+        net_by_date_currency: Dict[Tuple[date, str], float] = defaultdict(float)
+        for event in events:
+            sign = 1 if event.direction == "in" else -1
+            net_by_date_currency[event.event_date, event.currency] += sign * float(event.amount)
+
+        flows: Dict[str, float] = defaultdict(float)
+        missing_fx: set[str] = set()
+        stale_fx: set[str] = set()
+        slot = 1
+        for (event_date, event_currency), amount in sorted(net_by_date_currency.items()):
+            if abs(amount) <= _EQUITY_EPSILON:
+                continue
+            while dates[slot] < event_date:
+                slot += 1
+            key = series[slot][0]
+            converted, stale, source = self.portfolio_service.convert_amount(
+                amount=amount, from_currency=event_currency, to_currency=currency, as_of_date=event_date,
+            )
+            if source == "missing_rate" or not isfinite(converted):
+                missing_fx.add(key)
+            elif stale:
+                stale_fx.add(key)
+            else:
+                flows[key] += converted
+        return flows, missing_fx, stale_fx
+
+    @staticmethod
+    def _cashflow_adjusted_drawdown(
+        series: List[Tuple[str, float]], flows: Dict[str, float],
+    ) -> Tuple[float, float, Optional[str]]:
+        # Cash ledger dates have no intraday ordering. Treat flows as occurring
+        # at the end of each interval and chain returns against prior equity.
+        relative_to_peak = 1.0
+        max_drawdown = current_drawdown = 0.0
+        computed = False
+        for index in range(1, len(series)):
+            previous_equity = series[index - 1][1]
+            key, equity = series[index]
+            flow = flows.get(key, 0.0)
+            if previous_equity < -_EQUITY_EPSILON:
+                return 0.0, 0.0, "nonpositive_equity"
+            if previous_equity <= _EQUITY_EPSILON:
+                if abs(equity - flow) > _EQUITY_EPSILON or equity < -_EQUITY_EPSILON:
+                    return 0.0, 0.0, "nonpositive_equity"
+                # A contribution to an empty account establishes a new base.
+                continue
+            factor = max(0.0, (equity - flow) / previous_equity)
+            if not isfinite(factor):
+                return 0.0, 0.0, "nonpositive_equity"
+            relative_to_peak = min(1.0, relative_to_peak * factor)
+            current_drawdown = (1.0 - relative_to_peak) * 100.0
+            max_drawdown = max(max_drawdown, current_drawdown)
+            computed = True
+        if not computed:
+            return 0.0, 0.0, "nonpositive_equity"
+        return max_drawdown, current_drawdown, None
 
     @staticmethod
     def _build_stop_loss(snapshot: Dict[str, Any], thresholds: Dict[str, Any]) -> Dict[str, Any]:

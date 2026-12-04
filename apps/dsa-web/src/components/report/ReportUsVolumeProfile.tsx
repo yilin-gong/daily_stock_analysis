@@ -7,6 +7,7 @@ const TEXT = {
   zh: {
     title: '成交量分布（估算）',
     description: '仅统计常规交易时段。每根 1 分钟 K 线的成交量计入其收盘价所在区间，反映样本内的成交活动。',
+    supplement: '报告生成后补充',
     partial: '含未收盘时段',
     unavailable: '暂不可用',
     source: '数据来源',
@@ -33,6 +34,7 @@ const TEXT = {
   en: {
     title: 'Volume by Price (Estimated)',
     description: 'Regular session only. Each one-minute bar contributes its volume to the price range containing its close. The result describes trading activity in the sample.',
+    supplement: 'Added after report generation',
     partial: 'Includes an open session',
     unavailable: 'Unavailable',
     source: 'Data source',
@@ -59,6 +61,7 @@ const TEXT = {
   ko: {
     title: '가격대별 거래량 (추정)',
     description: '정규장만 집계합니다. 각 1분봉의 거래량을 해당 봉의 종가가 속한 가격 구간에 합산해 표본의 거래 활동을 보여줍니다.',
+    supplement: '리포트 생성 후 추가됨',
     partial: '미종료 거래일 포함',
     unavailable: '사용 불가',
     source: '데이터 출처',
@@ -116,6 +119,7 @@ export function ReportUsVolumeProfile({ profile, language }: ReportUsVolumeProfi
       <Card variant="bordered" padding="sm" className="home-panel-card text-left">
         <header className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
           <h3 id={`${id}-title`} className="text-base font-semibold text-foreground">{text.title}</h3>
+          <Badge>{text.supplement}</Badge>
           {!available && <Badge>{text.unavailable}</Badge>}
           {available && profile.includesCurrentPartialSession && <Badge variant="warning">{text.partial}</Badge>}
         </header>

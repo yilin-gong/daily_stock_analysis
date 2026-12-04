@@ -21,8 +21,10 @@ except ModuleNotFoundError:
 import src.auth as auth
 from api.app import create_app
 from src.config import Config
+from src.core.trading_calendar import get_trading_dates
 from src.repositories.decision_signal_outcome_repo import DecisionSignalOutcomeRepository
 from src.services.decision_signal_outcome_service import (
+    DECISION_SIGNAL_OUTCOME_ENGINE_VERSION,
     MIN_REVIEW_SAMPLE_SIZE,
     DecisionSignalOutcomeService,
 )
@@ -98,19 +100,20 @@ def _add_outcome(
     action: str = "buy",
     data_quality_level: str = "high",
     unable_reason: str | None = None,
+    anchor_date: date = date(2024, 1, 2),
 ) -> None:
     with db.session_scope() as session:
         session.add(DecisionSignalOutcomeRecord(
             signal_id=signal_id,
             horizon=horizon,
-            engine_version="decision-signal-v1",
+            engine_version=DECISION_SIGNAL_OUTCOME_ENGINE_VERSION,
             eval_status=eval_status,
             outcome=outcome,
             direction_expected="up",
             direction_correct=(outcome == "hit") if outcome in {"hit", "miss"} else None,
             unable_reason=unable_reason,
-            anchor_date=date(2024, 1, 2),
-            eval_window_days=3,
+            anchor_date=anchor_date,
+            eval_window_days=int(horizon[:-1]),
             start_price=100.0,
             end_close=None if stock_return_pct is None else 100.0 + stock_return_pct,
             max_high=108.0,
@@ -153,6 +156,8 @@ def _seed_completed_outcomes(
 ) -> list[int]:
     """Seed one signal+completed outcome per outcome value; return missed signal ids."""
     missed_signal_ids: list[int] = []
+    sessions = get_trading_dates("cn", date(2023, 1, 3), date(2024, 7, 1))
+    anchors = sessions[::11]
     for index, outcome_value in enumerate(outcomes):
         signal_id = _add_signal(
             db, code=code, horizon=horizon, data_quality_level=data_quality_level, index=index,
@@ -165,6 +170,7 @@ def _seed_completed_outcomes(
             outcome=outcome_value,
             stock_return_pct=stock_return_pct,
             data_quality_level=data_quality_level,
+            anchor_date=anchors[index].date(),
         )
         if outcome_value == "miss":
             missed_signal_ids.append(signal_id)
@@ -197,6 +203,35 @@ def test_get_stock_review_insufficient_sample_stays_observe(isolated_db) -> None
     assert review["hit_rate_pct"] == 100.0
     assert review["confidence_adjustment"] == "observe"
     assert "insufficient sample" in review["notes"]
+
+
+def test_repeated_reports_on_one_price_path_do_not_qualify_for_calibration(isolated_db) -> None:
+    for index in range(30):
+        signal_id = _add_signal(isolated_db, index=index)
+        _add_outcome(isolated_db, signal_id=signal_id)
+
+    service = DecisionSignalOutcomeService(db_manager=isolated_db)
+    review = service.get_stock_review("600519")
+    assert review["completed"] == 30
+    assert review["directional_sample_size"] == 1
+    assert review["confidence_adjustment"] == "observe"
+    bucket = service.get_stats()["profile_calibration"]["breakdowns"]["decision_profile"][0]
+    assert bucket["completed"] == 30
+    assert bucket["directional_sample_size"] == 1
+    assert bucket["sample_sufficient"] is False
+    assert bucket["hit_rate_pct"] is None
+
+
+def test_neutral_and_overlapping_windows_do_not_inflate_directional_evidence(isolated_db) -> None:
+    _seed_completed_outcomes(isolated_db, outcomes=("hit",) + ("neutral",) * 9)
+    # January 4 falls inside the first 3-session outcome window, and must
+    # not increase the count of the separate directional observations.
+    overlap = _add_signal(isolated_db, index=99)
+    _add_outcome(isolated_db, signal_id=overlap, anchor_date=date(2023, 1, 4))
+    review = DecisionSignalOutcomeService(db_manager=isolated_db).get_stock_review("600519")
+    assert review["completed"] == 11
+    assert review["directional_sample_size"] == 1
+    assert review["confidence_adjustment"] == "observe"
 
 
 def test_get_stock_review_high_unable_rate_stays_observe(isolated_db) -> None:

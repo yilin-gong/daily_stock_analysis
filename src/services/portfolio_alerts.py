@@ -443,6 +443,13 @@ def _evaluate_concentration(rule: PortfolioRiskAlert, report: Dict[str, Any]) ->
     threshold = _threshold(report, "concentration_alert_pct")
     triggered = bool(concentration.get("alert"))
     diagnostics = _base_diagnostics(report, top_items=concentration.get("top_positions") or [])
+    if concentration.get("coverage_complete") is False:
+        diagnostics.update({"data_available": False, "unavailable_reason": concentration.get("unavailable_reason")})
+        return _portfolio_result(
+            rule, triggered=False, observed_value=None, threshold=threshold,
+            message=f"{_display_account(report)} concentration valuation is incomplete",
+            diagnostics=diagnostics, record_status="skipped",
+        )
     diagnostics.update({
         "total_market_value": concentration.get("total_market_value"),
         "top_weight_pct": observed,
@@ -464,6 +471,13 @@ def _evaluate_drawdown(rule: PortfolioRiskAlert, report: Dict[str, Any]) -> Dict
     threshold = _threshold(report, "drawdown_alert_pct")
     triggered = bool(drawdown.get("alert"))
     diagnostics = _base_diagnostics(report)
+    if drawdown.get("unavailable_reason"):
+        diagnostics.update({"data_available": False, "unavailable_reason": drawdown["unavailable_reason"]})
+        return _portfolio_result(
+            rule, triggered=False, observed_value=None, threshold=threshold,
+            message=f"{_display_account(report)} drawdown history is unavailable",
+            diagnostics=diagnostics, record_status="skipped",
+        )
     diagnostics.update({
         "series_points": drawdown.get("series_points"),
         "current_drawdown_pct": drawdown.get("current_drawdown_pct"),

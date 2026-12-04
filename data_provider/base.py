@@ -27,11 +27,11 @@ import numpy as np
 from src.data.stock_index_loader import get_index_stock_name
 from src.data.stock_mapping import STOCK_NAME_MAP, is_meaningful_stock_name
 from src.services.market_symbol_utils import is_suffix_market_symbol
-from src.services.run_diagnostics import record_provider_run, record_provider_run_started
+from src.services.run_diagnostics import record_provider_run, record_provider_run_started, sanitize_diagnostic_text
 from src.services.stock_list_parser import AnalysisTarget, ParseStatus, parse_analysis_target
 from .fundamental_adapter import AkshareFundamentalAdapter
 from .yfinance_fundamental_adapter import YfinanceFundamentalAdapter
-from .realtime_types import CircuitBreaker
+from .realtime_types import CircuitBreaker, RealtimeSource
 
 # 配置日志
 logger = logging.getLogger(__name__)
@@ -53,7 +53,9 @@ def unwrap_exception(exc: Exception) -> Exception:
 
     while current is not None and id(current) not in visited:
         visited.add(id(current))
-        next_exc = current.__cause__ or current.__context__
+        next_exc = current.__cause__
+        if next_exc is None and not current.__suppress_context__:
+            next_exc = current.__context__
         if next_exc is None:
             break
         current = next_exc
@@ -68,7 +70,7 @@ def summarize_exception(exc: Exception) -> Tuple[str, str]:
     root = unwrap_exception(exc)
     error_type = type(root).__name__
     message = str(exc).strip() or str(root).strip() or error_type
-    return error_type, " ".join(message.split())
+    return error_type, sanitize_diagnostic_text(message) or error_type
 
 
 def normalize_stock_code(stock_code: str) -> str:
@@ -2910,6 +2912,17 @@ class DataFetcherManager:
             if analysis_target is not None and q is not None and not self._quote_matches_target(q, analysis_target):
                 raise ValueError("Realtime provider returned another target")
             if q is not None and q.has_basic_data():
+                if getattr(q, "source", None) == RealtimeSource.STOOQ and fetcher.name == "YfinanceFetcher":
+                    record_provider_run(
+                        data_type="realtime_quote", provider=fetcher.name, operation="get_realtime_quote",
+                        success=False, error_type="fallback", error_message="Yahoo quote unavailable",
+                        fallback_to="Stooq", record_count=0,
+                    )
+                    record_provider_run(
+                        data_type="realtime_quote", provider="Stooq", operation="get_realtime_quote",
+                        success=True, fallback_from=fetcher.name, record_count=1,
+                    )
+                    return q
                 record_provider_run(
                     data_type="realtime_quote",
                     provider=fetcher.name,
@@ -2940,7 +2953,7 @@ class DataFetcherManager:
                 error_type=error_type,
                 error_message=error_reason,
             )
-            logger.debug(f"[实时行情] {stock_code} {fetcher_name} 获取失败: {e}")
+            logger.debug("[实时行情] %s %s 获取失败: %s", stock_code, fetcher_name, error_reason)
         return None
 
     def _supplement_quote(self, stock_code: str, primary_quote, fetcher_name: str, **kw):

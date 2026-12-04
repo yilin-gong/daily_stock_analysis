@@ -66,6 +66,7 @@ class AlertRuleSources(BaseModel):
 
 
 class AlertRuleListResponse(BaseModel):
+    monitor_status: Optional[Literal["running", "stopped", "disabled"]] = None
     items: List[AlertRuleItem] = Field(default_factory=list)
     total: int
     page: int
@@ -94,6 +95,7 @@ class AlertRuleTestResponse(BaseModel):
     status: DryRunStatusValue
     triggered: bool
     observed_value: Optional[Any] = None
+    data_timestamp: Optional[str] = None
     message: str
     evaluated_count: int = 0
     triggered_count: int = 0

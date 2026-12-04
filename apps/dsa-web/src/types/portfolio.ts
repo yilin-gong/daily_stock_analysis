@@ -128,9 +128,11 @@ export type PortfolioDrawdownUnavailableReason =
   | 'insufficient_points'
   | 'missing_prices'
   | 'missing_fx'
-  | 'stale_fx';
+  | 'stale_fx'
+  | 'nonpositive_equity';
 
 export interface PortfolioDrawdownBlock {
+  method?: 'cashflow_adjusted_end_of_period';
   seriesPoints: number;
   maxDrawdownPct: number;
   currentDrawdownPct: number;
@@ -179,6 +181,8 @@ export interface PortfolioRiskResponse {
   currency: string;
   thresholds: Record<string, number>;
   concentration: {
+    coverageComplete?: boolean;
+    unavailableReason?: 'incomplete_valuation' | 'no_positions' | null;
     totalMarketValue: number;
     topWeightPct: number;
     alert: boolean;

@@ -2149,6 +2149,15 @@ class SystemConfigService:
             except Exception as exc:  # pragma: no cover - defensive branch
                 logger.error("Runtime scheduler reconcile failed: %s", exc, exc_info=True)
                 warnings.append("Configuration updated but runtime scheduler reconcile failed")
+        elif self._runtime_scheduler is not None and submitted_keys & {
+            "AGENT_EVENT_MONITOR_ENABLED",
+            "AGENT_EVENT_MONITOR_INTERVAL_MINUTES",
+        }:
+            try:
+                self._runtime_scheduler.reconcile_background_tasks_from_config()
+            except Exception as exc:  # pragma: no cover - defensive branch
+                logger.error("Alert monitor reconcile failed: %s", exc, exc_info=True)
+                warnings.append("Configuration updated but alert monitor reconcile failed")
 
         return {
             "success": True,

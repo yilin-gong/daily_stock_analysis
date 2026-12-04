@@ -125,6 +125,7 @@ const ChatPage: React.FC = () => {
   const sendToastTimerRef = useRef<number | null>(null);
   const followUpHydrationTokenRef = useRef(0);
   const followUpContextRef = useRef<ChatFollowUpContext | null>(null);
+  const draftEditedRef = useRef(false);
   const shouldStickToBottomRef = useRef(true);
   const pendingScrollBehaviorRef = useRef<ScrollBehavior>('auto');
   const agentStatusRequestIdRef = useRef(0);
@@ -429,7 +430,10 @@ const ChatPage: React.FC = () => {
 
   const availableSkillIds = new Set(skills.map((skill) => skill.id));
   const isCodexCli = agentStatus?.backend === 'codex_cli';
-  const quickQuestions = isCodexCli
+  const useUsExamples = isCodexCli || import.meta.env.VITE_DSA_DEFAULT_MARKET === 'us';
+  const emptyDescription = isCodexCli ? 'chat.emptyDescriptionCodexCli'
+    : useUsExamples ? 'chat.emptyDescriptionUs' : 'chat.emptyDescriptionDefault';
+  const quickQuestions = useUsExamples
     ? [
         { label: t('chat.quickUsNews'), skill: null, stockContext: { stock_code: 'AAPL', stock_name: 'Apple' } },
         { label: t('chat.quickUsEarnings'), skill: null, stockContext: { stock_code: 'NVDA', stock_name: 'NVIDIA' } },
@@ -483,7 +487,9 @@ const ChatPage: React.FC = () => {
   }, [selectedSkillIds, setSelectedSkillIds]);
 
   const handleStartNewChat = useCallback(() => {
+    followUpHydrationTokenRef.current += 1;
     followUpContextRef.current = null;
+    setIsFollowUpContextLoading(false);
     requestScrollToBottom('auto');
     useAgentChatStore.getState().startNewChat();
     setSidebarOpen(false);
@@ -494,7 +500,9 @@ const ChatPage: React.FC = () => {
       setSidebarOpen(false);
       return;
     }
+    followUpHydrationTokenRef.current += 1;
     followUpContextRef.current = null;
+    setIsFollowUpContextLoading(false);
     requestScrollToBottom('auto');
     switchSession(targetSessionId);
     setSidebarOpen(false);
@@ -553,7 +561,7 @@ const ChatPage: React.FC = () => {
     }
 
     const hydrationToken = ++followUpHydrationTokenRef.current;
-    setInput(buildFollowUpPrompt(stock, name));
+    if (!draftEditedRef.current) setInput(buildFollowUpPrompt(stock, name));
     followUpContextRef.current = {
       stock_code: stock,
       stock_name: name,
@@ -588,6 +596,7 @@ const ChatPage: React.FC = () => {
       const msgText = (overrideMessage ?? input).trim();
       if (!msgText || loading || !agentAvailable || !agentStatus) return;
       if (overrideMessage !== undefined) {
+        draftEditedRef.current = true;
         setInput(msgText);
       }
       const requestedSkillIds = overrideSkillIds ?? sessionSelectedSkillIds;
@@ -614,6 +623,7 @@ const ChatPage: React.FC = () => {
           followUpHydrationTokenRef.current += 1;
           followUpContextRef.current = null;
           setIsFollowUpContextLoading(false);
+          draftEditedRef.current = false;
           setInput('');
           setMobileSkillPickerOpen(false);
           requestScrollToBottom('smooth');
@@ -695,6 +705,7 @@ const ChatPage: React.FC = () => {
   const getCurrentStage = (steps: ProgressStep[]): string => {
     if (steps.length === 0) return t('chat.progressConnecting');
     const last = steps[steps.length - 1];
+    if (last.type === 'accepted') return t(last.backend === 'codex_cli' ? 'chat.progressAcceptedCodex' : 'chat.progressWorking');
     if (last.type === 'thinking') return last.message || t('chat.progressThinking');
     if (last.type === 'tool_start')
       return `${last.display_name || last.tool}...`;
@@ -721,7 +732,7 @@ const ChatPage: React.FC = () => {
       (sum, s) => sum + (s.duration || 0),
       0,
     );
-    const summary = t('chat.toolCallSummary', { count: toolSteps.length, duration: totalDuration.toFixed(1) });
+    const showToolSummary = toolSteps.length > 0 && msg.metrics?.tool_call_count === undefined;
 
     return (
       <button
@@ -744,8 +755,14 @@ const ChatPage: React.FC = () => {
         </svg>
         <span className="flex items-center gap-1.5">
           <span className="opacity-60">{t('chat.thinkingDetails')}</span>
-          <span className="text-muted-text/50">·</span>
-          <span className="opacity-50">{summary}</span>
+          {showToolSummary && (
+            <>
+              <span className="text-muted-text/50">·</span>
+              <span className="opacity-50">
+                {t('chat.toolCallSummary', { count: toolSteps.length, duration: totalDuration.toFixed(1) })}
+              </span>
+            </>
+          )}
         </span>
       </button>
     );
@@ -1147,7 +1164,7 @@ const ChatPage: React.FC = () => {
               <div className="flex h-full items-center justify-center">
                 <EmptyState
                   title={t('chat.emptyTitle')}
-                  description={t(isCodexCli ? 'chat.emptyDescriptionCodexCli' : 'chat.emptyDescriptionDefault')}
+                  description={t(emptyDescription)}
                   className="max-w-2xl border-dashed bg-card/55"
                   icon={(
                     <svg
@@ -1188,7 +1205,9 @@ const ChatPage: React.FC = () => {
               className={messages.length > 0 ? 'space-y-6' : 'sr-only'}
             >
               {messages.map((msg) => {
-                const skillLabel = getMessageSkillLabel(msg);
+                const skillLabel = msg.backend === 'codex_cli' ? '' : getMessageSkillLabel(msg);
+                const metrics = msg.backend === 'litellm' ? msg.metrics : undefined;
+                const serverTime = metrics?.wall_time_ms;
                 return (
                 <div
                   key={msg.id}
@@ -1232,6 +1251,23 @@ const ChatPage: React.FC = () => {
                               : msg.backend === 'codex_cli' ? 'chat.codexCliBackendBadge' : 'chat.defaultBackendBadge')}
                           </Badge>
                         ) : null}
+                        {msg.backend === 'codex_cli' && msg.cliInvocationCount !== undefined ? (
+                          <Badge size="sm">{t('chat.cliInvocationCount', { count: msg.cliInvocationCount })}</Badge>
+                        ) : null}
+                        {metrics?.stage_count !== undefined && (
+                          <Badge size="sm">{t('chat.stageCount', { count: metrics.stage_count })}</Badge>
+                        )}
+                        {metrics?.model_call_count !== undefined && (
+                          <Badge size="sm">{t('chat.modelCallCount', { count: metrics.model_call_count })}</Badge>
+                        )}
+                        {metrics?.tool_call_count !== undefined && (
+                          <Badge size="sm">{t('chat.toolInvocationCount', { count: metrics.tool_call_count })}</Badge>
+                        )}
+                        {serverTime !== undefined && (
+                          <Badge size="sm">{serverTime < 1000
+                            ? t('chat.serverTimeMs', { time: serverTime })
+                            : t('chat.serverTimeSeconds', { time: (serverTime / 1000).toFixed(1) })}</Badge>
+                        )}
                       </div>
                     )}
                     {msg.role === 'assistant' && renderThinkingBlock(msg)}
@@ -1543,10 +1579,13 @@ const ChatPage: React.FC = () => {
               <div className="flex items-end gap-3">
                 <textarea
                   value={input}
-                  onChange={(e) => setInput(e.target.value)}
+                  onChange={(event) => {
+                    draftEditedRef.current = true;
+                    setInput(event.target.value);
+                  }}
                   onKeyDown={handleKeyDown}
                   aria-label={t('chat.composerLabel')}
-                  placeholder={t(isCodexCli ? 'chat.composerPlaceholderCodexCli' : 'chat.composerPlaceholder')}
+                  placeholder={t(useUsExamples ? 'chat.composerPlaceholderUs' : 'chat.composerPlaceholder')}
                   disabled={loading || !agentAvailable}
                   rows={1}
                   className="input-surface input-focus-glow flex-1 min-h-[44px] max-h-[200px] rounded-xl border bg-transparent px-4 py-2.5 text-sm transition-all focus:outline-none resize-none disabled:cursor-not-allowed disabled:opacity-60"

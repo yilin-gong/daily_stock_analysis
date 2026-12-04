@@ -106,6 +106,16 @@ describe('US volume profile in a stock report', () => {
     expect(panel.getByRole('table', { name: title })).toBeInTheDocument();
   });
 
+  it('distinguishes requested and provider-reported models when both were recorded', () => {
+    const data = toCamelCase<AnalysisReport>({
+      ...stockReport,
+      meta: { ...stockReport.meta, requested_model: 'requested-alias', response_model: 'reported-snapshot' },
+    });
+    render(<ReportSummary data={data} isHistory />);
+    expect(screen.getByText('请求的模型').nextElementSibling).toHaveTextContent('requested-alias');
+    expect(screen.getByText('服务端返回的模型').nextElementSibling).toHaveTextContent('reported-snapshot');
+  });
+
   it('preserves legacy reports that have no profile snapshot', () => {
     const data = toCamelCase<AnalysisReport>(stockReport);
     render(<ReportSummary data={data} isHistory />);

@@ -11,7 +11,7 @@ import subprocess
 import threading
 import _thread
 import time
-from datetime import datetime
+from datetime import datetime, timezone
 from functools import partial
 from queue import Empty
 from types import SimpleNamespace
@@ -29,6 +29,7 @@ RUNTIME_SCHEDULER_ARGS_ENV = "DSA_RUNTIME_SCHEDULER_ARGS"
 RUNTIME_SCHEDULER_TIMEOUT_ENV = "DSA_RUNTIME_SCHEDULER_TIMEOUT_SECONDS"
 DEFAULT_RUNTIME_SCHEDULER_TIMEOUT_SECONDS = 45 * 60
 _RUNTIME_ANALYSIS_LOCK = threading.Lock()
+_ALERT_MONITOR_RUN_LOCK = threading.Lock()
 SCHEDULE_ARGS_OVERRIDE_KEYS = {
     "no_notify",
     "no_market_review",
@@ -230,7 +231,12 @@ def build_agent_event_monitor_background_tasks(
         return []
 
     def event_monitor_task() -> None:
-        stats = alert_worker.run_once()
+        if not _ALERT_MONITOR_RUN_LOCK.acquire(blocking=False):
+            return
+        try:
+            stats = alert_worker.run_once()
+        finally:
+            _ALERT_MONITOR_RUN_LOCK.release()
         triggered_count = stats.get("triggered", 0)
         if triggered_count:
             logger.info("[EventMonitor] triggered %d alert(s)", triggered_count)
@@ -318,7 +324,7 @@ class RuntimeSchedulerService:
         return _reload_runtime_config()
 
     def _record_analysis_busy_skip(self) -> None:
-        self._last_skipped_at = datetime.now().isoformat()
+        self._last_skipped_at = datetime.now(timezone.utc).isoformat()
         self._last_skip_reason = "analysis_already_running"
         logger.warning("Runtime scheduler skipped run: analysis already running")
 
@@ -334,17 +340,17 @@ class RuntimeSchedulerService:
                 from main import run_scheduled_analysis
 
                 runner = run_scheduled_analysis
-            self._last_run_at = datetime.now().isoformat()
+            self._last_run_at = datetime.now(timezone.utc).isoformat()
             args = self._make_schedule_args()
             args._scheduled_for = scheduled_for
             result = runner(config, args, stock_codes)
             if result is False:
                 raise RuntimeError("runtime scheduled analysis reported failure")
-            self._last_success_at = datetime.now().isoformat()
+            self._last_success_at = datetime.now(timezone.utc).isoformat()
             self._last_error = None
             return True
         except ScheduledAnalysisSkipped:
-            self._last_skipped_at = datetime.now().isoformat()
+            self._last_skipped_at = datetime.now(timezone.utc).isoformat()
             self._last_skip_reason = "scheduled_occurrence_already_claimed"
             self._last_error = None
             logger.info("Runtime scheduler skipped already claimed occurrence %s", scheduled_for)
@@ -515,7 +521,7 @@ class RuntimeSchedulerService:
                     return
                 process.start()
                 self._analysis_process = process
-                self._last_run_at = run_started_at.isoformat()
+                self._last_run_at = run_started_at.astimezone(timezone.utc).isoformat()
 
             result = None
             deadline = time.monotonic() + timeout
@@ -575,11 +581,11 @@ class RuntimeSchedulerService:
                 if generation != self._analysis_generation:
                     return
                 if result.get("skipped"):
-                    self._last_skipped_at = datetime.now().isoformat()
+                    self._last_skipped_at = datetime.now(timezone.utc).isoformat()
                     self._last_skip_reason = result["skipped"]
                     self._last_error = None
                 elif result.get("success"):
-                    self._last_success_at = datetime.now().isoformat()
+                    self._last_success_at = datetime.now(timezone.utc).isoformat()
                     self._last_error = None
                 else:
                     self._last_error = result.get("error") or "runtime scheduled analysis failed"
@@ -701,11 +707,14 @@ class RuntimeSchedulerService:
                 self.stop()
                 return
             config = self._config_provider()
-            if not self._is_schedule_enabled(config):
-                self.stop()
-                return
+            analysis_enabled = self._is_schedule_enabled(config)
             background_tasks = self._current_background_tasks(config)
-            self.stop()
+            if not analysis_enabled and not background_tasks:
+                if self._scheduler is not None:
+                    self.stop()
+                return
+            if self._scheduler is not None:
+                self.stop()
             with self._analysis_process_lock:
                 generation = self._analysis_generation
             scheduled_analysis = partial(
@@ -723,12 +732,10 @@ class RuntimeSchedulerService:
                 register_signals=False,
                 pass_scheduled_for=True,
             )
-            if run_immediately and self._run_immediately_in_background:
-                scheduler.set_daily_task(scheduled_analysis, run_immediately=False)
-            else:
+            if analysis_enabled:
                 scheduler.set_daily_task(
                     scheduled_analysis,
-                    run_immediately=run_immediately,
+                    run_immediately=run_immediately and not self._run_immediately_in_background,
                 )
             for entry in background_tasks:
                 scheduler.add_background_task(
@@ -737,7 +744,7 @@ class RuntimeSchedulerService:
                     run_immediately=entry.get("run_immediately", False),
                     name=entry.get("name"),
                 )
-            if run_immediately and self._run_immediately_in_background:
+            if analysis_enabled and run_immediately and self._run_immediately_in_background:
                 self._run_in_background_thread(scheduled_analysis)
             thread = threading.Thread(
                 target=scheduler.run,
@@ -746,7 +753,7 @@ class RuntimeSchedulerService:
             )
             self._scheduler = scheduler
             self._thread = thread
-            self._enabled = True
+            self._enabled = analysis_enabled
             thread.start()
 
     def stop(self) -> None:
@@ -774,11 +781,22 @@ class RuntimeSchedulerService:
         if not self._owns_schedule:
             self.stop()
             return
-        config = self._config_provider()
-        if self._is_schedule_enabled(config):
-            self.start(run_immediately=run_immediately)
-        else:
-            self.stop()
+        self.start(run_immediately=run_immediately)
+
+    def reconcile_background_tasks_from_config(self) -> None:
+        """Reload monitoring settings without interrupting running analysis."""
+        with self._lock:
+            if not self._owns_schedule:
+                return
+            scheduler = self._scheduler
+            if scheduler is None or self._thread is None or not self._thread.is_alive():
+                self.start()
+                return
+            entries = self._current_background_tasks(self._config_provider())
+            if not self._enabled and not entries and not self._run_lock.locked():
+                self.stop()
+                return
+            scheduler.reconcile_background_tasks(entries)
 
     def run_now(self) -> Dict[str, Any]:
         if not self._start_analysis_watchdog():
@@ -795,8 +813,7 @@ class RuntimeSchedulerService:
             scheduler = self._scheduler
             thread = self._thread
             if (
-                not self._enabled
-                or scheduler is None
+                scheduler is None
                 or thread is None
                 or not thread.is_alive()
             ):
@@ -811,7 +828,7 @@ class RuntimeSchedulerService:
         jobs = scheduler.schedule.get_jobs() if scheduler is not None else []
         next_run = None
         if jobs:
-            next_run = min(job.next_run for job in jobs).isoformat()
+            next_run = min(job.next_run for job in jobs).astimezone().isoformat()
         if scheduler is not None:
             schedule_times = list(getattr(scheduler, "schedule_times", []))
         else:
@@ -824,6 +841,8 @@ class RuntimeSchedulerService:
             "enabled": self._enabled,
             "running": running,
             "schedule_times": schedule_times,
+            "time_zone": os.getenv("TZ") or datetime.now().astimezone().tzname(),
+            "alert_monitor_active": self.is_background_task_active("agent_event_monitor"),
             "next_run_at": next_run,
             "last_run_at": self._last_run_at,
             "last_success_at": self._last_success_at,

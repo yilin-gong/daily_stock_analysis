@@ -42,10 +42,13 @@ export const ReportSummary: React.FC<ReportSummaryProps> = ({
   const { meta, summary, strategy, details } = report;
   const reportLanguage = normalizeReportLanguage(meta.reportLanguage);
   const text = getReportText(reportLanguage);
-  const modelUsed = (meta.modelUsed || '').trim();
-  const shouldShowModel = Boolean(
-    modelUsed && !['unknown', 'error', 'none', 'null', 'n/a'].includes(modelUsed.toLowerCase()),
-  );
+  const modelLabels = [
+    [text.requestedModel, meta.requestedModel],
+    [text.responseModel, meta.responseModel],
+  ].filter(([, value]) => value?.trim());
+  if (modelLabels.length === 0 && meta.modelUsed?.trim() && !/^(unknown|error|none|null|n\/a)$/i.test(meta.modelUsed.trim())) {
+    modelLabels.push([text.analysisModel, meta.modelUsed]);
+  }
 
   if (meta.reportType === 'market_review') {
     return (
@@ -73,7 +76,7 @@ export const ReportSummary: React.FC<ReportSummaryProps> = ({
       <ReportStrategy strategy={strategy} language={reportLanguage} />
 
       {/* 资讯区 */}
-      <ReportNews recordId={recordId} limit={8} language={reportLanguage} />
+      <ReportNews recordId={recordId} limit={8} language={reportLanguage} searchStatus={details?.newsSearchStatus} />
 
       {details?.usVolumeProfile ? (
         <ReportUsVolumeProfile profile={details.usVolumeProfile} language={reportLanguage} />
@@ -98,10 +101,15 @@ export const ReportSummary: React.FC<ReportSummaryProps> = ({
       <ReportDetails details={details} recordId={recordId} language={reportLanguage} />
 
       {/* 分析模型标记（Issue #528）— 报告末尾 */}
-      {shouldShowModel && (
-        <p className="px-1 text-xs text-muted-text">
-          {text.analysisModel}: {modelUsed}
-        </p>
+      {modelLabels.length > 0 && (
+        <dl className="flex flex-wrap gap-x-5 gap-y-1 px-1 text-xs text-muted-text">
+          {modelLabels.map(([label, value]) => (
+            <div key={label} className="flex gap-2">
+              <dt>{label}</dt>
+              <dd className="break-all">{value}</dd>
+            </div>
+          ))}
+        </dl>
       )}
     </div>
   );

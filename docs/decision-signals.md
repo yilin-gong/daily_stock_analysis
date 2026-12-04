@@ -79,6 +79,8 @@ Web 展示必须把这些 wire value 映射为当前 UI 语言的用户可读标
 
 这些接口继承现有 `/api/v1/*` 管理员鉴权；`ADMIN_AUTH_ENABLED=true` 时需要有效管理员会话 Cookie。
 
+当前后验引擎版本为 `decision-signal-v2`。运行复盘会逐批重新评估旧信号，旧结果保留。可在 `/outcomes` 或 `/outcomes/stats` 的查询参数中传入 `engine_version=decision-signal-v1` 查看旧版本。美股复盘只使用实际已收盘交易日，并使用同一批次的 Yahoo Finance 复权价格。价格缺失或复权口径无法确认的结果可以重试。
+
 ## 决策风格历史表现
 
 #1758 在现有 `GET /api/v1/decision-signals/outcomes/stats` 响应中追加 `profile_calibration`，没有新增 endpoint、数据库表、配置项或行情请求。旧的全局统计字段和八类单维 breakdown 保持原口径；一条样本仍是一条 `(signal_id, horizon, engine_version)` outcome 记录，同一信号的不同复盘周期会分别计数，不能理解成独立信号数量。
@@ -98,12 +100,12 @@ Web 展示必须把这些 wire value 映射为当前 UI 语言的用户可读标
 - `profile_source` 读取关联信号的当前 metadata，只接受 `auto_default`、`backfill_defaulted`、`legacy_unknown`、`user_selected`，其他情况归入 `unknown`。这是当前归因而非 outcome 时点快照，metadata 被合法替换后统计归属可能变化。
 - `action`、`horizon`、`market_phase`、`data_quality_level` 读取 outcome 已冻结字段。新建 outcome 时 data quality 优先使用 `data_quality_summary` 的显式 level；summary 缺失或有效 JSON 中没有显式 level 时，才使用规范化后的 `metadata.data_quality_level`。已存在的 outcome 不会被这项读取规则静默重写。
 
-每个 bucket 独立使用 `completed >= 30` 的门槛，父 bucket、全局样本或其他 sibling bucket 都不能解锁它。样本不足时 counts 仍返回，但 `hit_rate_pct`、`avg_stock_return_pct`、`miss_rate_pct`、`unable_rate_pct`、`max_adverse_excursion_pct` 全部为 `null`；Web 只展示样本量和“样本不足，仅供观察。”。样本充足时：
+每个 bucket 独立使用 `directional_sample_size >= 30` 的门槛。对同一标的，按时间选择互不重叠的复盘区间。同一标的、同一锚点的多个报告取最早保存的报告，再选择最短的复盘周期。中性、未完成和无法评估的区间不计入 `directional_sample_size`。样本不足时仍返回原始记录计数，`hit_rate_pct`、`avg_stock_return_pct`、`miss_rate_pct`、`unable_rate_pct`、`max_adverse_excursion_pct` 为 `null`。页面显示样本量和“样本不足，仅供观察。”。
 
-- 命中率为 `hit / (hit + miss)`，未命中率为 `miss / (hit + miss)`，neutral 不进入这两个分母。
-- 无法评估率为 `unable / total`。
-- 标的平均区间涨跌沿用已有 completed outcome 的 `stock_return_pct` 平均值，不代表策略或组合收益。
-- 最大不利波动只使用 outcome 已保存的价格。`buy/add/hold/watch/alert` 按 `(start_price - min_low) / start_price`，`sell/reduce/avoid` 按 `(max_high - start_price) / start_price`，结果不小于 0；价格缺失、非有限或起始价非正时该行不可计算。Bucket 返回可计算行中的最大值；没有可计算行时为 `null`，不会为补齐指标读取行情。
+- 命中率及未命中率分别以选中区间的命中次数和未命中次数为分子，分母均为 `directional_sample_size`。
+- 无法评估率按原始记录计算 `unable / total`。
+- 标的平均区间涨跌为选中且已完成的区间 `stock_return_pct` 平均值，表示标的价格变化。
+- 最大不利波动使用选中且已完成的区间所保存的价格。`buy/add/hold/watch/alert` 按 `(start_price - min_low) / start_price`，`sell/reduce/avoid` 按 `(max_high - start_price) / start_price`，结果不小于 0。价格缺失、非有限或起始价非正时该行不可计算。Bucket 返回可计算行中的最大值。没有可计算行时为 `null`。
 
 Web 在原有“信号表现统计”卡片内提供“保守 / 均衡 / 进取”三个用户入口，固定默认选择均衡，并只提供“按建议动作”和“按复盘周期”两个细分视图。它不排名、不推荐风格，也不增加请求、路由、导航或设置项；旧后端没有 `profile_calibration` 时仍显示原统计卡片。
 

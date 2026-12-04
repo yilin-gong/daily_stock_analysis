@@ -138,7 +138,7 @@ class AlertRepository:
                 "create_trigger_if_absent requires triggered status, rule_id, and data_timestamp"
             )
 
-        with self.db.get_session() as session:
+        def _write(session):
             query = select(AlertTriggerRecord).where(
                 AlertTriggerRecord.rule_id == rule_id,
                 AlertTriggerRecord.target == fields.get("target"),
@@ -155,13 +155,16 @@ class AlertRepository:
                 query.order_by(AlertTriggerRecord.id.asc()).limit(1)
             ).scalar_one_or_none()
             if existing is not None:
+                session.expunge(existing)
                 return existing, False
 
             row = AlertTriggerRecord(**fields)
             session.add(row)
-            session.commit()
-            session.refresh(row)
+            session.flush()
+            session.expunge(row)
             return row, True
+
+        return self.db._run_write_transaction("deduplicate alert trigger", _write)
 
     @staticmethod
     def _validate_trigger_fields(fields: Dict[str, Any]) -> None:

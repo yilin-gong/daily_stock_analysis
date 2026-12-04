@@ -291,7 +291,7 @@ describe('DataCenterPage', () => {
     getOverview.mockResolvedValueOnce(overview).mockRejectedValueOnce(new Error('offline'));
     render(<MemoryRouter><DataCenterPage /></MemoryRouter>);
     expect(await screen.findByRole('article', { name: '行情快照' })).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: '刷新' }));
+    fireEvent.click(screen.getByRole('button', { name: '刷新状态快照' }));
     expect(await screen.findByText('刷新失败，仍显示上次成功的快照。')).toBeInTheDocument();
     expect(screen.getByRole('article', { name: '行情快照' })).toBeInTheDocument();
     expect(screen.getByRole('region', { name: '数据集质量' })).toBeVisible();

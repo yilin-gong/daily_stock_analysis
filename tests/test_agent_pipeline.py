@@ -3062,7 +3062,7 @@ class TestAgentConstructionChain(unittest.TestCase):
 
         adapter._call_litellm_model = MagicMock(side_effect=fake_call)
 
-        with patch("src.agent.llm_adapter.time.time", side_effect=[0.0, 0.0, 7.0, 7.0]):
+        with patch("src.agent.llm_adapter.time.monotonic", side_effect=[0.0, 0.0, 7.0, 7.0]):
             result = adapter.call_completion(
                 messages=[{"role": "user", "content": "hi"}],
                 tools=[],
@@ -3116,7 +3116,7 @@ class TestAgentConstructionChain(unittest.TestCase):
 
         with patch("src.agent.llm_adapter.litellm.RateLimitError", FakeRateLimitError), \
              patch("src.agent.llm_adapter.logger.warning"), \
-             patch("src.agent.llm_adapter.time.time", side_effect=fake_time), \
+             patch("src.agent.llm_adapter.time.monotonic", side_effect=fake_time), \
              patch("src.agent.llm_adapter.time.sleep", side_effect=fake_sleep) as mock_sleep:
             result = adapter.call_completion(
                 messages=[{"role": "user", "content": "hi"}],

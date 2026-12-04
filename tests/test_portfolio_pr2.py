@@ -787,7 +787,7 @@ class PortfolioPr2TestCase(unittest.TestCase):
         with patch.object(PortfolioService, "_fetch_fx_rate_from_yfinance", side_effect=AssertionError("should not call")):
             self.service.get_portfolio_snapshot(account_id=aid, as_of=date(2026, 1, 1), cost_method="fifo")
 
-    def test_fx_refresh_fallback_marks_stale(self) -> None:
+    def test_fx_refresh_fallback_keeps_actual_quote_date(self) -> None:
         account = self.service.create_account(name="US", broker="Demo", market="us", base_currency="CNY")
         aid = account["id"]
         self.service.record_cash_ledger(
@@ -818,8 +818,35 @@ class PortfolioPr2TestCase(unittest.TestCase):
             as_of=date(2026, 1, 2),
         )
         self.assertIsNotNone(latest)
-        self.assertTrue(bool(latest.is_stale))
+        self.assertEqual(latest.rate_date, date(2026, 1, 1))
+        self.assertFalse(bool(latest.is_stale))
         self.assertAlmostEqual(float(latest.rate), 7.0, places=6)
+
+    def test_fx_conversion_marks_old_vendor_rates_and_prefers_fresh_inverse(self) -> None:
+        repo = self.service.repo
+        query_date = date(2026, 1, 5)
+        repo.save_fx_rate(from_currency="USD", to_currency="CNY", rate_date=date(2024, 1, 5),
+                          rate=7, source="yfinance", is_stale=False)
+        args = dict(amount=100, from_currency="USD", to_currency="CNY", as_of_date=query_date)
+        self.assertEqual(self.service.convert_amount(**args), (700.0, True, "direct_rate"))
+        repo.save_fx_rate(from_currency="CNY", to_currency="USD", rate_date=date(2026, 1, 2),
+                          rate=0.125, source="yfinance", is_stale=False)
+        repo.save_fx_rate(from_currency="USD", to_currency="CNY", rate_date=date(2026, 1, 6),
+                          rate=10, source="yfinance", is_stale=False)
+        self.assertEqual(self.service.convert_amount(**args), (800.0, False, "inverse_rate"))
+
+    def test_fx_refresh_uses_actual_quote_day_from_vendor(self) -> None:
+        account_id = self.service.create_account(name="FX", broker=None, market="us", base_currency="CNY")["id"]
+        self.service.record_cash_ledger(account_id=account_id, event_date=date(2026, 1, 2), direction="in",
+                                        amount=100, currency="USD")
+        sample = pd.DataFrame({"Close": [7.1, 8.0]}, index=pd.to_datetime(["2026-01-02", "2026-01-06"]))
+        with patch("src.services.portfolio_service.yf") as provider:
+            provider.Ticker.return_value.history.return_value = sample
+            result = self.service.refresh_fx_rates(account_id=account_id, as_of=date(2026, 1, 5))
+        saved = self.service.repo.get_latest_fx_rate(from_currency="USD", to_currency="CNY", as_of=date(2026, 1, 5))
+        self.assertEqual(result["updated_count"], 1)
+        self.assertEqual(saved.rate_date, date(2026, 1, 2))
+        self.assertAlmostEqual(saved.rate, 7.1)
 
     def test_fx_refresh_disabled_returns_real_pair_count_without_fetching(self) -> None:
         account = self.service.create_account(name="US", broker="Demo", market="us", base_currency="CNY")
@@ -848,6 +875,51 @@ class PortfolioPr2TestCase(unittest.TestCase):
         self.assertEqual(summary["error_count"], 0)
         get_config_mock.assert_called_once()
         save_fx_rate_mock.assert_not_called()
+
+    def test_historical_get_preserves_and_uses_verified_saved_close(self) -> None:
+        from src.services.portfolio_market_quotes import UsPortfolioPrice
+
+        day = date(2026, 1, 5)
+        account_id = self.service.create_account(name="Historical", broker=None, market="us", base_currency="USD")["id"]
+        self.service.record_cash_ledger(account_id=account_id, event_date=day, direction="in", amount=1000, currency="USD")
+        self.service.record_trade(account_id=account_id, trade_date=day, symbol="AAPL", side="buy",
+                                  quantity=1, price=100, market="us", currency="USD")
+        self.service.get_portfolio_snapshot(
+            account_id=account_id, as_of=day, snapshot_only=True,
+            historical_us_prices={"AAPL": UsPortfolioPrice(99, day, "history_close", "yfinance", False)},
+        )
+        args = dict(account_id=account_id, snapshot_date=day, cost_method="fifo")
+        before = self.service.repo.get_daily_snapshot(**args)
+
+        response = self.client.get("/api/v1/portfolio/snapshot", params={"account_id": account_id, "as_of": day.isoformat()})
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["total_equity"], 999)
+        after = self.service.repo.get_daily_snapshot(**args)
+        self.assertEqual(after.payload, before.payload)
+        self.assertEqual(after.updated_at, before.updated_at)
+
+    def test_concentration_alert_waits_for_complete_pricing(self) -> None:
+        account_id = self.service.create_account(name="Risk", broker=None, market="cn", base_currency="CNY")["id"]
+        day = date(2026, 1, 5)
+        symbols = ("600519", "000001", "600000", "601318")
+        for symbol in symbols:
+            self.service.record_trade(account_id=account_id, trade_date=day, symbol=symbol, side="buy",
+                                      quantity=1, price=100, market="cn", currency="CNY")
+        self._save_close(symbols[0], day, 100)
+        partial = self.risk_service.get_risk_report(account_id=account_id, as_of=day)["concentration"]
+        self.assertEqual(partial["top_weight_pct"], 100)
+        self.assertFalse(partial["alert"])
+        self.assertFalse(partial["top_positions"][0]["is_alert"])
+        self.assertFalse(partial["coverage_complete"])
+        self.assertEqual(partial["unavailable_reason"], "incomplete_valuation")
+
+        for symbol in symbols[1:]:
+            self._save_close(symbol, day, 100)
+        complete = self.risk_service.get_risk_report(account_id=account_id, as_of=day)["concentration"]
+        self.assertEqual(complete["top_weight_pct"], 25)
+        self.assertFalse(complete["alert"])
+        self.assertTrue(complete["coverage_complete"])
 
     def test_fx_refresh_disabled_skips_invalid_currency_rows(self) -> None:
         account = self.service.create_account(name="US", broker="Demo", market="us", base_currency="CNY")

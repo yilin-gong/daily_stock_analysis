@@ -156,6 +156,9 @@ export const DecisionSignalProfileCalibration: React.FC<Props> = ({ calibration 
               completed: selectedProfileBucket?.completed ?? 0,
               total: selectedProfileBucket?.total ?? 0,
             })}
+            {selectedProfileBucket?.directionalSampleSize != null ? ` · ${t('decisionSignals.profileCalibrationDirectionalSamples', {
+              count: selectedProfileBucket.directionalSampleSize,
+            })}` : null}
           </p>
         </div>
         {!selectedProfileBucket?.sampleSufficient ? (
@@ -221,6 +224,9 @@ export const DecisionSignalProfileCalibration: React.FC<Props> = ({ calibration 
                       completed: bucket.completed,
                       total: bucket.total,
                     })}
+                    {bucket.directionalSampleSize != null ? ` · ${t('decisionSignals.profileCalibrationDirectionalSamples', {
+                      count: bucket.directionalSampleSize,
+                    })}` : null}
                   </p>
                 </div>
                 {!bucket.sampleSufficient ? (

@@ -74,6 +74,8 @@ def _executor(result=None) -> MagicMock:
     backend.run.return_value = AgentRunResult(
         success=result.success, final_answer=result.content, backend=result.backend,
         error_message=result.error, error_code=result.error_code, messages=[],
+        diagnostics={"metrics": getattr(result, "metrics", {})},
+        total_steps=result.total_steps,
     )
     return MagicMock(wraps=AgentChatExecutor(
         backend=backend, config=_litellm_config(), context_llm_adapter=None,
@@ -454,6 +456,31 @@ def test_stream_prepares_and_persists_before_accepted_then_starts_backend() -> N
     assert first_event["session_state_version"] == 1 and first_event["session_generation"]
     assert first_event["active_stock_context"]["canonical_id"] == "AAPL"
     executor.execute_turn.assert_not_called()
+
+
+def test_sync_and_sse_report_distinct_observed_metrics_without_changing_total_steps() -> None:
+    metrics = {"stage_count": 3, "model_call_count": 5, "tool_call_count": 0, "wall_time_ms": 82}
+    result = _result(backend="litellm")
+    result.metrics = {**metrics, "unexpected_field": 123}
+    result.total_steps = 3
+    executor = _executor(result)
+
+    with (
+        patch("api.v1.endpoints.agent.get_config", return_value=_litellm_config()),
+        patch("api.v1.endpoints.agent._build_executor", return_value=executor),
+    ):
+        sync = asyncio.run(agent_endpoint.agent_chat(
+            agent_endpoint.ChatRequest(message="你好", session_id="metrics-sync"),
+            session_service=AgentChatSessionService(),
+        ))
+        events = asyncio.run(_collect_stream_events(
+            agent_endpoint.ChatRequest(message="你好", session_id="metrics-sse"),
+        ))
+
+    assert sync.metrics == metrics
+    assert [event["type"] for event in events] == ["accepted", "done"]
+    assert "metrics" not in events[0]
+    assert events[-1]["metrics"] == metrics and events[-1]["total_steps"] == 3
 
 
 def test_stream_forwards_normalized_skill_selection_to_prepare_turn() -> None:

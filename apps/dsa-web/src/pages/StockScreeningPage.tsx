@@ -1896,7 +1896,7 @@ const StockScreeningPage: React.FC = () => {
         <div className="mb-4 flex items-start justify-between gap-3">
           <div className="flex items-center gap-2 text-sm font-semibold text-foreground">
             <SlidersHorizontal className="h-4 w-4 text-cyan" />
-            {copy.run}
+            {market === 'us' ? copy.runUs : copy.run}
           </div>
           <span className="rounded-full border border-cyan/30 bg-cyan/10 px-3 py-1 text-xs font-semibold text-cyan">
             {selectedStrategyTag}
@@ -1974,7 +1974,7 @@ const StockScreeningPage: React.FC = () => {
             onClick={() => void handleSubmit()}
           >
             <Play className="h-4 w-4" />
-            {copy.run}
+            {market === 'us' ? copy.runUs : copy.run}
           </Button>
         </div>
 
@@ -2077,15 +2077,15 @@ const StockScreeningPage: React.FC = () => {
               <thead className="bg-surface text-left text-xs text-secondary-text">
                 <tr>
                   <th scope="col" className="hidden w-14 px-3 py-3 font-semibold xl:table-cell">#</th>
-                  <th scope="col" className="w-[30%] px-1.5 py-3 font-semibold sm:px-3 xl:w-auto">{copy.code}</th>
+                  <th scope="col" className="w-[28%] px-1.5 py-3 font-semibold sm:px-3 xl:w-auto">{copy.code}</th>
                   <th scope="col" className="hidden px-3 py-3 font-semibold xl:table-cell">{copy.industry}</th>
-                  <th scope="col" className="w-[29%] px-1.5 py-3 font-semibold sm:px-3 xl:w-auto">
+                  <th scope="col" className="w-[28%] px-1.5 py-3 font-semibold sm:px-3 xl:w-auto">
                     {isUsDailyResult ? copy.usAdjustedClose : market === 'us' ? copy.usPrice : copy.price}
                   </th>
-                  <th scope="col" className="px-1.5 py-3 font-semibold sm:px-3">{copy.score}</th>
+                  <th scope="col" className="w-[19%] whitespace-nowrap px-1.5 py-3 font-semibold sm:px-3 xl:w-auto">{copy.score}</th>
                   <th scope="col" className="hidden px-3 py-3 font-semibold xl:table-cell">{copy.rankingBasis}</th>
                   <th scope="col" className="hidden px-3 py-3 font-semibold xl:table-cell">{copy.risk}</th>
-                  <th scope="col" className="w-14 px-1.5 py-3 font-semibold sm:w-24 sm:px-3 xl:w-auto">{copy.details}</th>
+                  <th scope="col" className="w-[25%] px-1.5 py-3 font-semibold sm:px-3 xl:w-auto">{copy.details}</th>
                 </tr>
               </thead>
               <tbody>
@@ -2103,6 +2103,8 @@ const StockScreeningPage: React.FC = () => {
                   const dsaWarnings = item.dsaContext?.warnings || [];
                   const dsaNews = item.dsaNews || [];
                   const dsaEvents = item.dsaEvents || [];
+                  const riskWasSkipped = screenMeta.riskEnabled === false;
+                  const riskFlags = [...(item.riskFlags || []), ...(item.llmRisks || [])];
                   const detailId = `screening-detail-${item.rank}`;
                   const codeId = `${detailId}-stock`;
                   return (
@@ -2122,11 +2124,11 @@ const StockScreeningPage: React.FC = () => {
                             <span className="sr-only">{copy.change} </span>{formatCandidateChange(item.changePct)}
                           </span>
                         </td>
-                        <td className="px-1.5 py-3 text-xs font-bold text-cyan [overflow-wrap:anywhere] sm:px-3 sm:text-sm">{formatScore(item.score)}</td>
+                        <td className="whitespace-nowrap px-1.5 py-3 text-xs font-bold tabular-nums text-cyan sm:px-3 sm:text-sm">{formatScore(item.score)}</td>
                         <td className="hidden px-3 py-3 text-secondary-text xl:table-cell">{factorRanking ? copy.factorRanking : formatScore(item.llmScore)}</td>
                         <td className="hidden px-3 py-3 xl:table-cell">
-                          <span className={`rounded-lg px-2.5 py-1 text-xs font-semibold ${getRiskClassName(item.riskLevel)}`}>
-                            {getRiskLabel(language, item.riskLevel)}
+                          <span className={`rounded-lg px-2.5 py-1 text-xs font-semibold ${getRiskClassName(riskWasSkipped ? undefined : item.riskLevel)}`}>
+                            {riskWasSkipped ? copy.riskNotAssessed : getRiskLabel(language, item.riskLevel)}
                           </span>
                         </td>
                         <td className="px-1 py-1 sm:px-2">
@@ -2208,9 +2210,8 @@ const StockScreeningPage: React.FC = () => {
                                 <div>
                                   <p className="text-xs font-semibold text-secondary-text">{copy.riskFlags}</p>
                                   <p className="mt-1 text-sm text-foreground">
-                                    {[...(item.riskFlags || []), ...(item.llmRisks || [])].length
-                                      ? [...(item.riskFlags || []), ...(item.llmRisks || [])].join(language === 'en' ? ', ' : '，')
-                                      : copy.none}
+                                    {riskFlags.length ? riskFlags.join(language === 'en' ? ', ' : '，')
+                                      : riskWasSkipped ? copy.riskNotAssessed : copy.none}
                                   </p>
                                 </div>
                                 {item.riskSummary ? (

@@ -62,6 +62,7 @@ class AgentResult:
     # Optional whitelisted snapshots for multi-agent trajectory evaluation.
     # Single-agent callers continue to receive the historical empty list.
     stage_trajectories: List[Dict[str, Any]] = field(default_factory=list)
+    metrics: Dict[str, int] = field(default_factory=dict)
 
 
 # ============================================================
@@ -843,6 +844,7 @@ class AgentExecutor:
                 model=model_str,
                 error=None if dashboard else "Failed to parse dashboard JSON from agent response",
                 messages=loop_result.messages,
+                metrics=loop_result.metrics,
             )
 
         return AgentResult(
@@ -856,6 +858,7 @@ class AgentExecutor:
             model=model_str,
             error=loop_result.error,
             messages=loop_result.messages,
+            metrics=loop_result.metrics,
         )
 
     def _build_user_message(self, task: str, context: Optional[Dict[str, Any]] = None) -> str:

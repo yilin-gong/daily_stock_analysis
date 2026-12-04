@@ -107,7 +107,9 @@ def _get_articles(
         accepted.append(article)
         if len(accepted) == _MAX_ARTICLES:
             break
-    return tuple(accepted), None if accepted else "NoUsableNews"
+    if accepted:
+        return tuple(accepted), None
+    return (), "NoUsableNews" if payload else "NoNewsResults"
 
 
 def _fetch_with_cache(
@@ -151,7 +153,7 @@ def _fetch_with_cache(
             current = monotonic()
             if error == "RateLimited":
                 _cooldown_until = current + 60
-            ttl = 900 if articles else 180 if error == "NoUsableNews" else 60
+            ttl = 900 if articles else 180 if error in {"NoUsableNews", "NoNewsResults"} else 60
             _cache[key] = current + ttl, result
             _cache.move_to_end(key)
             if len(_cache) > _MAX_CACHE_ENTRIES:

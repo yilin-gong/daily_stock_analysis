@@ -3061,7 +3061,7 @@ describe('HomePage', () => {
       </MemoryRouter>,
     );
 
-    const followUpButton = await screen.findByRole('button', { name: '追问 AI' });
+    const followUpButton = await screen.findByRole('button', { name: '就这份报告提问' });
     fireEvent.click(followUpButton);
 
     expect(navigateMock).toHaveBeenCalledWith(
@@ -3087,8 +3087,9 @@ describe('HomePage', () => {
     fireEvent.click(trigger);
 
     expect(container.querySelector('.page-drawer-overlay')).toBeTruthy();
-    expect(container.querySelector('.dashboard-card')).toBeTruthy();
     const historyDrawer = screen.getByRole('dialog', { name: '自选股与报告' });
+    expect(historyDrawer).toHaveClass('bg-card');
+    expect(historyDrawer).not.toHaveClass('dashboard-card');
     expect(within(historyDrawer).getByRole('button', { name: /^历史$/ })).toHaveAttribute('aria-pressed', 'true');
     const closeButton = within(historyDrawer).getByRole('button', { name: '关闭抽屉' });
     expect(closeButton).toHaveFocus();
@@ -3333,7 +3334,7 @@ describe('HomePage', () => {
     fireEvent.change(input, { target: { value: 'AAPL' } });
 
     // Click "Reanalyze"
-    const reanalyzeButton = screen.getByRole('button', { name: '重新分析' });
+    const reanalyzeButton = screen.getByRole('button', { name: /重新分析\s+600519/ });
     fireEvent.click(reanalyzeButton);
 
     // Verify that analyzeAsync is called with the report's stock code, not the search box text
@@ -3462,8 +3463,8 @@ describe('HomePage', () => {
     expect(screen.getByRole('heading', { name: '行业/主题轮动' })).toBeInTheDocument();
     expect(screen.getByText('赚钱效应')).toBeInTheDocument();
     expect(screen.getByRole('table')).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: '重新分析' })).not.toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: '追问 AI' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /重新分析/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '就这份报告提问' })).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: '重新复盘' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: '历史趋势' })).toBeInTheDocument();
     expect(historyApi.getMarkdown).toHaveBeenCalledWith(marketReviewHistoryReport.meta.id);

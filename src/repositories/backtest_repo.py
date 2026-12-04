@@ -9,9 +9,10 @@ from __future__ import annotations
 import json
 import logging
 from datetime import date, datetime, timedelta
-from typing import List, Optional, Tuple
+from typing import Callable, List, Optional, Tuple
 
 from sqlalchemy import and_, case, delete, desc, func, or_, select
+from sqlalchemy.orm import Session
 
 from src.core.backtest_engine import OVERALL_SENTINEL_CODE
 from src.services.stock_code_utils import resolve_daily_stock_identity
@@ -21,6 +22,7 @@ from src.storage import BacktestResult, BacktestSummary, DatabaseManager, Analys
 logger = logging.getLogger(__name__)
 
 MARKET_REVIEW_REPORT_TYPE = "market_review"
+RETRYABLE_BACKTEST_STATUSES = ("insufficient_data", "error", "pending")
 BacktestResultContextRow = Tuple[
     BacktestResult,
     Optional[str],
@@ -67,15 +69,21 @@ class BacktestRepository:
             query = select(AnalysisHistory).where(and_(*conditions))
 
             if not force:
-                existing_ids = select(BacktestResult.analysis_history_id).where(
+                query = query.outerjoin(
+                    BacktestResult,
                     and_(
+                        BacktestResult.analysis_history_id == AnalysisHistory.id,
                         BacktestResult.eval_window_days == eval_window_days,
                         BacktestResult.engine_version == engine_version,
-                    )
+                    ),
+                ).where(
+                    or_(BacktestResult.id.is_(None), BacktestResult.eval_status.in_(RETRYABLE_BACKTEST_STATUSES)),
+                ).order_by(
+                    case((BacktestResult.id.is_(None), 0), else_=1),
+                    BacktestResult.evaluated_at,
                 )
-                query = query.where(AnalysisHistory.id.not_in(existing_ids))
 
-            query = query.order_by(desc(AnalysisHistory.created_at)).offset(offset).limit(limit)
+            query = query.order_by(desc(AnalysisHistory.created_at), desc(AnalysisHistory.id)).offset(offset).limit(limit)
             rows = session.execute(query).scalars().all()
             return list(rows)
 
@@ -142,35 +150,47 @@ class BacktestRepository:
             session.add(result)
             session.commit()
 
-    def save_results_batch(self, results: List[BacktestResult], *, replace_existing: bool = False) -> int:
+    def save_results_batch(
+        self, results: List[BacktestResult], *, replace_existing: bool = False,
+        after_save: Optional[Callable[[Session], None]] = None,
+    ) -> int:
         if not results:
             return 0
 
-        with self.db.get_session() as session:
-            try:
-                if replace_existing:
-                    analysis_ids = sorted({r.analysis_history_id for r in results if r.analysis_history_id is not None})
-                    key_pairs = sorted({(r.eval_window_days, r.engine_version) for r in results})
+        def key(row: BacktestResult) -> tuple[int, int, str]:
+            return row.analysis_history_id, row.eval_window_days, row.engine_version
 
-                    if analysis_ids and key_pairs:
-                        for window_days, engine_version in key_pairs:
-                            session.execute(
-                                delete(BacktestResult).where(
-                                    and_(
-                                        BacktestResult.analysis_history_id.in_(analysis_ids),
-                                        BacktestResult.eval_window_days == window_days,
-                                        BacktestResult.engine_version == engine_version,
-                                    )
-                                )
-                            )
+        def write(session):
+            analysis_ids = sorted({row.analysis_history_id for row in results})
+            # SQLite serializes writers in the database transaction. On databases
+            # with row locks, locking the parent also protects first inserts.
+            session.execute(
+                select(AnalysisHistory.id).where(AnalysisHistory.id.in_(analysis_ids))
+                .order_by(AnalysisHistory.id).with_for_update()
+            ).all()
+            existing = {key(row): row for row in session.scalars(
+                select(BacktestResult).where(BacktestResult.analysis_history_id.in_(analysis_ids))
+            )}
+            fixed_fields = {"id", "analysis_history_id", "eval_window_days", "engine_version"}
+            mutable_fields = [column.key for column in BacktestResult.__table__.columns if column.key not in fixed_fields]
+            saved = 0
+            for result in results:
+                row = existing.get(key(result))
+                if row is None:
+                    session.add(result)
+                    existing[key(result)] = result
+                elif replace_existing or row.eval_status in RETRYABLE_BACKTEST_STATUSES:
+                    for field in mutable_fields:
+                        setattr(row, field, getattr(result, field))
+                else:
+                    continue
+                saved += 1
+            if saved and after_save is not None:
+                session.flush()
+                after_save(session)
+            return saved
 
-                session.add_all(results)
-                session.commit()
-                return len(results)
-            except Exception as exc:
-                session.rollback()
-                logger.error(f"批量保存回测结果失败: {exc}")
-                raise
+        return self.db._run_write_transaction("save_backtest_results", write)
 
     def get_results_paginated(
         self,
@@ -355,9 +375,9 @@ class BacktestRepository:
             rows = session.execute(query).scalars().all()
             return list(rows)
 
-    def upsert_summary(self, summary: BacktestSummary) -> None:
-        """Insert or replace summary row by unique key."""
-        with self.db.get_session() as session:
+    def upsert_summary(self, summary: BacktestSummary, *, session: Optional[Session] = None) -> None:
+        """Insert or replace the summary, optionally in the replay transaction."""
+        def write(session: Session) -> None:
             existing = session.execute(
                 select(BacktestSummary)
                 .where(
@@ -395,11 +415,14 @@ class BacktestRepository:
                     "diagnostics_json",
                 ):
                     setattr(existing, attr, getattr(summary, attr))
-                session.commit()
                 return
 
             session.add(summary)
-            session.commit()
+
+        if session is None:
+            self.db._run_write_transaction("save_backtest_summary", write)
+        else:
+            write(session)
 
     def get_summary(
         self,

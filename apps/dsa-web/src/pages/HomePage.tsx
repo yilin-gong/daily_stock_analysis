@@ -1214,6 +1214,10 @@ const HomePage: React.FC = () => {
     }
     return tasksByCode;
   }, [activeTasks]);
+  const reportTask = selectedReport && !isMarketReviewHistoryReport
+    ? activeTaskByCode.get(getStockCodeKey(selectedReport.meta.stockCode, selectedReport.meta.assetType))
+    : undefined;
+  const reportTaskRunning = reportTask?.status === 'pending' || reportTask?.status === 'processing';
 
   const watchlistRows = useMemo<HomeWatchlistRow[]>(() => (
     watchlistState.watchlistCodes.map((code) => {
@@ -1803,7 +1807,7 @@ const HomePage: React.FC = () => {
                 aria-modal="true"
                 aria-labelledby="home-mobile-workspace-title"
                 tabIndex={-1}
-                className="dashboard-card absolute inset-y-0 left-0 flex w-[min(22rem,calc(100vw-1rem))] flex-col gap-3 overflow-hidden !rounded-none !rounded-r-xl bg-card p-3 shadow-2xl"
+                className="absolute inset-y-0 left-0 flex w-[min(22rem,calc(100vw-1rem))] flex-col gap-3 overflow-hidden rounded-r-xl border-r border-subtle bg-card p-3 shadow-2xl"
                 onClick={(event) => event.stopPropagation()}
               >
                 <div className="flex shrink-0 items-center justify-between gap-2">
@@ -1882,13 +1886,13 @@ const HomePage: React.FC = () => {
                         <Button
                           variant="home-action-ai"
                           size="sm"
-                          disabled={isAnalyzing || selectedReport.meta.id === undefined}
+                          disabled={isAnalyzing || reportTaskRunning || selectedReport.meta.id === undefined}
                           onClick={handleReanalyze}
                         >
                           <svg className="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
                           </svg>
-                          {t('home.reanalyze')}
+                          {t('home.reanalyzeStock', { code: selectedReport.meta.stockCode })}
                         </Button>
                         <Button
                           variant="home-action-ai"
@@ -1944,6 +1948,14 @@ const HomePage: React.FC = () => {
                     </Button>
                   </div>
                 </div>
+                {reportTaskRunning ? (
+                  <p role="status" className="mb-3 text-xs leading-5 text-secondary-text">
+                    {t('home.reportAnalysisRunning', { code: selectedReport.meta.stockCode })}{' '}
+                    {selectedReport.meta.marketPhaseSummary?.effectiveDailyBarDate
+                      ? t('home.reportDailyThrough', { date: selectedReport.meta.marketPhaseSummary.effectiveDailyBarDate })
+                      : null}
+                  </p>
+                ) : null}
                 {isHistoryTrendOpen ? (
                   <StockHistoryTrendDrawer
                     key={`stock-history-${selectedReport.meta.id}`}

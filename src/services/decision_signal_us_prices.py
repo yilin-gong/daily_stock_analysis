@@ -14,7 +14,7 @@ from src.core.trading_calendar import MarketPhase, build_market_phase_context, g
 
 logger = logging.getLogger(__name__)
 _RECENT_DAYS = 60
-_MAX_SYMBOLS_PER_RUN = 3
+_MAX_REQUESTS_PER_RUN = 3
 _YAHOO_TIMEOUT_SECONDS = 5
 _FETCH_CAPACITY = BoundedSemaphore(2)
 
@@ -29,14 +29,15 @@ class DailyCloseBar:
 class UsSignalOutcomePrices:
     """One review run's calendar and limited, same-provider Yahoo fallback."""
 
-    def __init__(self) -> None:
+    def __init__(self, *, allow_refill: bool = True) -> None:
         context = build_market_phase_context(market="us")
         self._through = (
             context.effective_daily_bar_date
             if context.phase is not MarketPhase.UNKNOWN and not context.warnings
             else None
         )
-        self._daily: dict[str, dict[date, DailyCloseBar]] = {}
+        self._allow_refill = allow_refill
+        self._daily: dict[tuple[str, date, date], dict[date, DailyCloseBar]] = {}
 
     def expected_dates(self, anchor: date, days: int) -> tuple[tuple[date, ...], str | None]:
         if self._through is None:
@@ -55,19 +56,24 @@ class UsSignalOutcomePrices:
     def missing_window(self, code: str, expected_dates: tuple[date, ...]) -> tuple[DailyCloseBar, ...]:
         through = self._through
         ticker = code.strip().upper().removesuffix(".US").replace("-", ".")
-        if through is None or not expected_dates or not is_us_stock_code(ticker):
+        if not self._allow_refill or through is None or not expected_dates or not is_us_stock_code(ticker):
             return ()
         ticker = ticker.replace(".", "-")
         start = through - timedelta(days=_RECENT_DAYS)
         if expected_dates[0] < start:
-            return ()
+            # Historical recovery remains bounded. Nearby old windows share a
+            # fetch so the review gets coherent prices without a full download.
+            anchor = expected_dates[0]
+            start = anchor - timedelta(days=anchor.toordinal() % 30)
+            through = min(through, start + timedelta(days=_RECENT_DAYS))
 
-        if ticker not in self._daily:
-            if len(self._daily) >= _MAX_SYMBOLS_PER_RUN:
+        key = (ticker, start, through)
+        if key not in self._daily:
+            if len(self._daily) >= _MAX_REQUESTS_PER_RUN:
                 return ()
-            self._daily[ticker] = self._fetch_daily(ticker, start=start, through=through)
+            self._daily[key] = self._fetch_daily(ticker, start=start, through=through)
 
-        daily = self._daily[ticker]
+        daily = self._daily[key]
         if not all(session in daily for session in expected_dates):
             return ()
         return tuple(daily[session] for session in expected_dates)

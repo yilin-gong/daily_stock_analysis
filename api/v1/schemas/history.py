@@ -17,6 +17,7 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, ValidationErro
 from api.v1.schemas.market_phase import MarketPhaseSummary
 from api.v1.schemas.research_artifact import ResearchArtifact
 from src.schemas.decision_action import DecisionAction
+from src.services.empty_news import NewsSearchStatus
 
 
 class HistoryItem(BaseModel):
@@ -108,6 +109,11 @@ class NewsIntelItem(BaseModel):
     title: str = Field(..., description="新闻标题")
     snippet: str = Field("", description="新闻摘要（最多200字）")
     url: str = Field(..., description="新闻链接")
+    publisher: Optional[str] = Field(None, description="来源提供的发布者或原文域名")
+    published_at: Optional[str] = Field(None, description="来源提供的发布日期或含时区的发布时间")
+    source_channel: Optional[str] = Field(None, description="采集渠道")
+    summary: Optional[str] = Field(None, description="与来源信息分开的摘要")
+    verification: Optional[Literal["source_metadata", "link_only"]] = Field(None, description="网页核验范围")
 
     model_config = ConfigDict(json_schema_extra={
         "example": {
@@ -150,6 +156,8 @@ class ReportMeta(BaseModel):
         None,
         description="历史报告元数据中的模型快照，仅用于展示；不参与运行时模型调用路径或配置路由",
     )
+    requested_model: Optional[str] = Field(None, description="该结果的请求模型或路由，已记录时提供")
+    response_model: Optional[str] = Field(None, description="生成后端实际在响应中报告的模型，未报告时为空")
     market_phase_summary: Optional[MarketPhaseSummary] = Field(
         None,
         description="本次分析市场阶段低敏摘要",
@@ -287,13 +295,14 @@ class UsVolumeProfile(BaseModel):
     provider_symbol: Optional[str] = Field(None, max_length=24)
     window_start: Optional[AwareDatetime] = None
     window_end: Optional[AwareDatetime] = None
+    retrieved_at: Optional[AwareDatetime] = None
     session_count: int = Field(ge=0, le=5)
     includes_current_partial_session: bool = False
     bar_count: int = Field(ge=0, le=2000)
     total_volume: float = Field(ge=0, allow_inf_nan=False)
     bins: List[VolumeProfileBin] = Field(default_factory=list, max_length=16)
 
-    @field_serializer("window_start", "window_end")
+    @field_serializer("window_start", "window_end", "retrieved_at")
     def serialize_sample_time(self, stamp: Optional[datetime]) -> Optional[str]:
         return stamp.isoformat() if stamp is not None else None
 
@@ -316,6 +325,7 @@ class ReportDetails(BaseModel):
         None,
         description="新闻检索未执行或零命中时的用户可见披露",
     )
+    news_search_status: Optional[NewsSearchStatus] = Field(None, description="生成报告时的新闻检索结果")
     raw_result: Optional[Any] = Field(None, description="原始分析结果（JSON）")
     context_snapshot: Optional[Any] = Field(None, description="分析时上下文快照（JSON）")
     analysis_context_pack_overview: Optional[AnalysisContextPackOverview] = Field(

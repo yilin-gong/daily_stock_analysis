@@ -110,10 +110,37 @@ class TestAlphaVantageFetcherFetchRaw(unittest.TestCase):
 
     @patch('data_provider.alphavantage_fetcher.requests.get')
     def test_fetch_raw_http_error(self, mock_get):
-        from data_provider.base import DataFetchError
-        mock_get.side_effect = Exception("connection timeout")
-        with self.assertRaises(DataFetchError):
+        import traceback
+
+        import requests
+
+        from data_provider.base import DataFetchError, summarize_exception, unwrap_exception
+
+        mock_get.side_effect = requests.HTTPError(
+            f"failure: https://www.alphavantage.co/query?apikey={self.fetcher._api_key}",
+        )
+        with self.assertRaises(DataFetchError) as failure:
             self.fetcher._fetch_raw_data('AAPL', '2024-06-10', '2024-06-11')
+        self.assertIs(unwrap_exception(failure.exception), failure.exception)
+        self.assertNotIn(self.fetcher._api_key, str(summarize_exception(failure.exception)))
+        self.assertNotIn(self.fetcher._api_key, ''.join(traceback.format_exception(failure.exception)))
+        with self.assertLogs("data_provider.alphavantage_fetcher", level="DEBUG") as logs:
+            self.assertIsNone(self.fetcher.get_stock_name("AAPL"))
+        self.assertNotIn(self.fetcher._api_key, " ".join(logs.output))
+
+    @patch('data_provider.alphavantage_fetcher.requests.get')
+    def test_invalid_daily_data_does_not_echo_provider_payload(self, mock_get):
+        from data_provider.base import DataFetchError, summarize_exception
+
+        for payload in (
+            {"Error Message": self.fetcher._api_key},
+            {"Note": self.fetcher._api_key},
+            {"Time Series (Daily)": {"2024-06-10": {"4. close": self.fetcher._api_key}}},
+        ):
+            mock_get.return_value = _make_mock_response(payload)
+            with self.assertRaises(DataFetchError) as failure:
+                self.fetcher._fetch_raw_data("AAPL", "2024-06-10", "2024-06-11")
+            self.assertNotIn(self.fetcher._api_key, str(summarize_exception(failure.exception)))
 
 
 class TestAlphaVantageFetcherRealtimeQuote(unittest.TestCase):

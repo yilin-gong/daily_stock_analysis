@@ -196,6 +196,7 @@ class DecisionSignalProfileCalibrationBucket(BaseModel):
     hit: int
     miss: int
     neutral: int
+    directional_sample_size: int = Field(0, ge=0)
     sample_sufficient: bool
     hit_rate_pct: Optional[float] = None
     avg_stock_return_pct: Optional[float] = None
@@ -248,6 +249,7 @@ class DecisionSignalReviewMemory(BaseModel):
     scope: DecisionSignalReviewScope = "stock"
     sample_size: int = Field(0, ge=0)
     completed: int = Field(0, ge=0)
+    directional_sample_size: int = Field(0, ge=0)
     hit_rate_pct: Optional[float] = None
     avg_return_pct: Optional[float] = None
     common_miss_reasons: List[str] = Field(default_factory=list)

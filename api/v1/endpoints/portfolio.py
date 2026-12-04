@@ -433,6 +433,7 @@ def get_snapshot(
             as_of=as_of,
             cost_method=cost_method,
             include_realtime=include_realtime,
+            read_only=as_of is not None and as_of != date.today(),
         )
         return PortfolioSnapshotResponse(**data)
     except ValueError as exc:

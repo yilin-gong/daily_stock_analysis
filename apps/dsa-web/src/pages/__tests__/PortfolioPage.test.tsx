@@ -352,6 +352,30 @@ describe('PortfolioPage FX refresh', () => {
     );
   }
 
+  it('defaults new US accounts to USD and preserves a manually chosen base currency', async () => {
+    vi.stubEnv('VITE_DSA_DEFAULT_MARKET', 'us');
+    try {
+      getAccounts.mockResolvedValue(makeAccounts([]));
+      render(<PortfolioPage />);
+      const market = await screen.findByRole('combobox', { name: '账户市场' });
+      const currency = screen.getByRole('textbox', { name: '基准币种' });
+      expect(market).toHaveValue('us');
+      expect(currency).toHaveValue('USD');
+      fireEvent.change(market, { target: { value: 'hk' } });
+      expect(currency).toHaveValue('HKD');
+      fireEvent.change(currency, { target: { value: 'EUR' } });
+      fireEvent.change(market, { target: { value: 'us' } });
+      expect(currency).toHaveValue('EUR');
+      fireEvent.change(screen.getByRole('textbox', { name: '账户名称（必填）' }), { target: { value: 'US account' } });
+      fireEvent.click(screen.getByRole('button', { name: '创建账户' }));
+      await waitFor(() => expect(createAccount).toHaveBeenCalledWith({
+        name: 'US account', broker: undefined, market: 'us', baseCurrency: 'EUR',
+      }));
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it('loads current quotes for the same date in snapshot and risk', async () => {
     render(<PortfolioPage />);
 

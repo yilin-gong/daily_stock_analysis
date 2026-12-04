@@ -3,7 +3,7 @@
 import json
 import logging
 import os
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta
 from time import monotonic
 from urllib.parse import urlsplit
@@ -12,8 +12,15 @@ from zoneinfo import ZoneInfo
 from data_provider.us_index_mapping import is_us_stock_code
 from src.llm.generation_backend import GenerationError
 from src.llm.local_cli_backend import CODEX_CLI_PRESET, LocalCliGenerationBackend
-from src.llm.usage import should_persist_usage_telemetry
-from src.services.report_news import CODEX_NEWS_SECTION, _web_url
+from src.search_service import SearchResult, SearchService
+from src.services.report_news_evidence import (
+    CODEX_NEWS_SECTION,
+    LINK_ONLY,
+    SOURCE_METADATA,
+    normalize_report_news_url,
+    public_report_news_url,
+    stored_report_news_sources,
+)
 from src.services.run_diagnostics import record_provider_run
 from src.storage import persist_llm_usage
 
@@ -79,7 +86,7 @@ class _CodexNewsBackend(LocalCliGenerationBackend):
 
 
 def _public_article_url(value: str) -> str:
-    url = _web_url(value)
+    url = public_report_news_url(value)
     if not url:
         return ""
     parsed = urlsplit(url)
@@ -98,38 +105,77 @@ def _trim_text(value: str, limit: int) -> str:
     return " ".join(value.split())[:limit].strip()
 
 
-def _verified_articles(text: str, observed_urls: set[str], since: date, today: date):
-    try:
-        payload = json.loads(text)
-    except (ValueError, RecursionError):
-        return []
-    if not isinstance(payload, dict) or not isinstance(payload.get("articles"), list):
-        return []
+@dataclass(frozen=True)
+class _Article:
+    title: str
+    publisher: str
+    summary: str
+    published_at: str
+    url: str
+    verification: str
 
+
+def _issuer_headline(title: str, *, symbol: str, stock_name: str) -> bool:
+    # For uncorroborated links, a model-supplied summary must not manufacture a
+    # company mention that makes an unrelated headline look eligible.
+    result = SearchService._score_news_relevance(
+        SearchResult(title=title, snippet="", source="", url=""),
+        stock_code=symbol, stock_name=stock_name,
+    )
+    return result.relevance_category == "direct_company_news"
+
+
+def _verified_articles(
+    rows: list, observed_urls: set[str], since: date, today: date, *,
+    symbol: str, stock_name: str, saved_sources: list[dict[str, str]],
+) -> list[_Article]:
     articles = []
     opened_urls = {_public_article_url(url) for url in observed_urls}
+    corroboration = {
+        normalize_report_news_url(source["url"]): source for source in saved_sources
+        if source.get("source_channel") == "Local intelligence" and source.get("published_at") and source.get("url")
+    }
     seen = set()
-    for row in payload["articles"][:_MAX_CANDIDATES]:
+    for row in rows[:_MAX_CANDIDATES]:
         if not isinstance(row, dict) or not all(isinstance(row.get(name), str) for name in _ARTICLE_FIELDS):
             continue
         url = _public_article_url(row["url"])
-        if not url or url not in opened_urls or url in seen:
+        if not url or url not in opened_urls:
             continue
-        title = _trim_text(row["title"], 240)
-        publisher = _trim_text(row["publisher"], 100).replace("（", "(").replace("）", ")")
-        summary = _trim_text(row["summary"], 220)
-        published = row["published_on"]
+        key = normalize_report_news_url(url)
+        if key in seen:
+            continue
+        source = corroboration.get(key)
+        if source:
+            title = _trim_text(source["title"], 240)
+            publisher = _trim_text(source["publisher"], 100)
+            published_at = source["published_at"]
+            summary = _trim_text(source["summary"], 220)
+            verification = SOURCE_METADATA
+        else:
+            title = _trim_text(row["title"], 240)
+            publisher = urlsplit(url).hostname or ""
+            published_at = row["published_on"]
+            if len(published_at) != 10:
+                continue
+            summary = ""
+            verification = LINK_ONLY
         try:
-            published_date = date.fromisoformat(published)
+            published = (
+                date.fromisoformat(published_at) if len(published_at) == 10
+                else datetime.fromisoformat(published_at).astimezone(_US_MARKET_TZ).date()
+            )
         except ValueError:
             continue
-        if (
-            published_date.isoformat() != published or not since <= published_date <= today
-            or not title or not publisher or not summary
+        if not since <= published <= today or not publisher or not _issuer_headline(
+            title, symbol=symbol, stock_name=stock_name,
         ):
             continue
-        seen.add(url)
-        articles.append((title, publisher, summary, published, url))
+        seen.add(key)
+        articles.append(_Article(
+            title, publisher.replace("（", "(").replace("）", ")"),
+            summary, published_at if source else "", url, verification,
+        ))
         if len(articles) >= _MAX_ARTICLES:
             break
     return articles
@@ -148,8 +194,10 @@ def _record_news_retrieval(started_at: float, *, count: int = 0, error_type: str
     )
 
 
-def get_report_news_context(config, *, code: str, market: str) -> str | None:
-    """Return only this report's accepted Codex results, with no writes to the RSS pool."""
+def get_report_news_context(
+    config, *, code: str, market: str, stock_name: str, saved_context: str | None = None,
+) -> str | None:
+    """Return opened and screened URLs, marking which facts had source corroboration."""
     if market != "us" or os.getenv("DSA_CODEX_NEWS_ENABLED", "").lower() != "true":
         return None
     report_code = code.strip().upper()
@@ -162,7 +210,10 @@ def get_report_news_context(config, *, code: str, market: str) -> str | None:
         today = datetime.now(_US_MARKET_TZ).date()
         window_days = max(1, min(30, int(config.get_effective_news_window_days() or 1)))
         since = today - timedelta(days=window_days - 1)
-        prompt = json.dumps({"symbol": symbol, "published_from": since.isoformat(), "published_through": today.isoformat()})
+        prompt = json.dumps({
+            "symbol": symbol, "company": stock_name,
+            "published_from": since.isoformat(), "published_through": today.isoformat(),
+        })
         observed_urls: set[str] = set()
         result = _CodexNewsBackend(config, preset=_NEWS_PRESET).generate(
             prompt,
@@ -173,9 +224,19 @@ def get_report_news_context(config, *, code: str, market: str) -> str | None:
                 "codex_news_observed_urls": observed_urls,
             },
         )
-        if should_persist_usage_telemetry(result.usage):
-            persist_llm_usage(result.usage, result.model, call_type="analysis", stock_code=symbol)
-        articles = _verified_articles(result.text, observed_urls, since, today)
+        persist_llm_usage(
+            result.usage, result.model, call_type="report_news", stock_code=symbol,
+            attempt_kind="initial", backend=CODEX_CLI_PRESET.preset_id,
+        )
+        payload = json.loads(result.text)
+        if not isinstance(payload, dict) or not isinstance(payload.get("articles"), list):
+            _record_news_retrieval(started_at, error_type="InvalidResponse")
+            return None
+        rows = payload["articles"]
+        articles = _verified_articles(
+            rows, observed_urls, since, today, symbol=symbol, stock_name=stock_name,
+            saved_sources=stored_report_news_sources(saved_context, report_code),
+        )
     except GenerationError as error:
         _record_news_retrieval(started_at, error_type=error.error_code.value)
         logger.info("Codex report news unavailable for %s (%s)", symbol, error.error_code.value)
@@ -186,16 +247,21 @@ def get_report_news_context(config, *, code: str, market: str) -> str | None:
         return None
 
     if not articles:
-        _record_news_retrieval(started_at, error_type="NoUsableNews")
+        _record_news_retrieval(started_at, error_type="NewsFiltered" if rows else "NoNewsResults")
         logger.info("Codex report news returned no validated articles for %s", symbol)
         return None
     lines = [f"## {CODEX_NEWS_SECTION}（{symbol}/{report_code}）"]
-    for index, (title, publisher, summary, published, url) in enumerate(articles, 1):
-        lines.extend((
-            f"{index}. {title}（Codex Web · {publisher} / {published}）",
-            f"   摘要：{summary}",
-            f"   来源：{url}",
-        ))
-    _record_news_retrieval(started_at, count=len(articles))
-    logger.info("Codex report news accepted %d articles for %s", len(articles), symbol)
+    for index, article in enumerate(articles, 1):
+        metadata = article.publisher
+        if article.published_at:
+            metadata = f"{metadata} / {article.published_at}"
+        lines.append(f"{index}. {article.title}（Codex Web · {metadata}）")
+        if article.summary:
+            lines.append(f"   摘要：{article.summary}")
+        lines.extend((f"   来源：{article.url}", f"   核验：{article.verification}"))
+    corroborated = sum(article.verification == SOURCE_METADATA for article in articles)
+    _record_news_retrieval(
+        started_at, count=corroborated, error_type=None if corroborated else "UnverifiedNews",
+    )
+    logger.info("Codex report news accepted %d links, %d corroborated for %s", len(articles), corroborated, symbol)
     return "\n".join(lines)

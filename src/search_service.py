@@ -4202,7 +4202,9 @@ class SearchService:
                         success=bool(limited_response.success and limited_response.results),
                         latency_ms=self._elapsed_ms(started_at),
                         record_count=admitted_count,
-                        error_type=None if admitted_count else "NoUsableNews",
+                        error_type=None if admitted_count else (
+                            "NewsFiltered" if response.results else "NoNewsResults"
+                        ),
                         error_message=None if admitted_count else (
                             response.error_message or "过滤后无有效新闻"
                         ),
@@ -4274,7 +4276,11 @@ class SearchService:
                         success=bool(filtered_response.success and filtered_response.results),
                         latency_ms=self._elapsed_ms(started_at),
                         record_count=filtered_count,
-                        error_type=None if filtered_count else "NoUsableNews",
+                        error_type=None if filtered_count else (
+                            "SearchFailed" if not response.success
+                            else "NewsFiltered" if response.results
+                            else "NoNewsResults"
+                        ),
                         error_message=None if filtered_count else (
                             response.error_message or "过滤后无有效新闻"
                         ),
@@ -4568,19 +4574,20 @@ class SearchService:
                 request_days,
             )
 
-            if isinstance(provider, TavilySearchProvider) and dim.get('tavily_topic'):
-                response = provider.search(
-                    dim['query'],
-                    max_results=provider_max_results,
-                    days=request_days,
-                    topic=dim['tavily_topic'],
+            started_at = time.monotonic()
+            try:
+                params = {"max_results": provider_max_results, "days": request_days}
+                if isinstance(provider, TavilySearchProvider) and dim.get('tavily_topic'):
+                    params["topic"] = dim['tavily_topic']
+                response = provider.search(dim['query'], **params)
+            except Exception:
+                # A failing provider must not stop other dimensions or the report.
+                self._record_news_search_run(
+                    provider=provider.name, operation="search_comprehensive_intel", success=False,
+                    latency_ms=self._elapsed_ms(started_at), error_type="SearchFailed",
                 )
-            else:
-                response = provider.search(
-                    dim['query'],
-                    max_results=provider_max_results,
-                    days=request_days,
-                )
+                search_count += 1
+                continue
             if dim['strict_freshness']:
                 filtered_response = self._filter_news_response(
                     response,
@@ -4619,6 +4626,17 @@ class SearchService:
             )
             results[dim['name']] = filtered_response
             search_count += 1
+            accepted_count = len(filtered_response.results) if filtered_response.success else 0
+            error_type = None
+            if not accepted_count:
+                if not response.success:
+                    error_type = "SearchFailed"
+                else:
+                    error_type = "NewsFiltered" if response.results else "NoNewsResults"
+            self._record_news_search_run(
+                provider=provider.name, operation="search_comprehensive_intel", success=bool(accepted_count),
+                latency_ms=self._elapsed_ms(started_at), record_count=accepted_count, error_type=error_type,
+            )
             
             if response.success:
                 logger.info(

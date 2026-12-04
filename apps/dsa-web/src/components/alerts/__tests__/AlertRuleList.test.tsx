@@ -252,7 +252,7 @@ describe('AlertRuleList', () => {
   it('runs test and toggles enabled state', () => {
     renderList();
 
-    fireEvent.click(screen.getAllByRole('button', { name: '测试' })[0]);
+    fireEvent.click(screen.getAllByRole('button', { name: '模拟评估' })[0]);
     fireEvent.click(screen.getAllByRole('button', { name: '停用' })[0]);
 
     expect(onTest).toHaveBeenCalledWith(rules[0]);
@@ -262,7 +262,7 @@ describe('AlertRuleList', () => {
   it('shows loading text only for the active rule operation', () => {
     renderList({ busyRule: { id: 1, action: 'toggle' } });
 
-    expect(screen.getAllByRole('button', { name: '测试' })[0]).toBeDisabled();
+    expect(screen.getAllByRole('button', { name: '模拟评估' })[0]).toBeDisabled();
     expect(screen.getByRole('button', { name: '停用中' })).toHaveAttribute('aria-busy', 'true');
     expect(screen.queryByRole('button', { name: '测试中' })).not.toBeInTheDocument();
   });

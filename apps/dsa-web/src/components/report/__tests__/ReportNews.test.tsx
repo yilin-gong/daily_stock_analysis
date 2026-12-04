@@ -29,7 +29,7 @@ describe('ReportNews', () => {
     const { container } = render(<ReportNews recordId={1} />);
 
     expect(await screen.findByText('茅台发布最新经营数据')).toBeInTheDocument();
-    expect(screen.getByRole('link', { name: '跳转 茅台发布最新经营数据' })).toHaveAttribute('href', 'https://example.com/news');
+    expect(screen.getByRole('link', { name: '阅读原文 茅台发布最新经营数据' })).toHaveAttribute('href', 'https://example.com/news');
     expect(screen.getByText('已保存')).toBeVisible();
     expect(screen.getByText('显示与本次报告关联的资讯。分析使用的内容见输入数据块。')).toBeVisible();
     expect(container.querySelector('.home-panel-card')).toBeTruthy();
@@ -65,6 +65,49 @@ describe('ReportNews', () => {
     expect(await screen.findByText('No related news')).toBeInTheDocument();
     expect(screen.getByText('No related news was saved with this report.')).toBeInTheDocument();
     expect(screen.getByText('Saved')).toBeVisible();
+  });
+
+  it('shows publisher, source date and an original-link action without duplicating attribution', async () => {
+    vi.mocked(historyApi.getNews).mockResolvedValue({
+      total: 1,
+      items: [{
+        title: 'Apple reports earnings',
+        publisher: 'Example Wire',
+        publishedAt: '2026-12-04',
+        sourceChannel: 'Finnhub',
+        summary: 'Issuer reports quarterly results.',
+        snippet: 'Example Wire · 2026-12-04 — Issuer reports quarterly results.',
+        url: 'https://example.com/earnings',
+      }],
+    });
+
+    render(<ReportNews recordId={1} language="en" />);
+
+    expect(await screen.findByText('Example Wire')).toBeVisible();
+    expect(screen.getByText('Dec 4, 2026')).toHaveAttribute('datetime', '2026-12-04');
+    expect(screen.getByRole('link', { name: 'Read original Apple reports earnings' })).toHaveAttribute(
+      'href', 'https://example.com/earnings',
+    );
+    expect(screen.queryByText(/Example Wire ·/)).not.toBeInTheDocument();
+  });
+
+  it('labels supplemental links and preserves the underlying search status', async () => {
+    vi.mocked(historyApi.getNews).mockResolvedValueOnce({ total: 0, items: [] });
+
+    const { rerender } = render(<ReportNews recordId={1} language="en" searchStatus="no_results" />);
+
+    expect(await screen.findByText('News search ran and returned no results.')).toBeVisible();
+    vi.mocked(historyApi.getNews).mockResolvedValueOnce({
+      total: 1,
+      items: [{
+        title: 'Supplemental source',
+        snippet: 'example.com',
+        url: 'https://example.com/one',
+        verification: 'link_only',
+      }],
+    });
+    rerender(<ReportNews recordId={2} language="en" searchStatus="filtered" />);
+    expect(await screen.findByText('Link opened. Issuer and publication date unverified.')).toBeVisible();
   });
 
   it('renders the error state and supports retry', async () => {

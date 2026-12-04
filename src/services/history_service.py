@@ -40,13 +40,14 @@ from src.report_language import (
     strategy_invalid_opinion_count,
 )
 from src.storage import DatabaseManager
-from src.services.report_news_evidence import merge_report_news
+from src.services.report_news_evidence import merge_report_news, report_news_published_at
 from src.services.run_diagnostics import build_run_diagnostic_summary
 from src.services.empty_news import (
     empty_news_disclosure,
     empty_news_disclosure_from_stored,
     persisted_news_evidence_present,
     persisted_news_result_state,
+    persisted_news_search_status,
 )
 from src.market_phase_summary import (
     extract_market_phase_summary,
@@ -748,6 +749,7 @@ class HistoryService:
 
         model_used = (raw_result or {}).get("model_used") if isinstance(raw_result, dict) else None
         model_used = normalize_model_used(model_used)
+        model_details = raw_result if isinstance(raw_result, dict) else {}
         sniper_points = self._get_display_sniper_points(record, raw_result)
 
         context_snapshot = None
@@ -787,6 +789,8 @@ class HistoryService:
             "report_type": record.report_type,
             "created_at": self._serialize_created_at(record.created_at),
             "model_used": model_used,
+            "requested_model": normalize_model_used(model_details.get("requested_model")),
+            "response_model": normalize_model_used(model_details.get("response_model")),
             "analysis_summary": analysis_summary,
             "operation_advice": record.operation_advice,
             "action": action_fields["action"],
@@ -800,6 +804,7 @@ class HistoryService:
             "take_profit": sniper_points.get("take_profit"),
             "news_content": market_review_content or record.news_content,
             "empty_news_disclosure": news_disclosure,
+            "news_search_status": persisted_news_search_status(raw_result, context_snapshot),
             "raw_result": raw_result,
             "context_snapshot": context_snapshot,
             "market_phase_summary": market_phase_summary,
@@ -859,6 +864,9 @@ class HistoryService:
                     "title": record.title,
                     "snippet": snippet,
                     "url": record.url,
+                    "publisher": (getattr(record, "source", None) or "").strip(),
+                    "published_at": report_news_published_at(getattr(record, "published_date", None)),
+                    "source_channel": (getattr(record, "provider", None) or "").strip(),
                 })
 
             return items
@@ -1094,6 +1102,7 @@ class HistoryService:
                 search_performed=raw_result.get("search_performed", False),
                 news_result_count=news_result_count,
                 news_result_count_known=news_result_count_known,
+                news_search_status=persisted_news_search_status(raw_result, context_snapshot),
                 news_evidence_present=persisted_news_evidence_present(
                     raw_result, news_result_count
                 ),

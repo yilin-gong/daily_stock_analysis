@@ -6,7 +6,7 @@ from __future__ import annotations
 import logging
 from typing import Optional
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, HTTPException, Query, Request
 
 from api.v1.schemas.alerts import (
     AlertDeleteResponse,
@@ -80,6 +80,7 @@ def create_rule(request: AlertRuleCreateRequest) -> AlertRuleItem:
     summary="List alert rules",
 )
 def list_rules(
+    request: Request,
     enabled: Optional[bool] = Query(None, description="Optional enabled filter"),
     alert_type: Optional[str] = Query(None, description="Optional alert type filter"),
     target_scope: Optional[str] = Query(None, description="Optional target scope filter"),
@@ -90,8 +91,17 @@ def list_rules(
 ) -> AlertRuleListResponse:
     service = AlertService()
     try:
+        config = get_config()
+        scheduler = getattr(request.app.state, "runtime_scheduler_service", None)
+        if not getattr(config, "agent_event_monitor_enabled", False):
+            monitor_status = "disabled"
+        elif scheduler is not None and scheduler.is_background_task_active("agent_event_monitor"):
+            monitor_status = "running"
+        else:
+            monitor_status = "stopped"
         return AlertRuleListResponse(
-            rule_sources=AlertWorker(service=service).get_rule_sources(get_config()),
+            monitor_status=monitor_status,
+            rule_sources=AlertWorker(service=service).get_rule_sources(config),
             **service.list_rules(
                 enabled=enabled,
                 alert_type=alert_type,

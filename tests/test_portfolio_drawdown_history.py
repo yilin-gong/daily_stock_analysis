@@ -101,6 +101,45 @@ def test_us_drawdown_repairs_missing_price_snapshot_without_replaying_priced_his
     assert _history_rows(repository, account_id)[MONDAY].updated_at == repaired_at
 
 
+def test_us_drawdown_adjusts_flows_without_hiding_market_loss(usd_portfolio, monkeypatch):
+    _, risk_service, account_id = usd_portfolio
+    service = risk_service.portfolio_service
+    service.record_trade(account_id=account_id, symbol="AAPL", trade_date=TUESDAY, side="sell",
+                         quantity=5, price=100, market="us", currency="USD")
+    service.record_cash_ledger(account_id=account_id, event_date=TUESDAY, direction="out", amount=500, currency="USD")
+    service.record_cash_ledger(account_id=account_id, event_date=WEDNESDAY, direction="in", amount=600, currency="USD")
+    monkeypatch.setattr(portfolio_risk_service, "get_us_portfolio_history", lambda *_: {
+        "AAPL": {MONDAY: 100, TUESDAY: 100, WEDNESDAY: 80},
+    })
+    withdrawal = risk_service.get_risk_report(account_id=account_id, as_of=TUESDAY, include_realtime=False)["drawdown"]
+    after_market_loss = risk_service.get_risk_report(account_id=account_id, as_of=WEDNESDAY, include_realtime=False)["drawdown"]
+
+    assert withdrawal["max_drawdown_pct"] == 0
+    assert withdrawal["alert"] is False
+    assert after_market_loss["max_drawdown_pct"] == pytest.approx(20)
+    assert after_market_loss["alert"] is True
+    assert after_market_loss["method"] == "cashflow_adjusted_end_of_period"
+
+
+def test_same_currency_transfer_nets_for_aggregate_and_adjusts_selected_account(usd_portfolio, monkeypatch):
+    _, risk_service, investing_id = usd_portfolio
+    service = risk_service.portfolio_service
+    receiving_id = service.create_account(name="Other account", broker=None, market="us", base_currency="USD")["id"]
+    service.record_cash_ledger(account_id=receiving_id, event_date=MONDAY, direction="in", amount=500, currency="USD")
+    service.record_cash_ledger(account_id=investing_id, event_date=TUESDAY, direction="out", amount=100, currency="USD")
+    service.record_cash_ledger(account_id=receiving_id, event_date=TUESDAY, direction="in", amount=100, currency="USD")
+    monkeypatch.setattr(portfolio_risk_service, "get_us_portfolio_history", lambda *_: {
+        "AAPL": {MONDAY: 100, TUESDAY: 80},
+    })
+    all_accounts = risk_service.get_risk_report(as_of=TUESDAY, include_realtime=False)["drawdown"]
+    investing = risk_service.get_risk_report(account_id=investing_id, as_of=TUESDAY, include_realtime=False)["drawdown"]
+    receiving = risk_service.get_risk_report(account_id=receiving_id, as_of=TUESDAY, include_realtime=False)["drawdown"]
+
+    assert all_accounts["max_drawdown_pct"] == pytest.approx(100 * 200 / 1500, abs=0.0001)
+    assert investing["max_drawdown_pct"] == pytest.approx(20)
+    assert receiving["max_drawdown_pct"] == 0
+
+
 def test_us_drawdown_reports_missing_prices_when_no_history_can_be_repaired(usd_portfolio, monkeypatch):
     repository, risk_service, account_id = usd_portfolio
     monkeypatch.setattr(portfolio_risk_service, "get_us_portfolio_history", lambda *_, **__: {})

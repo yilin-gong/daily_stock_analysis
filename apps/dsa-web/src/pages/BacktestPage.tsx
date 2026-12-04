@@ -529,10 +529,14 @@ const BacktestPage: React.FC = () => {
             ? text.oneDayModeDescription
             : text.windowModeDescription}
         </p>
+        <details className="mt-2 text-xs text-muted-text">
+          <summary className="w-fit cursor-pointer">{text.fillRulesLabel}</summary>
+          <p className="mt-1">{text.fillRules}</p>
+        </details>
       </header>
 
       {/* Main content */}
-      <main className="flex min-h-0 flex-1 flex-col gap-3 overflow-hidden p-3 lg:flex-row">
+      <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-hidden p-3 lg:flex-row">
         {/* Left sidebar - Performance */}
         <div className="flex flex-col gap-3 lg:w-60 lg:flex-shrink-0 lg:overflow-y-auto">
           {performanceError ? (
@@ -706,7 +710,7 @@ const BacktestPage: React.FC = () => {
             </div>
           )}
         </section>
-      </main>
+      </div>
     </div>
   );
 };

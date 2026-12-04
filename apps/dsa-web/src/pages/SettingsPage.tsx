@@ -382,23 +382,31 @@ function serializeScheduleTimes(times: string[]) {
   return times.map((time) => time.trim()).filter(Boolean).join(',');
 }
 
-function formatSchedulerTimestamp(value: string | null | undefined, language: UiLanguage) {
+function formatSchedulerTimestamp(value: string | null | undefined, language: UiLanguage, timeZone?: string | null) {
   if (!value) {
     return '-';
   }
 
-  const date = new Date(value);
+  const legacy = !/(Z|[+-]\d{2}:?\d{2})$/i.test(value);
+  const date = new Date(legacy ? `${value}Z` : value);
   if (Number.isNaN(date.getTime())) {
     return value;
   }
 
-  return new Intl.DateTimeFormat(language === 'en' ? 'en-US' : 'zh-CN', {
+  const locale = language === 'en' ? 'en-US' : 'zh-CN';
+  const options: Intl.DateTimeFormatOptions = {
     month: '2-digit',
     day: '2-digit',
     hour: '2-digit',
     minute: '2-digit',
     hour12: false,
-  }).format(date);
+  };
+  try {
+    return new Intl.DateTimeFormat(locale, { ...options, timeZone: legacy ? 'UTC' : timeZone ?? undefined }).format(date);
+  } catch (error) {
+    if (!(error instanceof RangeError)) throw error;
+    return new Intl.DateTimeFormat(locale, options).format(date);
+  }
 }
 
 type SchedulerSettingsCardProps = {
@@ -617,17 +625,18 @@ const SchedulerSettingsCard: React.FC<SchedulerSettingsCardProps> = ({
               <div className="rounded-xl border settings-border bg-card/60 px-3 py-2">
                 <dt className="text-muted-text">{t('settings.schedulerEffectiveTimes')}</dt>
                 <dd className="mt-1 font-medium text-foreground">{effectiveStatusTimes.join(', ') || '-'}</dd>
+                {status?.timeZone ? <dd className="mt-1 text-muted-text">{t('settings.schedulerTimeZone', { zone: status.timeZone })}</dd> : null}
               </div>
               <div className="rounded-xl border settings-border bg-card/60 px-3 py-2">
                 <dt className="text-muted-text">{t('settings.schedulerNextRun')}</dt>
                 <dd className="mt-1 font-medium text-foreground">
-                  {formatSchedulerTimestamp(status?.nextRunAt, language)}
+                  {formatSchedulerTimestamp(status?.nextRunAt, language, status?.timeZone)}
                 </dd>
               </div>
               <div className="rounded-xl border settings-border bg-card/60 px-3 py-2">
                 <dt className="text-muted-text">{t('settings.schedulerLastSuccess')}</dt>
                 <dd data-testid="scheduler-last-success" className="mt-1 font-medium text-foreground">
-                  {formatSchedulerTimestamp(status?.lastSuccessAt, language)}
+                  {formatSchedulerTimestamp(status?.lastSuccessAt, language, status?.timeZone)}
                 </dd>
               </div>
               {status?.lastError ? (
@@ -637,6 +646,7 @@ const SchedulerSettingsCard: React.FC<SchedulerSettingsCardProps> = ({
                 </div>
               ) : null}
             </dl>
+            {status?.alertMonitorActive ? <p className="text-xs text-muted-text">{t('settings.schedulerAlertMonitorActive')}</p> : null}
             <div className="flex flex-wrap items-center gap-2">
               <Button
                 type="button"
@@ -1313,7 +1323,7 @@ const SettingsPage: React.FC = () => {
               size="sm"
               className="px-2.5"
               onClick={resetAllDrafts}
-              disabled={isLoading || hasPendingSave}
+              disabled={!hasUnsavedEdits || isLoading || hasPendingSave}
             >
               <RefreshCw className="h-4 w-4" aria-hidden="true" />
               {t('settings.reset')}

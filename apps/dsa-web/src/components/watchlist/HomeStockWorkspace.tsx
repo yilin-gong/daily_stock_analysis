@@ -498,6 +498,9 @@ export const HomeStockWorkspace: React.FC<HomeStockWorkspaceProps> = ({
 }) => {
   const { language, t } = useUiLanguage();
   const [draftCode, setDraftCode] = useState('');
+  const addPlaceholder = t('watchlist.addPlaceholder', {
+    symbol: import.meta.env.VITE_DSA_DEFAULT_MARKET === 'us' ? 'AAPL' : '600519',
+  });
   const quoteKey = useMemo(() => (
     Array.from(new Set(watchlistRows.map((row) => getUsQuoteKey(row.code)).filter(Boolean))).sort().join(',')
   ), [watchlistRows]);
@@ -511,6 +514,9 @@ export const HomeStockWorkspace: React.FC<HomeStockWorkspaceProps> = ({
     new Map<string, WatchlistQuote>(quotesState.snapshot?.quotes.map((quote) => [getUsQuoteKey(quote.stockCode), quote]))
   ), [quotesState.snapshot]);
   const quoteUpdatedTime = formatEasternTime(quotesState.snapshot?.updatedAt, language === 'zh' ? 'zh-CN' : 'en-US');
+  const nextQuoteRefreshTime = !quotesState.isError
+    ? formatEasternTime(quotesState.snapshot?.nextRefreshAt, language === 'zh' ? 'zh-CN' : 'en-US')
+    : null;
   const quoteMarketLabel: Record<'open' | 'closed' | 'unknown', UiTextKey> = {
     open: 'watchlist.quotesMarketOpen',
     closed: 'watchlist.quotesMarketClosed',
@@ -665,6 +671,7 @@ export const HomeStockWorkspace: React.FC<HomeStockWorkspaceProps> = ({
                 <span className="font-medium">{t('watchlist.quotesTitle')}</span>
                 <span>{quoteMarketState}</span>
                 {quoteUpdatedTime ? <span>{t('watchlist.quotesUpdated', { time: quoteUpdatedTime })}</span> : null}
+                {nextQuoteRefreshTime ? <span>{t('watchlist.quotesNextRefresh', { time: nextQuoteRefreshTime })}</span> : null}
               </div>
             ) : null}
             <div className="flex flex-wrap gap-1.5">
@@ -705,10 +712,10 @@ export const HomeStockWorkspace: React.FC<HomeStockWorkspaceProps> = ({
               <Input
                 value={draftCode}
                 onChange={(event) => setDraftCode(event.target.value)}
-                placeholder={t('watchlist.addPlaceholder')}
+                placeholder={addPlaceholder}
                 className="h-8 rounded-lg px-3 text-xs"
                 disabled={watchlistActioning}
-                aria-label={t('watchlist.addPlaceholder')}
+                aria-label={addPlaceholder}
               />
               <Button
                 type="submit"

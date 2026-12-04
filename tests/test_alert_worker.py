@@ -7,10 +7,11 @@ import json
 import os
 import tempfile
 import unittest
-from datetime import date
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
+from zoneinfo import ZoneInfo
 
 import pandas as pd
 
@@ -23,7 +24,7 @@ from src.services.alert_indicators import (
     evaluate_indicator_alert,
     normalize_indicator_parameters,
 )
-from src.services.alert_service import AlertService
+from src.services.alert_service import PRICE_CROSS_SAMPLES, AlertService
 from src.services.alert_worker import AlertWorker
 from src.services.decision_signal_service import DecisionSignalService
 from src.storage import DatabaseManager
@@ -223,6 +224,15 @@ class AlertIndicatorHelperTestCase(unittest.TestCase):
         self.assertEqual(result.data_timestamp, pd.Timestamp("2026-05-18").to_pydatetime())
 
 
+class _DeliveryTestAlertService(AlertService):
+    async def _evaluate_rule(self, rule, monitor, daily_cache=None):
+        # Most worker tests isolate notification, history and cooldown handling.
+        # Use simulated conditions so those tests provide a crossing on demand.
+        if daily_cache is not None:
+            daily_cache.pop(PRICE_CROSS_SAMPLES, None)
+        return await super()._evaluate_rule(rule, monitor, daily_cache=daily_cache)
+
+
 class AlertWorkerTestCase(unittest.TestCase):
     def setUp(self) -> None:
         self.temp_dir = tempfile.TemporaryDirectory()
@@ -243,7 +253,7 @@ class AlertWorkerTestCase(unittest.TestCase):
         os.environ["DATABASE_PATH"] = str(self.db_path)
         Config.reset_instance()
         DatabaseManager.reset_instance()
-        self.service = AlertService()
+        self.service = _DeliveryTestAlertService()
 
     def tearDown(self) -> None:
         DatabaseManager.reset_instance()
@@ -704,10 +714,10 @@ class AlertWorkerTestCase(unittest.TestCase):
         self.assertIn("No realtime quote", triggers[0]["diagnostics"])
         notifier.send_with_results.assert_not_called()
 
-    def test_price_cross_numeric_yyyymmdd_quote_date_writes_correct_timestamp(self) -> None:
+    def test_price_cross_numeric_yyyymmdd_quote_date_is_not_a_realtime_timestamp(self) -> None:
         rule = self._create_rule(target="600519")
         notifier = self._notifier()
-        worker = AlertWorker(config_provider=lambda: self._config(), service=self.service, notifier=notifier)
+        worker = AlertWorker(config_provider=lambda: self._config(), service=AlertService(), notifier=notifier)
 
         with patch(
             "src.agent.events.EventMonitor._get_realtime_quote",
@@ -715,31 +725,36 @@ class AlertWorkerTestCase(unittest.TestCase):
         ):
             stats = worker.run_once()
 
-        self.assertEqual(stats["triggered"], 1)
-        triggers = self._triggers(rule_id=rule["id"], status="triggered")
+        self.assertEqual(stats["triggered"], 0)
+        triggers = self._triggers(rule_id=rule["id"], status="skipped")
         self.assertEqual(len(triggers), 1)
-        self.assertEqual(triggers[0]["data_timestamp"], "2026-05-17T00:00:00")
+        self.assertIsNone(triggers[0]["data_timestamp"])
 
     def test_price_cross_space_separated_quote_time_writes_timestamp(self) -> None:
         rule = self._create_rule(target="600519")
         notifier = self._notifier()
-        worker = AlertWorker(config_provider=lambda: self._config(), service=self.service, notifier=notifier)
+        worker = AlertWorker(config_provider=lambda: self._config(), service=AlertService(), notifier=notifier)
+        quote_time = datetime.now(ZoneInfo("Asia/Shanghai")).replace(microsecond=0)
 
         with patch(
             "src.agent.events.EventMonitor._get_realtime_quote",
-            new=AsyncMock(return_value=SimpleNamespace(price=1810.0, quote_time="2026-05-17 15:00:00")),
+            new=AsyncMock(side_effect=[
+                SimpleNamespace(price=1790.0, quote_time=(quote_time - timedelta(seconds=1)).strftime("%F %T")),
+                SimpleNamespace(price=1810.0, quote_time=quote_time.strftime("%F %T")),
+            ]),
         ):
+            worker.run_once()
             stats = worker.run_once()
 
         self.assertEqual(stats["triggered"], 1)
         triggers = self._triggers(rule_id=rule["id"], status="triggered")
         self.assertEqual(len(triggers), 1)
-        self.assertEqual(triggers[0]["data_timestamp"], "2026-05-17T15:00:00")
+        self.assertEqual(triggers[0]["data_timestamp"], quote_time.astimezone(timezone.utc).isoformat())
 
     def test_ambiguous_numeric_quote_timestamp_is_not_written_as_epoch(self) -> None:
         rule = self._create_rule(target="600519")
         notifier = self._notifier()
-        worker = AlertWorker(config_provider=lambda: self._config(), service=self.service, notifier=notifier)
+        worker = AlertWorker(config_provider=lambda: self._config(), service=AlertService(), notifier=notifier)
 
         with patch(
             "src.agent.events.EventMonitor._get_realtime_quote",
@@ -747,10 +762,31 @@ class AlertWorkerTestCase(unittest.TestCase):
         ):
             stats = worker.run_once()
 
-        self.assertEqual(stats["triggered"], 1)
-        triggers = self._triggers(rule_id=rule["id"], status="triggered")
+        self.assertEqual(stats["triggered"], 0)
+        triggers = self._triggers(rule_id=rule["id"], status="skipped")
         self.assertEqual(len(triggers), 1)
         self.assertIsNone(triggers[0]["data_timestamp"])
+
+    def test_price_cross_requires_two_fresh_distinct_quotes_and_does_not_repeat(self) -> None:
+        rule = self._create_rule(target="AAPL", cooldown_policy={"cooldown_seconds": 0})
+        notifier = self._notifier()
+        worker = AlertWorker(config_provider=lambda: self._config(), service=AlertService(), notifier=notifier)
+        now = datetime.now(timezone.utc)
+        quotes = [
+            SimpleNamespace(price=1810.0, provider_timestamp=(now - timedelta(days=1)).isoformat(), is_stale=True),
+            SimpleNamespace(price=1790.0, provider_timestamp=(now - timedelta(milliseconds=10)).isoformat()),
+            SimpleNamespace(price=1810.0, provider_timestamp=now.isoformat()),
+            SimpleNamespace(price=1810.0, provider_timestamp=now.isoformat()),
+            SimpleNamespace(price=1820.0, provider_timestamp=(now + timedelta(milliseconds=10)).isoformat()),
+        ]
+        with patch("src.agent.events.EventMonitor._get_realtime_quote", new=AsyncMock(side_effect=quotes)):
+            cycles = [worker.run_once() for _ in quotes]
+
+        self.assertEqual([cycle["triggered"] for cycle in cycles], [0, 0, 1, 0, 0])
+        self.assertEqual(cycles[0]["skipped"], 1)
+        triggers = self._triggers(rule_id=rule["id"], status="triggered")
+        self.assertEqual([trigger["data_timestamp"] for trigger in triggers], [now.isoformat()])
+        notifier.send_with_results.assert_called_once()
 
     def test_service_test_rule_exception_uses_same_sanitized_reason_and_message(self) -> None:
         rule = self._create_rule(target="600519")

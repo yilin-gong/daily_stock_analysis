@@ -29,6 +29,7 @@ from src.repositories.alert_repo import AlertRepository
 from src.repositories.portfolio_repo import PortfolioRepository
 from src.services.alert_service import AlertService
 from src.services.alert_worker import AlertWorker
+from src.services.portfolio_market_quotes import UsPortfolioPrice
 from src.services.portfolio_service import PortfolioService
 from src.storage import (
     AlertCooldownRecord, AlertNotificationRecord, AlertTriggerRecord, Base, DatabaseManager,
@@ -177,7 +178,9 @@ class AlertApiTestCase(unittest.TestCase):
             # expansion, repository ordering and database reads throughout.
             with patch("api.v1.endpoints.alerts.get_config", return_value=config), patch.object(
                 PortfolioService, "_fetch_realtime_position_price", side_effect=AssertionError("unexpected live quote"),
-            ) as quote, patch.object(
+            ) as quote, patch(
+                "src.services.portfolio_service.get_us_portfolio_prices", side_effect=AssertionError("unexpected U.S. quote"),
+            ) as us_quote, patch.object(
                 PortfolioRepository, "replace_positions_lots_and_snapshot", autospec=True,
                 side_effect=PortfolioRepository.replace_positions_lots_and_snapshot,
             ) as write, patch("src.services.portfolio_alerts.EXPANDED_TARGET_SOFT_CAP", 2):
@@ -194,14 +197,18 @@ class AlertApiTestCase(unittest.TestCase):
                                     "legacy_configured": 2, "legacy_effective": effective,
                                 })
                 quote.assert_not_called()
+                us_quote.assert_not_called()
                 write.assert_not_called()
                 self.assertEqual(stored_state(), before)
 
-        # Background loading retains its live quote and snapshot persistence.
-        with patch.object(PortfolioService, "_fetch_realtime_position_price", return_value=(30.0, "test")) as quote:
+        # Background loading still uses the U.S. batch quote and persists the snapshot.
+        def quoted_prices(symbols, session):
+            return {symbol: UsPortfolioPrice(30.0, session, "history_close", "fixture", False) for symbol in symbols}
+
+        with patch("src.services.portfolio_service.get_us_portfolio_prices", side_effect=quoted_prices) as quote:
             runtime = AlertWorker()._load_runtime_rules(config)
         self.assertEqual(sum(rule.source == "legacy_env" for rule in runtime), 0)
-        self.assertEqual({call.args[0] for call in quote.call_args_list}, {"AAPL", "MSFT"})
+        self.assertEqual({symbol for call in quote.call_args_list for symbol in call.args[0]}, {"AAPL", "MSFT"})
         self.assertNotEqual(stored_state(), before)
 
     def test_legacy_sources_cache_holdings_expansion_only_within_each_request(self) -> None:

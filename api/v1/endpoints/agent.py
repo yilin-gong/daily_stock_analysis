@@ -94,10 +94,21 @@ class ChatResponse(BaseModel):
     content: str
     session_id: str
     error: Optional[str] = None
+    metrics: Optional[Dict[str, int]] = None
     active_stock_context: Optional[ActiveStockContextResponse]
     session_state_version: int
     session_generation: str
     session_state: SessionStateResponse
+
+
+def _chat_metrics(result, backend_id: str) -> Dict[str, int]:
+    if backend_id != "litellm":
+        return {}
+    metrics = getattr(result, "metrics", None)
+    if not isinstance(metrics, dict):
+        return {}
+    keys = ("stage_count", "model_call_count", "tool_call_count", "wall_time_ms")
+    return {key: metrics[key] for key in keys if type(metrics.get(key)) is int and metrics[key] >= 0}
 
 
 def _public_chat_state(*, active_stock_context, session_state_version, session_generation, selected_skill_ids):
@@ -282,6 +293,7 @@ async def agent_chat(
             content=result.content,
             session_id=session_id,
             error=result.error,
+            metrics=_chat_metrics(result, backend_id) or None,
             **_accepted_state_payload(accepted),
         )
     except ChatSessionStateConflict as exc:
@@ -569,6 +581,8 @@ async def agent_chat_stream(
                 "error_code": getattr(result, "error_code", None),
                 "request_id": request_id,
             })
+            if metrics := _chat_metrics(result, backend_id):
+                event["metrics"] = metrics
             asyncio.run_coroutine_threadsafe(queue.put(event), loop)
         except Exception as exc:
             logger.error("Agent stream error: %s", exc)

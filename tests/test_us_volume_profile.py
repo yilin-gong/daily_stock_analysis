@@ -121,6 +121,7 @@ def test_successive_profile_requests_reuse_provider_data():
         second = profile.get_us_volume_profile("IBM", as_of=as_of)
     assert first == second
     assert first["status"] == "available"
+    assert datetime.fromisoformat(first["retrieved_at"]).tzinfo == timezone.utc
     resolver.assert_called_once_with("IBM")
     request.assert_called_once_with("106.IBM")
 

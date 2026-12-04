@@ -70,7 +70,6 @@ from src.llm.usage import (
     attach_message_hmacs,
     extract_usage_payload,
     normalize_litellm_usage,
-    should_persist_usage_telemetry,
 )
 from src.llm.local_cli_backend import redact_diagnostic_text
 from src.llm.provider_cache import (
@@ -1788,6 +1787,7 @@ class AnalysisResult:
     # 旧历史记录未持久化 news_result_count，重建时必须与明确的 None 区分，
     # 否则会把未知旧数据误报成「未配置搜索渠道」。实时分析默认值始终可信。
     news_result_count_known: bool = True
+    news_search_status: Optional[str] = None
     # 本次分析实际收到的消息面证据（news_context）是否非空。
     # news_result_count 只是「实时搜索命中了几条」，而披露断言的是「结论有没有用到
     # 新闻面证据」——两者是不同命题：news_context 还可能来自社交情绪或本地已落库的
@@ -1804,6 +1804,8 @@ class AnalysisResult:
 
     # ========== 模型标记（Issue #528）==========
     model_used: Optional[str] = None  # 分析使用的 LLM 模型（完整名，如 gemini/gemini-3.6-flash）
+    requested_model: Optional[str] = None
+    response_model: Optional[str] = None
 
     # ========== 历史对比（Report Engine P0）==========
     query_id: Optional[str] = None  # 本次分析 query_id，用于历史对比时排除本次记录
@@ -1847,12 +1849,15 @@ class AnalysisResult:
             'search_performed': self.search_performed,
             'news_result_count': self.news_result_count,
             'news_result_count_known': self.news_result_count_known,
+            'news_search_status': self.news_search_status,
             'news_evidence_present': self.news_evidence_present,
             'success': self.success,
             'error_message': self.error_message,
             'current_price': self.current_price,
             'change_pct': self.change_pct,
             'model_used': self.model_used,
+            'requested_model': self.requested_model,
+            'response_model': self.response_model,
             'market_structure_context': self.market_structure_context,
         }
 
@@ -3628,6 +3633,11 @@ Output strictly in the following JSON format. This is a complete Decision Dashbo
                     },
                 ) from fallback_exc
             used_fallback_backend = True
+        diagnostics = getattr(result, "diagnostics", None) or {}
+        if requested_model := diagnostics.get("requested_model"):
+            result.usage["requested_model"] = requested_model
+        if response_model := diagnostics.get("response_model"):
+            result.usage.setdefault("response_model", response_model)
         if used_fallback_backend:
             # A generation backend fallback is distinct from a model alias.
             result.usage = {**result.usage, "route_model": result.usage.get("route_model") or result.model}
@@ -3685,6 +3695,7 @@ Output strictly in the following JSON format. This is a complete Decision Dashbo
         last_model: Optional[str] = None
         last_provider: Optional[str] = None
         last_usage: Dict[str, Any] = {}
+        observe_response = (audit_context or {}).get("model_response_observer")
         effective_system_prompt = system_prompt or self.TEXT_SYSTEM_PROMPT
         router_model_names = set(get_configured_llm_models(config.llm_model_list))
         for model in models_to_try:
@@ -3835,7 +3846,10 @@ Output strictly in the following JSON format. This is a complete Decision Dashbo
                     if usage_provider:
                         _stream_usage.setdefault("provider", usage_provider)
                     _stream_usage["route_model"] = model
+                    _stream_usage["requested_model"] = model
                     last_usage = _stream_usage
+                    if callable(observe_response):
+                        observe_response(_stream_usage, actual_model)
                     if response_validator is not None:
                         response_validator(_stream_text)
                     return _stream_text, actual_model, _stream_usage
@@ -3866,7 +3880,7 @@ Output strictly in the following JSON format. This is a complete Decision Dashbo
                 if response_provider:
                     last_provider = response_provider
                 content = self._extract_completion_text(response)
-                if content:
+                if content or (response is not None and callable(observe_response)):
                     usage_messages = None if audit_context is not None else call_kwargs["messages"]
                     usage = self._normalize_usage(
                         extract_usage_payload(response),
@@ -3882,15 +3896,19 @@ Output strictly in the following JSON format. This is a complete Decision Dashbo
                         usage.setdefault("response_model", response_model)
                     if response_provider or usage_provider:
                         usage.setdefault("provider", response_provider or usage_provider)
-                    last_response_text = content
-                    last_model = actual_model
-                    if response_provider:
-                        last_provider = response_provider
                     usage["route_model"] = model
-                    last_usage = usage
-                    if response_validator is not None:
-                        response_validator(content)
-                    return (content, actual_model, usage)
+                    usage["requested_model"] = model
+                    if callable(observe_response):
+                        observe_response(usage, actual_model)
+                    if content:
+                        last_response_text = content
+                        last_model = actual_model
+                        if response_provider:
+                            last_provider = response_provider
+                        last_usage = usage
+                        if response_validator is not None:
+                            response_validator(content)
+                        return (content, actual_model, usage)
                 raise ValueError("LLM returned empty response")
 
             except Exception as e:
@@ -3944,8 +3962,11 @@ Output strictly in the following JSON format. This is a complete Decision Dashbo
             )
             if isinstance(result, tuple):
                 text, model_used, usage = result
-                if should_persist_usage_telemetry(usage):
-                    persist_llm_usage(usage, model_used, call_type="market_review")
+                backend, _ = self._resolve_generation_backend_config()
+                persist_llm_usage(
+                    usage, model_used, call_type="market_review", attempt_kind="initial",
+                    backend=(usage or {}).get("backend") or backend,
+                )
                 return text
             return result
         except GenerationError:
@@ -3977,13 +3998,19 @@ Output strictly in the following JSON format. This is a complete Decision Dashbo
             )
             if not isinstance(result, GenerationResult):
                 raise TypeError("generation backend returned an invalid result")
-            if should_persist_usage_telemetry(result.usage):
-                persist_llm_usage(result.usage, result.model, call_type="market_review")
+            persist_llm_usage(
+                result.usage, result.model, call_type="market_review", attempt_kind="initial", backend=result.backend,
+            )
             return result
         except GenerationError:
             raise
         except _AllModelsFailedError as exc:
             backend_id, fallback_backend_id = self._resolve_generation_backend_config()
+            if exc.last_response_text is not None:
+                persist_llm_usage(
+                    exc.last_usage, exc.last_model, call_type="market_review", attempt_kind="initial",
+                    backend=fallback_backend_id or backend_id,
+                )
             if not fallback_backend_id and backend_id == LITELLM_BACKEND_ID:
                 logger.warning(
                     "[generate_text_with_metadata] Primary LiteLLM exhausted all configured models; "
@@ -4228,6 +4255,18 @@ Output strictly in the following JSON format. This is a complete Decision Dashbo
 
             while True:
                 start_time = time.time()
+                attempted_backend_id = backend_id
+                attempt_kind = "integrity_retry" if retry_count else "initial"
+                observed_response = False
+
+                def record_litellm_response(usage, model) -> None:
+                    nonlocal observed_response
+                    persist_llm_usage(
+                        usage, model, call_type="analysis", stock_code=code,
+                        attempt_kind=attempt_kind, backend=LITELLM_BACKEND_ID,
+                    )
+                    observed_response = True
+
                 try:
                     response_text, model_used, llm_usage = self._call_litellm(
                         current_prompt,
@@ -4236,7 +4275,7 @@ Output strictly in the following JSON format. This is a complete Decision Dashbo
                         stream=True,
                         stream_progress_callback=stream_progress_callback,
                         response_validator=self._validate_json_response,
-                        audit_context=legacy_audit_context,
+                        audit_context={**legacy_audit_context, "model_response_observer": record_litellm_response},
                     )
                 except _AllModelsFailedError as exc:
                     if exc.last_response_text is not None:
@@ -4248,9 +4287,17 @@ Output strictly in the following JSON format. This is a complete Decision Dashbo
                         response_text = exc.last_response_text
                         model_used = exc.last_model
                         llm_usage = exc.last_usage
+                        attempted_backend_id = LITELLM_BACKEND_ID
                     else:
                         raise
                 elapsed = time.time() - start_time
+                # Count each completed model request even if the report needs
+                # another attempt to fill required fields or cannot be parsed.
+                if not observed_response:
+                    persist_llm_usage(
+                        llm_usage, model_used, call_type="analysis", stock_code=code, attempt_kind=attempt_kind,
+                        backend=(llm_usage or {}).get("backend") or attempted_backend_id,
+                    )
 
                 # 记录响应信息
                 logger.info(
@@ -4276,6 +4323,8 @@ Output strictly in the following JSON format. This is a complete Decision Dashbo
                 result.search_performed = bool(news_context)
                 result.market_snapshot = self._build_market_snapshot(context)
                 result.model_used = model_used
+                result.requested_model = llm_usage.get("requested_model")
+                result.response_model = llm_usage.get("response_model")
                 result.report_language = report_language
                 normalize_chip_structure_availability(result, context.get("chip"))
 
@@ -4314,9 +4363,6 @@ Output strictly in the following JSON format. This is a complete Decision Dashbo
                         missing_fields,
                     )
                     break
-
-            if should_persist_usage_telemetry(llm_usage):
-                persist_llm_usage(llm_usage, model_used, call_type="analysis", stock_code=code)
 
             logger.info(f"[LLM解析] {name}({code}) 分析完成: {result.trend_prediction}, 评分 {result.sentiment_score}")
 

@@ -2,7 +2,7 @@
 
 import json
 import re
-from collections.abc import Generator, Iterator
+from collections.abc import Callable, Generator, Iterator
 from datetime import date, datetime
 from ipaddress import ip_address
 from urllib.parse import parse_qsl, urlsplit
@@ -11,13 +11,18 @@ from zoneinfo import ZoneInfo
 
 CODEX_NEWS_SECTION = "Codex 网页新闻"
 FINNHUB_NEWS_SECTION = "Finnhub 个股新闻"
-_HEADER = re.compile(rf"## (?:本地资讯证据池|{CODEX_NEWS_SECTION}|{FINNHUB_NEWS_SECTION})（.+/(?P<code>[^/]+)）")
-_EASTERN = ZoneInfo("America/New_York")
+_HEADER = re.compile(
+    rf"## (?P<section>本地资讯证据池|{CODEX_NEWS_SECTION}|{FINNHUB_NEWS_SECTION})（.+/(?P<code>[^/]+)）"
+)
 _TRACKING_PARAMS = {"fbclid", "gclid", "mc_cid", "mc_eid"}
 _ROW = re.compile(r"([1-9][0-9]*)\. (.+)")
 _PUBLISHED_DATE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}(?:[T ].+)?")
 _SUMMARY_PREFIX = "   摘要："
 _URL_PREFIX = "   来源："
+_VERIFICATION_PREFIX = "   核验："
+LINK_ONLY = "link_only"
+_EASTERN = ZoneInfo("America/New_York")
+SOURCE_METADATA = "source_metadata"
 _MAX_URL_LENGTH = 2048
 _MAX_TITLE_LENGTH = 300
 _MAX_SNIPPET_LENGTH = 200
@@ -78,43 +83,74 @@ def normalize_report_news_url(url: str) -> tuple:
     return host, parsed.path.rstrip("/") or "/", identity_query
 
 
+def _filter_section_rows(section: str, keep_row: Callable[[list[str]], bool]) -> str | None:
+    lines = section.splitlines()
+    starts = [index for index, line in enumerate(lines) if _ROW.fullmatch(line)]
+    if not lines or not starts or not _HEADER.fullmatch(lines[0]):
+        return section
+    kept = lines[:starts[0]]
+    number = 0
+    for start, stop in zip(starts, [*starts[1:], len(lines)]):
+        row = lines[start:stop]
+        if keep_row(row):
+            number += 1
+            kept.extend([f"{number}. {row[0].split('. ', 1)[1]}", *row[1:]])
+    return "\n".join(kept) if number else None
+
+
+def report_news_context_for_analysis(content: str | None) -> str | None:
+    """Keep opened-only links on the report page, outside the model's evidence."""
+    if not content:
+        return content
+    sections = [
+        _filter_section_rows(section, lambda row: f"{_VERIFICATION_PREFIX}{LINK_ONLY}" not in row)
+        for section in re.split(r"\n[ \t]*\n", content)
+    ]
+    return "\n\n".join(section.strip() for section in sections if section and section.strip()) or None
+
+
 def combine_report_news_context(*sources: tuple[str | None, str]) -> tuple[str | None, list[str]]:
     """Combine formatted supplemental sources, keeping the first linked copy."""
     seen = set()
     sections = []
     labels = []
+
+    def keep_first_link(row: list[str]) -> bool:
+        url = next((_web_url(line.removeprefix(_URL_PREFIX))
+                    for line in row if line.startswith(_URL_PREFIX)), "")
+        if not url:
+            return True
+        key = normalize_report_news_url(url)
+        if key in seen:
+            return False
+        seen.add(key)
+        return True
+
     for content, label in sources:
         if not content or not content.strip():
             continue
-        lines = content.splitlines()
-        starts = [index for index, line in enumerate(lines) if _ROW.fullmatch(line)]
-        if _HEADER.fullmatch(lines[0]) and starts:
-            kept = lines[:starts[0]]
-            number = 0
-            for start, stop in zip(starts, [*starts[1:], len(lines)]):
-                row = lines[start:stop]
-                url = next((_web_url(line.removeprefix(_URL_PREFIX))
-                            for line in row if line.startswith(_URL_PREFIX)), "")
-                if url:
-                    key = normalize_report_news_url(url)
-                    if key in seen:
-                        continue
-                    seen.add(key)
-                number += 1
-                kept.extend([f"{number}. {row[0].split('. ', 1)[1]}", *row[1:]])
-            if not number:
-                continue
-            content = "\n".join(kept)
+        content = _filter_section_rows(content, keep_first_link)
+        if not content:
+            continue
         sections.append(content)
-        labels.append(label)
+        if report_news_context_for_analysis(content):
+            labels.append(label)
     return ("\n\n".join(sections) if sections else None), labels
 
 
-def _publication_date(value: str) -> str:
-    if not _PUBLISHED_DATE.fullmatch(value):
+def report_news_published_at(value: object) -> str:
+    """Retain the source's precision and offset, rather than inventing midnight."""
+    if isinstance(value, datetime):
+        return value.isoformat() if value.utcoffset() is not None else value.date().isoformat()
+    if isinstance(value, date):
+        return value.isoformat()
+    if not isinstance(value, str) or not _PUBLISHED_DATE.fullmatch(value):
         return ""
     try:
-        return date.fromisoformat(value[:10]).isoformat()
+        if len(value) == 10:
+            return date.fromisoformat(value).isoformat()
+        stamp = datetime.fromisoformat(value)
+        return stamp.isoformat() if stamp.utcoffset() is not None else stamp.date().isoformat()
     except ValueError:
         return ""
 
@@ -128,12 +164,12 @@ def _saved_evidence(news_content: str | None, code: str) -> Iterator[dict[str, s
     while line is not None:
         header = _HEADER.fullmatch(line)
         if header and header["code"].casefold() == code.casefold():
-            line = yield from _saved_section(lines)
+            line = yield from _saved_section(lines, header["section"])
         else:
             line = next(lines, None)
 
 
-def _saved_section(lines: Iterator[str]) -> Generator[dict[str, str], None, str | None]:
+def _saved_section(lines: Iterator[str], section: str) -> Generator[dict[str, str], None, str | None]:
     line = next(lines, None)
     expected = 1
     while line is not None and (match := _ROW.fullmatch(line)):
@@ -151,6 +187,10 @@ def _saved_section(lines: Iterator[str]) -> Generator[dict[str, str], None, str 
             url = _web_url(line.removeprefix(_URL_PREFIX))
             line = next(lines, None)
 
+        verification = None
+        if line is not None and line.startswith(_VERIFICATION_PREFIX):
+            verification = line.removeprefix(_VERIFICATION_PREFIX).strip()
+            line = next(lines, None)
         source = ""
         published = ""
         title_without_meta, marker, metadata = title.rpartition("（")
@@ -158,22 +198,41 @@ def _saved_section(lines: Iterator[str]) -> Generator[dict[str, str], None, str 
             title = title_without_meta.strip()
             source = metadata[:-1]
             source_without_date, separator, published_value = source.rpartition(" / ")
-            published = _publication_date(published_value) if separator else ""
+            published = report_news_published_at(published_value) if separator else ""
             if published:
                 source = source_without_date
-                if source.startswith("Finnhub · "):
-                    try:
-                        stamp = datetime.fromisoformat(published_value)
-                        if stamp.tzinfo is not None:
-                            published = stamp.astimezone(_EASTERN).strftime("%Y-%m-%d %H:%M %Z")
-                    except ValueError:
-                        pass
-        attribution = " · ".join(part for part in (source.strip(), published) if part)
+        channel = {
+            FINNHUB_NEWS_SECTION: "Finnhub",
+            CODEX_NEWS_SECTION: "Codex Web",
+            "本地资讯证据池": "Local intelligence",
+        }[section]
+        if section == CODEX_NEWS_SECTION and verification != SOURCE_METADATA:
+            # Historical Codex rows also predate explicit publisher corroboration.
+            verification = LINK_ONLY
+            published = ""
+        publisher = source.strip()
+        if section != "本地资讯证据池":
+            publisher = publisher.removeprefix(f"{channel} · ")
+        legacy_date = published
+        if section == FINNHUB_NEWS_SECTION and len(published) > 10:
+            legacy_date = datetime.fromisoformat(published).astimezone(_EASTERN).strftime("%Y-%m-%d %H:%M %Z")
+        attribution = " · ".join(part for part in (source.strip(), legacy_date) if part)
         snippet = " — ".join(part for part in (attribution, summary) if part)
         if len(snippet) > _MAX_SNIPPET_LENGTH:
             snippet = snippet[:_MAX_SNIPPET_LENGTH - 1].rstrip() + "…"
-        yield {"title": title[:_MAX_TITLE_LENGTH], "snippet": snippet, "url": url}
+        item = {
+            "title": title[:_MAX_TITLE_LENGTH], "snippet": snippet, "summary": summary[:_MAX_SNIPPET_LENGTH],
+            "url": url, "publisher": publisher, "published_at": published, "source_channel": channel,
+        }
+        if verification in {LINK_ONLY, SOURCE_METADATA}:
+            item["verification"] = verification
+        yield item
     return line
+
+
+def stored_report_news_sources(content: str | None, code: str) -> list[dict[str, str]]:
+    """Read the saved publisher metadata used to corroborate supplementary links."""
+    return list(_saved_evidence(content, code))
 
 
 def _local_report_news(record) -> list[dict[str, str]]:

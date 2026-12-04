@@ -5,8 +5,8 @@ from __future__ import annotations
 import logging
 from bisect import bisect_right
 from concurrent.futures import Future, ThreadPoolExecutor, TimeoutError
-from dataclasses import dataclass
-from datetime import date, datetime, timedelta
+from dataclasses import dataclass, replace
+from datetime import date, datetime, timedelta, timezone
 from math import fsum, isfinite
 from threading import Lock
 from time import monotonic
@@ -68,6 +68,7 @@ class UsVolumeProfile(TypedDict):
     provider_symbol: str | None
     window_start: str | None
     window_end: str | None
+    retrieved_at: str | None
     session_count: int
     includes_current_partial_session: bool
     bar_count: int
@@ -81,6 +82,7 @@ class _MinuteSample:
     bars: pd.DataFrame | None = None
     reason: UnavailableReason | None = None
     alpaca_bars: list[tuple[datetime, float, float]] | None = None
+    retrieved_at: datetime | None = None
 
 
 _CACHE: dict[str, tuple[float, _MinuteSample]] = {}
@@ -158,6 +160,8 @@ def _fetch_sample(stock_code: str) -> _MinuteSample:
 
 def _fetch_and_cache(stock_code: str) -> _MinuteSample:
     sample = _fetch_sample(stock_code)
+    if sample.reason is None:
+        sample = replace(sample, retrieved_at=datetime.now(timezone.utc))
     lifetime = _FRESH_SECONDS if sample.reason is None else _RETRY_SECONDS
     with _LOCK:
         if len(_CACHE) >= _MAX_CACHED_SYMBOLS:
@@ -201,6 +205,7 @@ def _unavailable(
         "provider_symbol": provider_symbol,
         "window_start": None,
         "window_end": None,
+        "retrieved_at": None,
         "session_count": 0,
         "includes_current_partial_session": False,
         "bar_count": 0,
@@ -324,6 +329,7 @@ def get_us_volume_profile(stock_code: str, *, as_of: datetime | None = None) -> 
             "provider_symbol": sample.provider_symbol,
             "window_start": min(bars).isoformat(),
             "window_end": max(bars).isoformat(),
+            "retrieved_at": sample.retrieved_at.isoformat() if sample.retrieved_at else None,
             "session_count": len({stamp.date() for stamp in bars}),
             "includes_current_partial_session": current_partial,
             "bar_count": len(bars),

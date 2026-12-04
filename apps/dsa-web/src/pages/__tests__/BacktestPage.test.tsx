@@ -185,7 +185,7 @@ describe('BacktestPage', () => {
     expect(await screen.findByText('共 21 条结果 · 第 2 / 2 页')).toBeInTheDocument();
     expect(mockGetResults).toHaveBeenLastCalledWith({ evalWindowDays: 10, page: 2, limit: 20 });
 
-    fireEvent.click(screen.getByRole('button', { name: '筛选' }));
+    fireEvent.click(screen.getByRole('button', { name: '应用筛选' }));
 
     expect(await screen.findByRole('columnheader', { name: '实际表现' })).toBeInTheDocument();
     expect(screen.getByText('筛选 AAPL · 1 日窗口 · 盘中 · 自 2026-03-01')).toBeInTheDocument();
@@ -300,7 +300,7 @@ describe('BacktestPage', () => {
     fireEvent.change(phaseSelect, { target: { value: 'intraday' } });
     fireEvent.change(fromInput, { target: { value: '2026-03-01' } });
     fireEvent.change(toInput, { target: { value: '2026-03-31' } });
-    fireEvent.click(screen.getByRole('button', { name: '筛选' }));
+    fireEvent.click(screen.getByRole('button', { name: '应用筛选' }));
 
     await waitFor(() => {
       expect(mockGetResults).toHaveBeenLastCalledWith({
@@ -445,7 +445,7 @@ describe('BacktestPage', () => {
     render(<BacktestPage />);
 
     await screen.findByPlaceholderText('按股票代码筛选（留空表示全部）');
-    fireEvent.click(screen.getByRole('button', { name: '1 日验证' }));
+    fireEvent.click(screen.getByRole('button', { name: '查看 1 日结果' }));
 
     await waitFor(() => {
       expect(mockGetResults).toHaveBeenLastCalledWith({

@@ -1107,6 +1107,8 @@ describe('StockScreeningPage', () => {
         code: 'AAPL',
         name: 'Apple',
         price: 185,
+        score: 86,
+        riskLevel: 'medium',
         changePct: 0,
         reason: '',
         raw: {},
@@ -1124,6 +1126,7 @@ describe('StockScreeningPage', () => {
       snapshotCount: 55,
       snapshotAsOf: '2026-12-03',
       snapshotUniverseCount: 60,
+      riskEnabled: false,
       dsaEnrichment: { enabled: false },
     });
 
@@ -1136,13 +1139,15 @@ describe('StockScreeningPage', () => {
     expect(screen.queryByRole('heading', { name: '热点题材' })).not.toBeInTheDocument();
     expect(getHotspots).not.toHaveBeenCalled();
 
-    fireEvent.click(screen.getByRole('button', { name: /运行选股/ }));
+    fireEvent.click(screen.getByRole('button', { name: '运行美股选股' }));
     expect(await screen.findByText('行情日期（美东）：2026-12-03')).toBeInTheDocument();
     expect(screen.getByText('取得行情：55 / 60 只')).toBeVisible();
     expect(screen.getByText('本次扫描范围：60 只')).toBeInTheDocument();
     expect(screen.getByText('2026-12-03 美东已收盘。复权收盘价 185.00 美元，较上一个交易日 0.00%，估算成交额 2.20 亿 美元。')).toBeVisible();
     expect(screen.getByText('来源：Yahoo Finance 日线 · 质量：收盘行情')).toBeVisible();
     expect(screen.getAllByText('本次选股未检索')).toHaveLength(2);
+    expect(screen.getAllByText('本次未评估')).toHaveLength(2);
+    expect(screen.getByRole('cell', { name: '86.00' })).toHaveClass('whitespace-nowrap');
     const collapse = screen.getByRole('button', { name: '收起' });
     expect(collapse).toHaveAccessibleDescription('AAPL');
     expect(collapse).toHaveAttribute('aria-expanded', 'true');

@@ -70,6 +70,7 @@ def volume_profile(stock_code="AAPL", source="alpaca_sip", **overrides):
         "bins": [{"price_low": 100, "price_high": 105, "volume": 1000.0, "volume_percent": 100.0}],
         "window_start": "2026-12-03T10:00:00-05:00",
         "window_end": "2026-12-04T14:00:00-05:00",
+        "retrieved_at": "2026-12-04T19:50:00+00:00",
         **overrides,
     }
 
@@ -135,6 +136,18 @@ def test_ignores_invalid_cache_unknown_market_and_out_of_window_events():
     assert load_data_center_observations(db, now=NOW) == {}
 
 
+def test_stooq_fallback_is_observed_without_crediting_failed_yahoo():
+    db = ObservationDatabase()
+    db.add("AAPL", market="us", runs=[
+        provider_run("YfinanceFetcher", "get_realtime_quote", 4, success=False, fallback_to="Stooq"),
+        provider_run("Stooq", "get_realtime_quote", 4, fallback_from="YfinanceFetcher"),
+    ])
+    evidence = load_data_center_evidence(db, now=NOW)
+    expected = DataCenterObservation("stooq", "2026-12-04T19:56:00+00:00")
+    assert evidence.datasets == {("quote.realtime", "us"): expected}
+    assert evidence.providers == {("stooq", "us"): expected}
+
+
 def test_scan_is_bounded_and_uses_server_clock_for_legacy_event_times():
     db = ObservationDatabase()
     db.add("AAPL", market="us", profile=volume_profile(), runs=[provider_run("YfinanceFetcher", "get_realtime_quote", 5)])
@@ -149,19 +162,21 @@ def test_scan_is_bounded_and_uses_server_clock_for_legacy_event_times():
     }
 
 
-def test_volume_profile_evidence_uses_report_time_and_preserves_both_sources():
+def test_volume_profile_evidence_uses_original_retrieval_time_and_preserves_both_sources():
     db = ObservationDatabase()
     db.add("BRK-B", market="us", profile=volume_profile("BRK.B"), report_at=NOW - timedelta(minutes=4))
-    db.add("AAPL", market="us", profile=volume_profile(source="akshare_eastmoney"), report_at=NOW - timedelta(minutes=2))
+    cached_profile = volume_profile(source="akshare_eastmoney", retrieved_at="2026-12-04T19:52:00+00:00")
+    db.add("AAPL", market="us", profile=cached_profile, report_at=NOW - timedelta(minutes=2))
+    db.add("AAPL", market="us", profile=cached_profile, report_at=NOW)
 
     evidence = load_data_center_evidence(db, now=NOW)
 
     assert evidence.datasets == {
-        ("volume.profile", "us"): DataCenterObservation("akshare", "2026-12-04T19:58:00+00:00"),
+        ("volume.profile", "us"): DataCenterObservation("akshare", "2026-12-04T19:52:00+00:00"),
     }
     assert evidence.providers == {
-        ("alpaca", "us"): DataCenterObservation("alpaca", "2026-12-04T19:56:00+00:00"),
-        ("akshare", "us"): DataCenterObservation("akshare", "2026-12-04T19:58:00+00:00"),
+        ("alpaca", "us"): DataCenterObservation("alpaca", "2026-12-04T19:50:00+00:00"),
+        ("akshare", "us"): DataCenterObservation("akshare", "2026-12-04T19:52:00+00:00"),
     }
 
 
@@ -182,6 +197,10 @@ def test_volume_profile_ignores_unavailable_empty_untrusted_and_mismatched_sampl
         volume_profile(window_end="2026-12-04T14:00:00"),
         volume_profile(window_end="2026-12-04T19:00:00-05:00"),
         volume_profile(window_start="2026-12-04T14:30:00-05:00"),
+        volume_profile(retrieved_at=None),
+        volume_profile(retrieved_at="2026-12-04T19:52:00"),
+        volume_profile(retrieved_at="2026-12-04T17:00:00+00:00"),
+        volume_profile(retrieved_at="2026-12-04T21:00:00+00:00"),
     ):
         db.add("AAPL", market="us", profile=profile)
     db.add("AAPL", market="cn", profile=volume_profile())

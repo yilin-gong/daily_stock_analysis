@@ -13,6 +13,7 @@ A股自选股智能分析系统 - 核心分析流水线
 
 import logging
 import inspect
+import os
 import threading
 import time
 from pathlib import Path
@@ -74,9 +75,14 @@ from src.llm.backend_registry import (
     resolve_generation_backend_id,
 )
 from src.llm.generation_backend import GenerationError
-from src.services.empty_news import news_evidence_present
+from src.services.empty_news import NewsSearchStatus, classify_news_search, news_evidence_present
 from src.services.finnhub_news import get_finnhub_company_news_context
-from src.services.report_news_evidence import combine_report_news_context, public_report_news_url
+from src.services.report_news_evidence import (
+    combine_report_news_context,
+    public_report_news_url,
+    report_news_context_for_analysis,
+    report_news_published_at,
+)
 from src.formatters import strip_hidden_markdown_metadata
 from src.phase_decision_guardrail import apply_phase_decision_guardrails
 from src.services.daily_market_context import (
@@ -734,7 +740,8 @@ class StockAnalysisPipeline:
             has_ticker_news = False
             news_result_count: Optional[int] = None
             self._emit_progress(46, f"{stock_name}：正在检索新闻与舆情")
-            if self.search_service is not None and self.search_service.is_available:
+            search_available = bool(self.search_service is not None and self.search_service.is_available)
+            if search_available:
                 logger.info(f"{stock_name}({code}) 开始多维度情报搜索...")
 
                 # 检索已发起：此后即使一条都没拿到，也是「执行了但零命中」而非
@@ -753,12 +760,14 @@ class StockAnalysisPipeline:
 
                 # 格式化情报报告
                 if intel_results:
-                    latest = intel_results.get("latest_news")
-                    has_ticker_news = bool(market == "us" and latest and latest.success and any(
+                    has_ticker_news = market == "us" and any(
                         getattr(item, "relevance_category", None) == "direct_company_news"
                         and public_report_news_url(getattr(item, "url", None))
-                        for item in latest.results
-                    ))
+                        and report_news_published_at(getattr(item, "published_date", None))
+                        for name, response in intel_results.items()
+                        if name in {"latest_news", "announcements", "risk_check"} and response.success
+                        for item in response.results
+                    )
                     total_results = sum(
                         len(r.results) for r in intel_results.values() if r.success
                     )
@@ -815,12 +824,13 @@ class StockAnalysisPipeline:
                 except Exception as e:
                     logger.warning(f"{stock_name}({code}) Social sentiment fetch failed: {e}")
 
-            if persisted_intelligence_context:
-                news_context = (
-                    f"{news_context}\n\n{persisted_intelligence_context}"
-                    if news_context
-                    else persisted_intelligence_context
-                )
+            analysis_news_context = report_news_context_for_analysis(persisted_intelligence_context)
+            news_for_report = "\n\n".join(
+                block for block in (news_context, persisted_intelligence_context) if block
+            ) or None
+            news_context = "\n\n".join(
+                block for block in (news_context, analysis_news_context) if block
+            ) or None
 
             # Step 5: 获取分析上下文（技术面数据）
             self._emit_progress(58, f"{stock_name}：正在整理分析上下文")
@@ -924,13 +934,16 @@ class StockAnalysisPipeline:
                     # 交给展示层区分「未配置渠道」「检索零命中」和「正常命中」。
                     # 该值此前只进了诊断快照，报告层拿不到。
                     result.news_result_count = news_result_count
+                    result.news_search_status = self._report_news_search_status(
+                        code, market, search_available, news_result_count,
+                    )
                     # 三路来源逐个登记，不看拼好的 news_context 整段：
                     # format_intel_report() 零命中时仍输出占位文本，整段永远非空，
                     # 拿它判定会把「搜了但一条没拿到」误判成有证据。
                     result.news_evidence_present = news_evidence_present(
                         news_result_count,
                         social_evidence_context,
-                        persisted_intelligence_context,
+                        analysis_news_context,
                     )
                 record_llm_run(
                     success=bool(result and getattr(result, "success", True)),
@@ -1021,6 +1034,7 @@ class StockAnalysisPipeline:
                         enhanced_context=enhanced_context,
                         news_content=news_context,
                         news_result_count=news_result_count,
+                        news_search_status=result.news_search_status,
                         realtime_quote=realtime_quote,
                         chip_data=chip_data,
                         analysis_context_pack_overview=analysis_context_pack_overview,
@@ -1033,7 +1047,7 @@ class StockAnalysisPipeline:
                         result=result,
                         query_id=query_id,
                         report_type=report_type.value,
-                        news_content=news_context,
+                        news_content=news_for_report,
                         context_snapshot=context_snapshot,
                         save_snapshot=self.save_context_snapshot
                     )
@@ -1653,12 +1667,13 @@ class StockAnalysisPipeline:
                 stock_name=stock_name,
                 market=("cn" if is_index else get_market_for_stock(normalize_stock_code(code)) or "cn"),
             )
-            if persisted_intelligence_context:
+            analysis_news_context = report_news_context_for_analysis(persisted_intelligence_context)
+            if analysis_news_context:
                 existing = initial_context.get("news_context")
                 initial_context["news_context"] = (
-                    f"{existing}\n\n{persisted_intelligence_context}"
+                    f"{existing}\n\n{analysis_news_context}"
                     if existing
-                    else persisted_intelligence_context
+                    else analysis_news_context
                 )
                 logger.info(f"[{code}] Agent mode: local intelligence evidence injected into news_context")
             if social_evidence_context:
@@ -1754,7 +1769,12 @@ class StockAnalysisPipeline:
                 result.news_evidence_present = news_evidence_present(
                     result.news_result_count,
                     social_evidence_context,
-                    persisted_intelligence_context,
+                    analysis_news_context,
+                )
+            if result is not None:
+                result.news_search_status = self._report_news_search_status(
+                    code, market, bool(self.search_service is not None and self.search_service.is_available),
+                    getattr(result, "news_result_count", None) or None,
                 )
             record_llm_run(
                 success=bool(result and getattr(result, "success", True)),
@@ -1975,6 +1995,8 @@ class StockAnalysisPipeline:
                             "stock_name": resolved_stock_name,
                         },
                         news_content=initial_context.get("news_context"),
+                        news_result_count=getattr(result, "news_result_count", None),
+                        news_search_status=result.news_search_status,
                         realtime_quote=realtime_quote,
                         chip_data=chip_data,
                         analysis_context_pack_overview=analysis_context_pack_overview,
@@ -2986,6 +3008,7 @@ class StockAnalysisPipeline:
         realtime_quote: Any,
         chip_data: Optional[ChipDistribution],
         news_result_count: Optional[int] = None,
+        news_search_status: Optional[NewsSearchStatus] = None,
         analysis_context_pack_overview: Optional[Dict[str, Any]] = None,
         market_phase_summary: Optional[Dict[str, Any]] = None,
         volume_profile_code: Optional[str] = None,
@@ -3007,6 +3030,8 @@ class StockAnalysisPipeline:
             snapshot["news_retrieval_content"] = news_content
         if news_result_count is not None:
             snapshot["news_result_count"] = news_result_count
+        if news_search_status is not None:
+            snapshot["news_search_status"] = news_search_status
         if analysis_context_pack_overview is not None:
             snapshot["analysis_context_pack_overview"] = analysis_context_pack_overview
         if market_phase_summary is not None:
@@ -3210,6 +3235,25 @@ class StockAnalysisPipeline:
             except Exception as exc:
                 logger.warning("回写通知诊断快照失败（fail-open）: %s", exc)
 
+    def _report_news_search_status(
+        self, code: str, market: Optional[str], search_available: bool, count: Optional[int],
+    ) -> NewsSearchStatus:
+        us_stock = market == "us" and is_us_stock_code(code.strip().upper().removesuffix(".US").replace("-", "."))
+        us_fallback = us_stock and (
+            bool(getattr(self.config, "finnhub_api_key", None))
+            or os.getenv("DSA_CODEX_NEWS_ENABLED", "").lower() == "true"
+        )
+        search_configured = getattr(self.config, "has_search_capability_enabled", None)
+        channel_configured = callable(search_configured) and search_configured() is True
+        status = classify_news_search(
+            current_diagnostic_snapshot(),
+            configured=search_available or channel_configured or us_fallback,
+            result_count=count,
+        )
+        if status == "not_searched" and channel_configured and not search_available:
+            return "error"
+        return status
+
     def _load_report_intelligence_context(
         self, *, code: str, stock_name: str, market: str, has_ticker_news: bool = False,
     ) -> Tuple[Optional[str], List[str]]:
@@ -3240,6 +3284,7 @@ class StockAnalysisPipeline:
             service = IntelligenceService(config=self.config)
             service.refresh_auto_sources()
             days = max(1, int(self.config.get_effective_news_window_days() or 1))
+            market_now = get_market_now(market)
             collected: list[Dict[str, Any]] = []
             seen_urls: set[str] = set()
             symbol_filters = [
@@ -3251,13 +3296,19 @@ class StockAnalysisPipeline:
                 for item in payload.get("items", []):
                     if not isinstance(item, dict):
                         continue
+                    published_at = report_news_published_at(item.get("published_at"))
+                    if published_at:
+                        if len(published_at) == 10 and published_at > market_now.date().isoformat():
+                            continue
+                        if len(published_at) > 10 and datetime.fromisoformat(published_at) > market_now.astimezone(timezone.utc):
+                            continue
                     url = str(item.get("url") or "")
                     if url in seen_urls:
                         continue
                     seen_urls.add(url)
                     if (
                         symbol_links is not None and filters["scope_type"] == "symbol"
-                        and item.get("title") and item.get("published_at") and public_report_news_url(url)
+                        and item.get("title") and published_at and public_report_news_url(url)
                     ):
                         symbol_links.add(url)
                     collected.append(item)
@@ -3269,16 +3320,17 @@ class StockAnalysisPipeline:
                 return None
             lines = [f"## 本地资讯证据池（{stock_name}/{code}）"]
             for idx, item in enumerate(collected[:limit], 1):
-                title = str(item.get("title") or "未命名资讯").strip()
-                summary = str(item.get("summary") or "").strip()
-                source = str(item.get("source") or item.get("source_name") or "local-intel").strip()
-                published = str(item.get("published_at") or "").strip()
-                url = str(item.get("url") or "").strip()
+                title = " ".join(str(item.get("title") or "未命名资讯").split())
+                summary = " ".join(str(item.get("summary") or "").split())
+                source = " ".join(str(item.get("source") or item.get("source_name") or "local-intel").split())
+                source = source.replace("（", "(").replace("）", ")")
+                published = report_news_published_at(item.get("published_at"))
+                url = public_report_news_url(item.get("url"))
                 meta = " / ".join(part for part in (source, published) if part)
                 lines.append(f"{idx}. {title}" + (f"（{meta}）" if meta else ""))
                 if summary:
                     lines.append(f"   摘要：{summary[:220]}")
-                if url and not url.startswith("no-url:intel:"):
+                if url:
                     lines.append(f"   来源：{url}")
             return "\n".join(lines)
         except Exception as exc:

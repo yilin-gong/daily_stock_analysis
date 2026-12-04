@@ -32,6 +32,7 @@ except Exception:  # pragma: no cover - optional dependency path
     yf = None
 
 EPS = 1e-8
+_FX_MAX_AGE_DAYS = 3
 VALID_MARKETS = {"cn", "hk", "us", "jp", "kr", "tw"}
 PARTIAL_VALUATION_MARKETS = {"jp", "kr", "tw"}
 VALID_COST_METHODS = {"fifo", "avg"}
@@ -507,12 +508,15 @@ class PortfolioService:
         }
 
         for account in account_rows:
+            account_history = historical_us_prices
+            if account_history is None and read_only and as_of_date < date.today():
+                account_history = self._cached_us_snapshot_prices(account.id, as_of_date, method)
             account_snapshot = self._replay_account(
                 account=account,
                 as_of_date=as_of_date,
                 cost_method=method,
                 include_realtime=include_realtime and not read_only,
-                historical_us_prices=historical_us_prices,
+                historical_us_prices=account_history,
             )
 
             if not read_only:
@@ -581,6 +585,42 @@ class PortfolioService:
             "limitations": aggregate["limitations"],
             "accounts": accounts_payload,
         }
+
+    def _cached_us_snapshot_prices(
+        self, account_id: int, as_of_date: date, cost_method: str,
+    ) -> Dict[str, UsPortfolioPrice]:
+        stored = self.repo.get_daily_snapshot(
+            account_id=account_id, snapshot_date=as_of_date, cost_method=cost_method,
+        )
+        if stored is None or not stored.payload:
+            return {}
+        close_date = completed_us_session(as_of_date)
+        if close_date is None:
+            return {}
+        try:
+            payload = json.loads(stored.payload)
+        except (TypeError, ValueError):
+            return {}
+        positions = payload.get("positions") if isinstance(payload, dict) else None
+        if not isinstance(positions, list):
+            return {}
+        prices: Dict[str, UsPortfolioPrice] = {}
+        for position in positions:
+            if not isinstance(position, dict) or position.get("market") != "us":
+                continue
+            if (
+                position.get("price_available") is not True or position.get("price_stale") is not False
+                or position.get("price_source") != "history_close" or position.get("price_provider") != "yfinance"
+                or position.get("price_date") != close_date.isoformat()
+            ):
+                continue
+            symbol, price = position.get("symbol"), position.get("last_price")
+            if (
+                isinstance(symbol, str) and symbol
+                and isinstance(price, (int, float)) and not isinstance(price, bool) and isfinite(price) and price > 0
+            ):
+                prices[symbol] = UsPortfolioPrice(price, close_date, "history_close", "yfinance", False)
+        return prices
 
     def refresh_fx_rates(
         self,
@@ -1474,18 +1514,21 @@ class PortfolioService:
             to_currency=to_norm,
             as_of=as_of_date,
         )
-        if direct is not None and isfinite(direct.rate) and direct.rate > 0:
-            return float(amount) * float(direct.rate), bool(direct.is_stale), "direct_rate"
-
         inverse = self.repo.get_latest_fx_rate(
             from_currency=to_norm,
             to_currency=from_norm,
             as_of=as_of_date,
         )
-        if inverse is not None and isfinite(inverse.rate) and inverse.rate > 0:
-            return float(amount) / float(inverse.rate), bool(inverse.is_stale), "inverse_rate"
-
-        return 0.0, True, "missing_rate"
+        valid_rates = [
+            (row, source, bool(row.is_stale) or (as_of_date - row.rate_date).days > _FX_MAX_AGE_DAYS)
+            for row, source in ((direct, "direct_rate"), (inverse, "inverse_rate"))
+            if row is not None and isfinite(row.rate) and row.rate > 0 and row.rate_date <= as_of_date
+        ]
+        if not valid_rates:
+            return 0.0, True, "missing_rate"
+        row, source, stale = max(valid_rates, key=lambda rate: (not rate[2], rate[0].rate_date))
+        converted = float(amount) * float(row.rate) if source == "direct_rate" else float(amount) / float(row.rate)
+        return converted, stale, source
 
     def convert_amount(
         self,
@@ -1568,16 +1611,17 @@ class PortfolioService:
         }
         for from_currency, to_currency in pairs:
             try:
-                rate = self._fetch_fx_rate_from_yfinance(
+                quote = self._fetch_fx_rate_from_yfinance(
                     from_currency=from_currency,
                     to_currency=to_currency,
                     as_of_date=as_of_date,
                 )
-                if rate is not None and isfinite(rate) and rate > 0:
+                if quote is not None:
+                    quote_date, rate = quote
                     self.repo.save_fx_rate(
                         from_currency=from_currency,
                         to_currency=to_currency,
-                        rate_date=as_of_date,
+                        rate_date=quote_date,
                         rate=rate,
                         source="yfinance",
                         is_stale=False,
@@ -1593,20 +1637,10 @@ class PortfolioService:
                     exc,
                 )
 
-            fallback = self.repo.get_latest_fx_rate(
-                from_currency=from_currency,
-                to_currency=to_currency,
-                as_of=as_of_date,
+            _, _, source = self._convert_amount(
+                amount=1.0, from_currency=from_currency, to_currency=to_currency, as_of_date=as_of_date,
             )
-            if fallback is not None and isfinite(fallback.rate) and fallback.rate > 0:
-                self.repo.save_fx_rate(
-                    from_currency=from_currency,
-                    to_currency=to_currency,
-                    rate_date=as_of_date,
-                    rate=float(fallback.rate),
-                    source=(fallback.source or "cache_fallback"),
-                    is_stale=True,
-                )
+            if source != "missing_rate":
                 summary["stale_count"] += 1
             else:
                 summary["error_count"] += 1
@@ -1618,7 +1652,7 @@ class PortfolioService:
         from_currency: str,
         to_currency: str,
         as_of_date: date,
-    ) -> Optional[float]:
+    ) -> Optional[Tuple[date, float]]:
         """Fetch latest available FX close rate around as_of date."""
         if yf is None:
             return None
@@ -1629,16 +1663,15 @@ class PortfolioService:
             end=(as_of_date + timedelta(days=1)).isoformat(),
             interval="1d",
             auto_adjust=False,
+            timeout=5,
         )
         if history is None or history.empty or "Close" not in history:
             return None
-        close = history["Close"].dropna()
-        if close.empty:
-            return None
-        value = float(close.iloc[-1])
-        if value <= 0:
-            return None
-        return value
+        for stamp, value in history["Close"].dropna().sort_index(ascending=False).items():
+            quote_date = stamp.date()
+            if quote_date <= as_of_date and isfinite(value) and value > 0:
+                return quote_date, float(value)
+        return None
 
     def _require_active_account(self, account_id: int) -> Any:
         account = self.repo.get_account(account_id, include_inactive=False)

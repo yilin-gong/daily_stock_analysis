@@ -8,11 +8,15 @@ FROM ghcr.io/zhulinsen/daily_stock_analysis:v3.35.0@sha256:0a62ca6e930a9c8fdac44
 
 FROM dsa-base AS runtime-patches
 
+# Stage the packaged Python sources once. Generated patches below take precedence.
+COPY --chown=dsa:dsa repairs/ /tmp/dsa-source/
+RUN chmod -R u=rwX,go=rX /tmp/dsa-source
+
 # Treat a missing tool channel as optional for an explicitly CLI-only setup.
 RUN python - <<'PY'
 from pathlib import Path
 
-source = Path('/app/src/services/system_config_service.py').read_text(encoding='utf-8')
+source = Path('/tmp/dsa-source/src/services/system_config_service.py').read_text(encoding='utf-8')
 original = '        agent_check = self._build_setup_agent_llm_check(effective_map, llm_check)\n'
 if source.count(original) != 1:
     raise SystemExit('The pinned DSA setup check has changed')
@@ -30,7 +34,7 @@ updated = original + '''\
                 **agent_check,
                 "required": False,
                 "status": "optional",
-                "message": "普通分析使用 Codex CLI。问股等 Agent 工具调用需要单独配置 LiteLLM 渠道。",
+                "message": "普通分析使用 Codex CLI。原生多 Agent 编排可另配 LiteLLM。",
             }
 '''
 patched = source.replace(original, updated, 1)
@@ -79,11 +83,10 @@ Path('/tmp/intelligence_service.py').write_text(source, encoding='utf-8')
 PY
 
 # Give each configured US ticker feed a recent item before filling by recency.
-COPY --chmod=0444 repairs/src/core/pipeline.py /tmp/pipeline_source.py
 RUN python - <<'PY'
 from pathlib import Path
 
-source = Path('/tmp/pipeline_source.py').read_text(encoding='utf-8')
+source = Path('/tmp/dsa-source/src/core/pipeline.py').read_text(encoding='utf-8')
 original = '''\
                 payload = service.list_items(published_days=days, page=1, page_size=limit, **filters)
                 for item in payload.get("items", []):
@@ -116,13 +119,12 @@ Path('/tmp/pipeline.py').write_text(patched, encoding='utf-8')
 PY
 
 COPY --chmod=0444 patch_report_news.py report_news.py patch_codex_usage.py patch_codex_ask.py codex_ask.py patch_codex_news.py codex_news.py patch_codex_model.py /tmp/
-COPY --chmod=0444 repairs/src/services/history_service.py /tmp/history_service_source.py
-RUN python /tmp/patch_report_news.py /tmp/history_service_source.py /tmp/history_service.py \
+RUN python /tmp/patch_report_news.py /tmp/dsa-source/src/services/history_service.py /tmp/history_service.py \
     && python /tmp/patch_codex_usage.py /app/src/llm/local_cli_backend.py /tmp/local_cli_backend.py \
     && python /tmp/patch_codex_news.py /tmp/pipeline.py /tmp/pipeline_with_codex_news.py \
         /tmp/local_cli_backend.py /tmp/local_cli_backend_with_codex_news.py \
     && python /tmp/patch_codex_model.py /tmp/local_cli_backend_with_codex_news.py /tmp/local_cli_backend_with_model.py \
-    && python /tmp/patch_codex_ask.py /app/api/v1/endpoints/agent.py /tmp/agent.py \
+    && python /tmp/patch_codex_ask.py /tmp/dsa-source/api/v1/endpoints/agent.py /tmp/agent.py \
         /app/src/agent/chat_object_decision.py /tmp/chat_object_decision.py
 
 COPY --chmod=0444 patch_us_screening.py /tmp/
@@ -131,7 +133,7 @@ RUN python /tmp/patch_us_screening.py /app /tmp/us_screening
 RUN python - <<'PY'
 from pathlib import Path
 
-source = Path('/app/src/services/generation_backend_status_service.py').read_text(encoding='utf-8')
+source = Path('/tmp/dsa-source/src/services/generation_backend_status_service.py').read_text(encoding='utf-8')
 import_line = 'from src.llm.backend_registry import (\n'
 original = '            "usage_available": backend_id == LITELLM_BACKEND_ID,\n'
 if source.count(original) != 1 or source.count(import_line) != 1:
@@ -159,24 +161,7 @@ for original, updated in replacements:
 compile(source, 'generation_backend_status_service.py', 'exec')
 Path('/tmp/generation_backend_status_service.py').write_text(source, encoding='utf-8')
 
-# SQLite usage rows use the runtime's naive local datetime. Query the same clock.
-source = Path('/app/api/v1/endpoints/usage.py').read_text(encoding='utf-8')
-replacements = (
-    ('from datetime import datetime, timedelta, timezone', 'from datetime import datetime'),
-    ('_CST = timezone(timedelta(hours=8))  # Beijing time (UTC+8)\n\n', ''),
-    ('Return (from_dt, to_dt) as naive datetimes in Beijing time (UTC+8).',
-     'Return bounds in the same runtime local time used by stored usage rows.'),
-    ('    now = datetime.now(tz=_CST).replace(tzinfo=None)  # naive, Beijing local',
-     '    now = datetime.now()'),
-    ('called_at_value = called_at.isoformat()',
-     'called_at_value = (called_at.astimezone() if called_at.tzinfo is None else called_at).isoformat()'),
-)
-for original, updated in replacements:
-    if source.count(original) != 1:
-        raise SystemExit('The pinned DSA usage endpoint has changed')
-    source = source.replace(original, updated, 1)
-compile(source, 'usage.py', 'exec')
-Path('/tmp/usage.py').write_text(source, encoding='utf-8')
+
 PY
 
 FROM dsa-base
@@ -191,6 +176,7 @@ ENV ENV_FILE=/app/data/runtime.env \
     DSA_WATCHLIST_AUTO_QUOTES_ENABLED=true \
     PATH="/opt/dsa-codex/bin:/opt/dsa-codex/codex-path:${PATH}"
 
+COPY --from=runtime-patches --chown=root:root /tmp/dsa-source/ /app/
 COPY --from=codex-cli /opt/codex-runtime/ /opt/dsa-codex/
 COPY --from=runtime-patches --chmod=0444 /tmp/system_config_service.py /app/src/services/system_config_service.py
 COPY --from=runtime-patches --chmod=0444 /tmp/intelligence_service.py /app/src/services/intelligence_service.py
@@ -199,7 +185,6 @@ COPY --from=runtime-patches --chmod=0444 /tmp/history_service.py /app/src/servic
 COPY --from=runtime-patches --chmod=0444 /tmp/report_news.py /app/src/services/report_news.py
 COPY --from=runtime-patches --chmod=0444 /tmp/local_cli_backend_with_model.py /app/src/llm/local_cli_backend.py
 COPY --from=runtime-patches --chmod=0444 /tmp/generation_backend_status_service.py /app/src/services/generation_backend_status_service.py
-COPY --from=runtime-patches --chmod=0444 /tmp/usage.py /app/api/v1/endpoints/usage.py
 COPY --from=runtime-patches --chmod=0444 /tmp/codex_ask.py /app/src/services/codex_ask.py
 COPY --from=runtime-patches --chmod=0444 /tmp/codex_news.py /app/src/services/codex_news.py
 COPY --from=runtime-patches --chmod=0444 /tmp/agent.py /app/api/v1/endpoints/agent.py
@@ -213,37 +198,6 @@ COPY --chmod=0444 us_momentum_liquidity.yaml /app/src/services/screening/strateg
 COPY --chmod=0444 watchlist_quotes.py /app/src/services/watchlist_quotes.py
 COPY --chmod=0444 watchlist_app.py /app/api/app.py
 COPY --chmod=0444 watchlist_stocks.py /app/api/v1/endpoints/stocks.py
-COPY --chmod=0444 repairs/api/v1/endpoints/analysis.py /app/api/v1/endpoints/analysis.py
-COPY --chmod=0444 repairs/api/v1/endpoints/history.py /app/api/v1/endpoints/history.py
-COPY --chmod=0444 repairs/api/v1/schemas/data_capability.py /app/api/v1/schemas/data_capability.py
-COPY --chmod=0444 repairs/api/v1/schemas/history.py /app/api/v1/schemas/history.py
-COPY --chmod=0444 repairs/api/v1/schemas/stocks.py /app/api/v1/schemas/stocks.py
-COPY --chmod=0444 repairs/data_provider/alphavantage_fetcher.py /app/data_provider/alphavantage_fetcher.py
-COPY --chmod=0444 repairs/data_provider/base.py /app/data_provider/base.py
-COPY --chmod=0444 repairs/data_provider/finnhub_fetcher.py /app/data_provider/finnhub_fetcher.py
-COPY --chmod=0444 repairs/data_provider/realtime_types.py /app/data_provider/realtime_types.py
-COPY --chmod=0444 repairs/data_provider/us_index_mapping.py /app/data_provider/us_index_mapping.py
-COPY --chmod=0444 repairs/data_provider/yfinance_fetcher.py /app/data_provider/yfinance_fetcher.py
-COPY --chmod=0444 repairs/src/analysis_context_pack_overview.py /app/src/analysis_context_pack_overview.py
-COPY --chmod=0444 repairs/src/services/alpaca_volume_data.py /app/src/services/alpaca_volume_data.py
-COPY --chmod=0444 repairs/src/services/analysis_context_builder.py /app/src/services/analysis_context_builder.py
-COPY --chmod=0444 repairs/src/services/data_capability_service.py /app/src/services/data_capability_service.py
-COPY --chmod=0444 repairs/src/services/data_center_observations.py /app/src/services/data_center_observations.py
-COPY --chmod=0444 repairs/src/services/finnhub_news.py /app/src/services/finnhub_news.py
-COPY --chmod=0444 repairs/src/services/report_news_evidence.py /app/src/services/report_news_evidence.py
-COPY --chmod=0444 repairs/src/repositories/portfolio_repo.py /app/src/repositories/portfolio_repo.py
-COPY --chmod=0444 repairs/src/services/portfolio_market_quotes.py /app/src/services/portfolio_market_quotes.py
-COPY --chmod=0444 repairs/src/services/portfolio_sectors.py /app/src/services/portfolio_sectors.py
-COPY --chmod=0444 repairs/src/services/portfolio_service.py /app/src/services/portfolio_service.py
-COPY --chmod=0444 repairs/src/services/portfolio_risk_service.py /app/src/services/portfolio_risk_service.py
-COPY --chmod=0444 repairs/api/v1/schemas/portfolio.py /app/api/v1/schemas/portfolio.py
-COPY --chmod=0444 repairs/src/services/decision_signal_outcome_service.py /app/src/services/decision_signal_outcome_service.py
-COPY --chmod=0444 repairs/src/services/decision_signal_us_prices.py /app/src/services/decision_signal_us_prices.py
-COPY --chmod=0444 repairs/src/services/run_diagnostics.py /app/src/services/run_diagnostics.py
-COPY --chmod=0444 repairs/src/services/run_flow.py /app/src/services/run_flow.py
-COPY --chmod=0444 repairs/src/services/us_earnings_calendar.py /app/src/services/us_earnings_calendar.py
-COPY --chmod=0444 repairs/src/services/us_public_earnings.py /app/src/services/us_public_earnings.py
-COPY --chmod=0444 repairs/src/services/us_volume_profile.py /app/src/services/us_volume_profile.py
 COPY --chown=dsa:dsa web-static/ /app/static/
 RUN ln -s /app/data/codex /home/dsa/.codex
 COPY --chmod=0444 railway_start.py /app/railway_start.py

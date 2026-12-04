@@ -9,7 +9,7 @@ import json
 import logging
 import time
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Tuple
 
 from src.agent.events import (
@@ -31,7 +31,7 @@ from src.market_phase_summary import (
     format_public_phase_pack_excerpt,
     render_market_phase_summary,
 )
-from src.services.alert_service import AlertService
+from src.services.alert_service import PRICE_CROSS_SAMPLES, AlertService
 from src.services.decision_signal_service import DecisionSignalService
 from src.services.decision_signal_summary import (
     format_decision_signal_excerpt,
@@ -76,7 +76,7 @@ class TriggerWriteResult:
 
 
 class AlertWorker:
-    """Evaluate alert-center rules for schedule-mode background polling."""
+    """Evaluate alert-center rules in the background monitor."""
 
     def __init__(
         self,
@@ -97,6 +97,7 @@ class AlertWorker:
         self._trigger_fingerprints: Dict[str, float] = {}
         self._trigger_fingerprint_ttls: Dict[str, int] = {}
         self._analysis_visibility_cache: Dict[str, Optional[Dict[str, Any]]] = {}
+        self._price_cross_samples: Dict[tuple, tuple] = {}
 
     @staticmethod
     def _default_config_provider():
@@ -135,13 +136,19 @@ class AlertWorker:
 
         self._prune_fingerprints()
         runtime_rules = self._load_runtime_rules(config)
+        active_price_keys = {
+            self.service.price_cross_key(entry.rule) for entry in runtime_rules if isinstance(entry.rule, PriceAlert)
+        }
+        self._price_cross_samples = {
+            key: value for key, value in self._price_cross_samples.items() if key in active_price_keys
+        }
         stats["loaded"] = len(runtime_rules)
         if not runtime_rules:
             logger.info("[AlertWorker] No active alert rules loaded")
             return stats
 
         monitor = EventMonitor()
-        daily_cache: Dict[Any, Any] = {}
+        daily_cache: Dict[Any, Any] = {PRICE_CROSS_SAMPLES: self._price_cross_samples}
         self._analysis_visibility_cache = {}
         for runtime_rule in runtime_rules:
             stats["evaluated"] += 1
@@ -174,6 +181,9 @@ class AlertWorker:
                 trigger_id = None
 
             if record_status == "triggered":
+                if (result.get("data_source") == "realtime_quote"
+                    and trigger_id is not None and not trigger_write.created):
+                    continue
                 stats["triggered"] += 1
                 if runtime_rule.source == "db":
                     cooldown_decision = self._check_db_cooldown(runtime_rule, trigger_id)
@@ -309,6 +319,15 @@ class AlertWorker:
         except (TypeError, ValueError):
             rule_id = None
 
+        stamp = result.get("data_timestamp")
+        diagnostics = self._diagnostics_for_status(status, result, runtime_rule)
+        if result.get("data_source") == "realtime_quote" and isinstance(stamp, datetime) and stamp.tzinfo is not None:
+            stamp = stamp.astimezone(timezone.utc).replace(tzinfo=None)
+            payload = self._diagnostics_payload(diagnostics)
+            if not payload and diagnostics:
+                payload["message"] = diagnostics
+            payload["quote_time_basis"] = "utc"
+            diagnostics = json.dumps(payload, ensure_ascii=False, sort_keys=True)
         fields = {
             "rule_id": rule_id,
             "target": self._effective_target(runtime_rule),
@@ -316,9 +335,9 @@ class AlertWorker:
             "threshold": self._optional_float(result.get("threshold")),
             "reason": result.get("reason") or result.get("message"),
             "data_source": result.get("data_source"),
-            "data_timestamp": result.get("data_timestamp"),
+            "data_timestamp": stamp,
             "status": status,
-            "diagnostics": self._diagnostics_for_status(status, result, runtime_rule),
+            "diagnostics": diagnostics,
         }
         if self._should_deduplicate_trigger(runtime_rule, fields):
             row, created = self.service.repo.create_trigger_if_absent(fields)

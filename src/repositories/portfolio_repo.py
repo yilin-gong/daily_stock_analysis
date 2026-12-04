@@ -491,6 +491,18 @@ class PortfolioRepository:
         with self.db.get_session() as session:
             return self.list_cash_ledger_in_session(session=session, account_id=account_id, as_of=as_of)
 
+    def list_cash_ledger_window(
+        self, account_ids: set[int], after: date, through: date,
+    ) -> List[PortfolioCashLedger]:
+        with self.db.get_session() as session:
+            return list(session.execute(
+                select(PortfolioCashLedger).where(
+                    PortfolioCashLedger.account_id.in_(account_ids),
+                    PortfolioCashLedger.event_date > after,
+                    PortfolioCashLedger.event_date <= through,
+                ).order_by(PortfolioCashLedger.event_date, PortfolioCashLedger.id)
+            ).scalars().all())
+
     def list_cash_ledger_in_session(
         self,
         *,
@@ -806,6 +818,16 @@ class PortfolioRepository:
                 .limit(1)
             ).scalar_one_or_none()
             return row
+
+    def get_daily_snapshot(
+        self, *, account_id: int, snapshot_date: date, cost_method: str,
+    ) -> Optional[PortfolioDailySnapshot]:
+        with self.db.get_session() as session:
+            return session.execute(select(PortfolioDailySnapshot).where(
+                PortfolioDailySnapshot.account_id == account_id,
+                PortfolioDailySnapshot.snapshot_date == snapshot_date,
+                PortfolioDailySnapshot.cost_method == cost_method,
+            )).scalar_one_or_none()
 
     def list_daily_snapshots_for_risk(
         self,

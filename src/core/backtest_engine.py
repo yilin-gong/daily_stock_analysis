@@ -15,6 +15,7 @@ from typing import Any, Dict, Iterable, List, Optional, Protocol, Sequence
 
 
 OVERALL_SENTINEL_CODE = "__overall__"
+DEFAULT_BACKTEST_ENGINE_VERSION = "v2"
 
 
 class DailyBarLike(Protocol):
@@ -46,7 +47,7 @@ class BacktestResultLike(Protocol):
 class EvaluationConfig:
     eval_window_days: int
     neutral_band_pct: float = 2.0
-    engine_version: str = "v1"
+    engine_version: str = DEFAULT_BACKTEST_ENGINE_VERSION
 
 
 class BacktestEngine:
@@ -93,7 +94,7 @@ class BacktestEngine:
     # applied during matching so "do not" matches prefix "do not " or "do not".
     _NEGATION_PATTERNS = (
         "not", "don't", "do not", "no", "never", "avoid",  # English
-        "不要", "不", "别", "勿", "没有",  # Chinese
+        "不要", "不", "别", "勿", "没有", "避免", "禁止", "切忌", "拒绝", "无需", "无须",  # Chinese
     )
 
     _NEGATION_CONNECTOR_WORDS = (
@@ -107,6 +108,15 @@ class BacktestEngine:
         "不必",
         "必须",
         "无需",
+        "现在",
+        "立即",
+        "立刻",
+        "轻易",
+        "盲目",
+        "考虑",
+        "尝试",
+        "追高",
+        "抄底",
     )
 
     @classmethod
@@ -169,11 +179,12 @@ class BacktestEngine:
         """Evaluate one historical analysis against forward daily bars.
 
         Notes:
-        - Daily bars cannot determine intraday ordering. If stop-loss and
-          take-profit are both touched in the same bar, we record
-          first_hit="ambiguous" and assume stop-loss first for simulated exit.
+        - The open determines precedence whenever it crosses a standing target.
+          When both targets are touched after the open, conservative simulation
+          records an ambiguous result and exits at the stop.
         """
 
+        start_price = cls._finite_optional_float(start_price)
         if start_price is None or start_price <= 0:
             return {
                 "analysis_date": analysis_date,
@@ -187,7 +198,8 @@ class BacktestEngine:
         if eval_days <= 0:
             raise ValueError("eval_window_days must be positive")
 
-        if len(forward_bars) < eval_days:
+        end_close = cls._finite_optional_float(forward_bars[eval_days - 1].close) if len(forward_bars) >= eval_days else None
+        if end_close is None or end_close <= 0:
             return {
                 "analysis_date": analysis_date,
                 "operation_advice": operation_advice,
@@ -198,17 +210,12 @@ class BacktestEngine:
             }
 
         window_bars = list(forward_bars[:eval_days])
-        end_close = window_bars[-1].close
         highs = [b.high for b in window_bars if b.high is not None]
         lows = [b.low for b in window_bars if b.low is not None]
         max_high = max(highs) if highs else None
         min_low = min(lows) if lows else None
 
-        stock_return_pct: Optional[float]
-        if end_close is None:
-            stock_return_pct = None
-        else:
-            stock_return_pct = (end_close - start_price) / start_price * 100
+        stock_return_pct = (end_close - start_price) / start_price * 100
 
         direction_expected = cls.infer_direction_expected(operation_advice)
         position = cls.infer_position_recommendation(operation_advice)
@@ -315,15 +322,15 @@ class BacktestEngine:
         for bar in window_bars:
             high = cls._finite_optional_float(bar.high)
             low = cls._finite_optional_float(bar.low)
-            if high is not None:
+            if high is not None and high > 0:
                 highs.append(high)
-            if low is not None:
+            if low is not None and low > 0:
                 lows.append(low)
-        max_high = max(highs) if highs else None
-        min_low = min(lows) if lows else None
+        max_high = max(highs) if len(highs) == eval_days else None
+        min_low = min(lows) if len(lows) == eval_days else None
 
         stock_return_pct: Optional[float]
-        if end_close is None:
+        if end_close is None or end_close <= 0:
             stock_return_pct = None
         else:
             stock_return_pct = (end_close - start_price_value) / start_price_value * 100
@@ -597,7 +604,8 @@ class BacktestEngine:
         compact = re.sub(r"[\s,，。；;:!?！？]", "", gap).strip()
         if not compact:
             return True
-        return compact in cls._NEGATION_CONNECTOR_WORDS
+        alternatives = "|".join(re.escape(word) for word in cls._NEGATION_CONNECTOR_WORDS)
+        return bool(re.fullmatch(rf"(?:{alternatives})+", compact))
 
     @classmethod
     def _classify_outcome(
@@ -736,6 +744,17 @@ class BacktestEngine:
         for idx, bar in enumerate(window_bars, start=1):
             low = bar.low
             high = bar.high
+            opening_price = cls._finite_optional_float(getattr(bar, "open", None))
+            if (
+                opening_price is not None
+                and opening_price > 0
+                and (low is None or low <= opening_price)
+                and (high is None or opening_price <= high)
+            ):
+                if stop_loss is not None and opening_price <= stop_loss:
+                    return True, hit_tp, "stop_loss", bar.date, idx, opening_price, "stop_loss_at_open"
+                if take_profit is not None and opening_price >= take_profit:
+                    return hit_sl, True, "take_profit", bar.date, idx, opening_price, "take_profit_at_open"
             stop_hit = stop_loss is not None and low is not None and low <= stop_loss
             tp_hit = take_profit is not None and high is not None and high >= take_profit
 
@@ -758,8 +777,14 @@ class BacktestEngine:
 
             if stop_hit:
                 first_hit = "stop_loss"
-                exit_price = stop_loss
-                exit_reason = "stop_loss"
+                # With no valid open and the entire bar below the stop, its
+                # fill price is unknown. Never invent a trade above the high.
+                if high is not None and high < stop_loss:
+                    exit_price = None
+                    exit_reason = "stop_open_unavailable"
+                else:
+                    exit_price = stop_loss
+                    exit_reason = "stop_loss"
                 break
 
             first_hit = "take_profit"

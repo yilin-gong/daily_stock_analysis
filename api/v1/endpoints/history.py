@@ -609,6 +609,8 @@ def get_history_detail(
             current_price=current_price,
             change_pct=change_pct,
             model_used=normalize_model_used(result.get("model_used")),
+            requested_model=normalize_model_used(result.get("requested_model")),
+            response_model=normalize_model_used(result.get("response_model")),
             market_phase_summary=market_phase_summary,
             asset_type=asset_type_from_canonical_code(
                 result.get("storage_stock_code") or result.get("stock_code")
@@ -662,6 +664,7 @@ def get_history_detail(
         details = ReportDetails(
             news_content=result.get("news_content"),
             empty_news_disclosure=result.get("empty_news_disclosure"),
+            news_search_status=result.get("news_search_status"),
             raw_result=result.get("raw_result"),
             context_snapshot=api_context_snapshot,
             analysis_context_pack_overview=analysis_context_pack_overview,
@@ -816,7 +819,12 @@ def get_history_news(
             NewsIntelItem(
                 title=item.get("title", ""),
                 snippet=item.get("snippet"),
-                url=item.get("url", "")
+                url=item.get("url", ""),
+                publisher=item.get("publisher") or None,
+                published_at=item.get("published_at") or None,
+                source_channel=item.get("source_channel") or None,
+                summary=item.get("summary"),
+                verification=item.get("verification"),
             )
             for item in items
         ]

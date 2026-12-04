@@ -100,10 +100,32 @@ class TestFinnhubFetcherFetchRaw(unittest.TestCase):
 
     @patch('data_provider.finnhub_fetcher.requests.get')
     def test_fetch_raw_http_error(self, mock_get):
-        from data_provider.base import DataFetchError
-        mock_get.side_effect = Exception("connection timeout")
-        with self.assertRaises(DataFetchError):
+        import traceback
+
+        import requests
+
+        from data_provider.base import DataFetchError, summarize_exception, unwrap_exception
+
+        response = requests.Response()
+        response.status_code = 403
+        mock_get.side_effect = requests.HTTPError(
+            f"failure: https://finnhub.io/api/v1/stock/candle?token={self.fetcher._api_key}", response=response,
+        )
+        with self.assertRaises(DataFetchError) as failure:
             self.fetcher._fetch_raw_data('AAPL', '2024-06-10', '2024-06-11')
+        self.assertIs(unwrap_exception(failure.exception), failure.exception)
+        self.assertIn("HTTP 403", str(failure.exception))
+        self.assertNotIn(self.fetcher._api_key, str(summarize_exception(failure.exception)))
+        self.assertNotIn(self.fetcher._api_key, ''.join(traceback.format_exception(failure.exception)))
+        with self.assertLogs("data_provider.finnhub_fetcher", level="DEBUG") as logs:
+            self.assertIsNone(self.fetcher.get_realtime_quote("AAPL"))
+            self.assertIsNone(self.fetcher.get_stock_name("AAPL"))
+        self.assertNotIn(self.fetcher._api_key, " ".join(logs.output))
+        for request in mock_get.call_args_list:
+            self.assertNotIn(self.fetcher._api_key, str(request.args))
+            self.assertNotIn(self.fetcher._api_key, str(request.kwargs["params"]))
+            self.assertEqual(request.kwargs["headers"]["X-Finnhub-Token"], self.fetcher._api_key)
+            self.assertIs(request.kwargs["allow_redirects"], False)
 
 
 class TestFinnhubFetcherRealtimeQuote(unittest.TestCase):

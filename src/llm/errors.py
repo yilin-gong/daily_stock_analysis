@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import re
+from time import monotonic
 from typing import Any, Callable, Dict, List, Optional
 
 from src.llm.generation_params import (
@@ -121,11 +122,23 @@ def call_litellm_with_param_recovery(
     cache_recovery: bool = True,
     logger: Optional[Any] = None,
     log_label: str = "[LiteLLM]",
+    deadline_monotonic: Optional[float] = None,
 ) -> Any:
     """Call LiteLLM once, then retry once for explicit generation-parameter errors."""
+    def invoke(kwargs: Dict[str, Any]) -> Any:
+        if deadline_monotonic is None:
+            return call(kwargs)
+        remaining = deadline_monotonic - monotonic()
+        if remaining <= 0:
+            raise TimeoutError("LiteLLM completion deadline expired")
+        result = call({**kwargs, "timeout": remaining})
+        if monotonic() >= deadline_monotonic:
+            raise TimeoutError("LiteLLM completion deadline expired")
+        return result
+
     effective_kwargs = dict(call_kwargs)
     try:
-        return call(effective_kwargs)
+        return invoke(effective_kwargs)
     except Exception as exc:
         recovery = classify_litellm_generation_param_error(exc)
         if recovery is None:
@@ -140,7 +153,7 @@ def call_litellm_with_param_recovery(
                 model,
                 recovery.reason,
             )
-        response = call(retry_kwargs)
+        response = invoke(retry_kwargs)
         if cache_recovery:
             remember_litellm_generation_param_recovery(
                 model,

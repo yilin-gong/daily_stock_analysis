@@ -4,7 +4,7 @@ from unittest.mock import patch, MagicMock, PropertyMock
 
 from data_provider.base import DataFetcherManager
 from data_provider.yfinance_fetcher import YfinanceFetcher
-from data_provider.realtime_types import RealtimeSource
+from data_provider.realtime_types import RealtimeSource, UnifiedRealtimeQuote
 
 try:
     import yfinance  # noqa: F401
@@ -17,6 +17,20 @@ except Exception:
 class TestStooqFallback(unittest.TestCase):
     def setUp(self):
         self.fetcher = YfinanceFetcher()
+
+    def test_manager_records_actual_stooq_success(self):
+        manager = DataFetcherManager(fetchers=[self.fetcher])
+        stooq_quote = UnifiedRealtimeQuote(code="AAPL", source=RealtimeSource.STOOQ, price=184.45)
+        with patch.object(self.fetcher, "get_realtime_quote", return_value=stooq_quote), patch(
+            "data_provider.base.record_provider_run",
+        ) as record_run:
+            self.assertIs(manager._try_fetcher_quote("AAPL", "YfinanceFetcher"), stooq_quote)
+        attempts = [attempt.kwargs for attempt in record_run.call_args_list]
+        self.assertEqual([(item["provider"], item["success"]) for item in attempts], [
+            ("YfinanceFetcher", False), ("Stooq", True),
+        ])
+        self.assertEqual(attempts[0]["fallback_to"], "Stooq")
+        self.assertEqual(attempts[1]["fallback_from"], "YfinanceFetcher")
 
     @patch('data_provider.yfinance_fetcher.urlopen')
     def test_stooq_success_logic(self, mock_urlopen):

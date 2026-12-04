@@ -158,7 +158,7 @@ test.describe('web smoke', () => {
 
     // Use heading role for more precise selection
     await expect(page.getByRole('heading', { name: '系统设置' })).toBeVisible({ timeout: 10_000 });
-    await expect(page.getByRole('button', { name: '重置' })).toBeVisible();
+    await expect(page.getByRole('button', { name: '撤销未保存修改' })).toBeVisible();
     await expect(page.getByRole('button', { name: /保存配置/ })).toBeVisible();
 
     await captureSmokeScreenshot(page, testInfo, 'smoke-settings-page-zh');

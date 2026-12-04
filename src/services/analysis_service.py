@@ -248,6 +248,8 @@ class AnalysisService:
                 "current_price": result.current_price,
                 "change_pct": result.change_pct,
                 "model_used": getattr(result, "model_used", None),
+                "requested_model": getattr(result, "requested_model", None),
+                "response_model": getattr(result, "response_model", None),
                 "market_phase_summary": market_phase_summary,
                 "asset_type": asset_type_from_canonical_code(result.code),
             },
