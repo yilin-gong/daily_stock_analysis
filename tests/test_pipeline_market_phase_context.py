@@ -383,6 +383,47 @@ class PipelineMarketPhaseContextTestCase(unittest.TestCase):
         self.assertIsInstance(result.dashboard["phase_decision"]["watch_conditions"], list)
         self.assertIn("daily_bars: missing", result.dashboard["phase_decision"]["data_limitations"])
 
+    def test_legacy_pipeline_records_sources_that_supplied_news(self):
+        pipeline = _make_pipeline()
+        pipeline._load_persisted_intelligence_context = MagicMock(return_value="An included news item")
+        pipeline.search_service.is_available = True
+        pipeline.search_service.search_comprehensive_intel.return_value = {
+            "latest_news": SimpleNamespace(success=True, results=[object()], provider="Tavily", query="latest"),
+            "risk_check": SimpleNamespace(success=True, results=[], provider="Brave"),
+        }
+        pipeline.search_service.format_intel_report.return_value = "A retrieved news item"
+        phase_context = SimpleNamespace(to_dict=MagicMock(return_value=_phase_payload()))
+
+        with patch("src.core.pipeline.build_market_phase_context", return_value=phase_context):
+            result = pipeline.analyze_stock("600519", ReportType.SIMPLE, "q-news")
+
+        self.assertIsNotNone(result)
+        snapshot = pipeline.db.save_analysis_history.call_args.kwargs["context_snapshot"]
+        news = next(block for block in snapshot["analysis_context_pack_overview"]["blocks"] if block["key"] == "news")
+        self.assertEqual(news["source"], "Local intelligence + Tavily")
+        self.assertEqual(news["status"], "available")
+
+    def test_legacy_pipeline_omits_zero_hit_placeholder_from_news_inputs(self):
+        pipeline = _make_pipeline()
+        pipeline._load_persisted_intelligence_context = MagicMock(return_value=None)
+        pipeline.search_service.is_available = True
+        pipeline.search_service.search_comprehensive_intel.return_value = {
+            "latest_news": SimpleNamespace(success=True, results=[], provider="Tavily"),
+        }
+        pipeline.search_service.format_intel_report.return_value = "未找到相关信息"
+        phase_context = SimpleNamespace(to_dict=MagicMock(return_value=_phase_payload()))
+
+        with patch("src.core.pipeline.build_market_phase_context", return_value=phase_context):
+            result = pipeline.analyze_stock("600519", ReportType.SIMPLE, "q-no-news")
+
+        self.assertIsNotNone(result)
+        self.assertIsNone(pipeline.analyzer.analyze.call_args.kwargs["news_context"])
+        pipeline.search_service.format_intel_report.assert_not_called()
+        snapshot = pipeline.db.save_analysis_history.call_args.kwargs["context_snapshot"]
+        news = next(block for block in snapshot["analysis_context_pack_overview"]["blocks"] if block["key"] == "news")
+        self.assertIsNone(news["source"])
+        self.assertEqual(news["status"], "missing")
+
     def test_pipeline_passes_configured_analysis_phase_to_market_context(self):
         pipeline = _make_pipeline(agent_mode=False, save_context_snapshot=True)
         pipeline.analysis_phase = "postmarket"
@@ -553,6 +594,9 @@ class PipelineMarketPhaseContextTestCase(unittest.TestCase):
         save_kwargs = pipeline.db.save_analysis_history.call_args.kwargs
         self.assertNotIn("analysis_context_pack_summary", save_kwargs["context_snapshot"])
         self.assertIn("analysis_context_pack_overview", save_kwargs["context_snapshot"])
+        news = next(block for block in save_kwargs["context_snapshot"]["analysis_context_pack_overview"]["blocks"]
+                    if block["key"] == "news")
+        self.assertEqual(news["source"], "Social sentiment")
         self.assertNotIn(
             "items",
             str(save_kwargs["context_snapshot"]["analysis_context_pack_overview"]),

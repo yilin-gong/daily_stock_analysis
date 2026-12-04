@@ -115,12 +115,32 @@ export interface PortfolioSectorConcentrationItem {
   isAlert: boolean;
 }
 
+export interface PortfolioSectorCoverage {
+  classifiedCount?: number;
+  unclassifiedCount?: number;
+  failedCount?: number;
+  unsupportedCount?: number;
+  pendingCount?: number;
+}
+
+export type PortfolioDrawdownUnavailableReason =
+  | 'no_history'
+  | 'insufficient_points'
+  | 'missing_prices'
+  | 'missing_fx'
+  | 'stale_fx';
+
 export interface PortfolioDrawdownBlock {
   seriesPoints: number;
   maxDrawdownPct: number;
   currentDrawdownPct: number;
   alert: boolean;
   fxStale: boolean;
+  unavailableReason?: PortfolioDrawdownUnavailableReason | null;
+  firstSnapshotDate?: string | null;
+  latestSnapshotDate?: string | null;
+  excludedMissingPriceDates?: number;
+  excludedMissingFxDates?: number;
 }
 
 export interface PortfolioStopLossItem {
@@ -169,7 +189,9 @@ export interface PortfolioRiskResponse {
     topWeightPct: number;
     alert: boolean;
     topSectors: PortfolioSectorConcentrationItem[];
-    coverage: Record<string, number>;
+    coverage: PortfolioSectorCoverage;
+    classifiedMarketValuePct?: number | null;
+    sources?: string[];
     errors: string[];
   };
   drawdown: PortfolioDrawdownBlock;

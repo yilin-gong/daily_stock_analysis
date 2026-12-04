@@ -18,6 +18,9 @@ logger = logging.getLogger(__name__)
 _MAX_TICKERS = 60
 _CACHE_SECONDS = 120
 _MAX_SNAPSHOT_WAIT_SECONDS = 8
+_HISTORY_CACHE_SECONDS = 900
+_MAX_HISTORY_WAIT_SECONDS = 4
+_MAX_HISTORY_DAYS = 366
 _EXECUTOR = ThreadPoolExecutor(max_workers=1, thread_name_prefix="portfolio-us-batch")
 _CACHE_LOCK = Lock()
 
@@ -33,6 +36,8 @@ class UsPortfolioPrice:
 
 _CachedBatch = tuple[float, Future[dict[str, UsPortfolioPrice]]]
 _CACHE: dict[tuple[date, tuple[str, ...]], _CachedBatch] = {}
+_History = dict[str, dict[date, float]]
+_HISTORY_CACHE: dict[tuple[date, date, tuple[str, ...]], tuple[float, Future[_History]]] = {}
 
 
 def completed_us_session(as_of: date, *, now: datetime | None = None) -> date | None:
@@ -55,14 +60,13 @@ def _canonical(symbol: str) -> str:
     return symbol.strip().upper().removesuffix(".US").replace("-", ".")
 
 
-def _download_us_closes(symbols: tuple[str, ...], completed: date) -> dict[str, UsPortfolioPrice]:
+def _download_us_close_history(symbols: tuple[str, ...], start: date, completed: date) -> _History:
     import pandas as pd
     import yfinance as yf
 
     tickers = [code.replace(".", "-") for code in symbols]
-    start = completed - timedelta(days=8)
     session_index = trading_calendar.get_trading_dates("us", start, completed)
-    if session_index is None:
+    if session_index is None or session_index.empty:
         return {}
     sessions = {session.date() for session in session_index}
     data = yf.download(
@@ -73,7 +77,7 @@ def _download_us_closes(symbols: tuple[str, ...], completed: date) -> dict[str, 
     )
     if data is None or data.empty:
         return {}
-    prices = {}
+    prices: _History = {}
     for symbol, ticker in zip(symbols, tickers):
         if isinstance(data.columns, pd.MultiIndex):
             if ticker not in data.columns.get_level_values(0):
@@ -85,16 +89,65 @@ def _download_us_closes(symbols: tuple[str, ...], completed: date) -> dict[str, 
             continue
         if "Close" not in frame:
             continue
-        values = pd.to_numeric(frame["Close"], errors="coerce").sort_index()
-        for timestamp, close in reversed(list(values.items())):
-            price_date = timestamp.date()
-            if price_date in sessions and math.isfinite(close) and close > 0:
-                prices[symbol] = UsPortfolioPrice(
-                    float(close), price_date, "history_close", "yfinance", price_date < completed,
-                )
-                break
+        values = {
+            timestamp.date(): float(close)
+            for timestamp, close in pd.to_numeric(frame["Close"], errors="coerce").items()
+            if timestamp.date() in sessions and math.isfinite(close) and close > 0
+        }
+        if values:
+            prices[symbol] = values
     logger.info("U.S. portfolio close batch session=%s requested=%d available=%d", completed, len(symbols), len(prices))
     return prices
+
+
+def _download_us_closes(symbols: tuple[str, ...], completed: date) -> dict[str, UsPortfolioPrice]:
+    history = _download_us_close_history(symbols, completed - timedelta(days=8), completed)
+    prices = {}
+    for symbol, sessions in history.items():
+        price_date = max(sessions)
+        prices[symbol] = UsPortfolioPrice(
+            sessions[price_date], price_date, "history_close", "yfinance", price_date < completed,
+        )
+    return prices
+
+
+def get_us_portfolio_history(symbols: list[str], start: date, completed: date) -> _History:
+    """Fetch actual closes in one bounded job, reusing the result across requests."""
+    canonical = {symbol: _canonical(symbol) for symbol in symbols}
+    codes = tuple(sorted({code for code in canonical.values() if is_us_stock_code(code)}))[:_MAX_TICKERS]
+    start = max(start, completed - timedelta(days=_MAX_HISTORY_DAYS))
+    if not codes or start > completed:
+        return {}
+
+    now = time.monotonic()
+    key = (start, completed, codes)
+    with _CACHE_LOCK:
+        for old_key, (deadline, old_future) in list(_HISTORY_CACHE.items()):
+            if old_future.done() and deadline <= now:
+                del _HISTORY_CACHE[old_key]
+        cached = _HISTORY_CACHE.get(key)
+        if cached is None:
+            cached = next((
+                batch for (old_start, old_end, old_codes), batch in _HISTORY_CACHE.items()
+                if old_start <= start and old_end >= completed and set(codes).issubset(old_codes)
+            ), None)
+        if cached is None:
+            if any(not future.done() for _, future in _HISTORY_CACHE.values()):
+                return {}
+            if len(_HISTORY_CACHE) >= 4:
+                _HISTORY_CACHE.pop(next(iter(_HISTORY_CACHE)))
+            future = _EXECUTOR.submit(_download_us_close_history, codes, start, completed)
+            _HISTORY_CACHE[key] = (now + _HISTORY_CACHE_SECONDS, future)
+        else:
+            _, future = cached
+    try:
+        history = future.result(timeout=_MAX_HISTORY_WAIT_SECONDS)
+    except TimeoutError:
+        return {}
+    except Exception:
+        logger.warning("U.S. portfolio historical close batch unavailable through %s", completed)
+        return {}
+    return {symbol: history[code] for symbol, code in canonical.items() if code in history}
 
 
 def _cached_us_closes(symbols: tuple[str, ...], completed: date) -> dict[str, UsPortfolioPrice]:

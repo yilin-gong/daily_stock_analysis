@@ -2615,15 +2615,14 @@ class DataFetcherManager:
             # symbols syntactically, but does not provide the index quote
             # contract used by this manager, so it must not be used as either
             # fallback or field supplement here.
-            if not is_us_index:
+            available_sources = self.available_fetchers if not is_us_index else ()
+            if secondary_src in available_sources:
                 primary_quote = self._supplement_quote(
                     stock_code, primary_quote, secondary_src, **secondary_kw, **target_kwargs,
                 )
-            if is_us and not is_us_index and primary_quote is not None:
-                for extra_src in ["FinnhubFetcher", "AlphaVantageFetcher"]:
-                    primary_quote = self._supplement_quote(
-                        stock_code, primary_quote, extra_src, **target_kwargs,
-                    )
+            for extra_src in ("FinnhubFetcher", "AlphaVantageFetcher"):
+                if extra_src in available_sources:
+                    primary_quote = self._supplement_quote(stock_code, primary_quote, extra_src, **target_kwargs)
             if primary_quote is not None:
                 return self._enrich_realtime_quote(
                     primary_quote,

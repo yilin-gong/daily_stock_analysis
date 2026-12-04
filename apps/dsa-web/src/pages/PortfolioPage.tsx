@@ -41,11 +41,13 @@ import type {
   PortfolioCorporateActionListItem,
   PortfolioCorporateActionType,
   PortfolioCostMethod,
+  PortfolioDrawdownUnavailableReason,
   PortfolioImportBrokerItem,
   PortfolioImportCommitResponse,
   PortfolioImportParseResponse,
   PortfolioPositionItem,
   PortfolioRiskResponse,
+  PortfolioSectorConcentrationItem,
   PortfolioSide,
   PortfolioSnapshotResponse,
   PortfolioTradeListItem,
@@ -150,8 +152,22 @@ const PORTFOLIO_RISK_DASHBOARD_TEXT = {
     fxUnavailable: '缺少汇率，无法折算的金额未计入。',
     fxEstimated: '部分金额使用历史汇率。',
     nonLocalSector: '部分市场暂不支持行业分类。',
+    sectorCoverage: '已分类 {classified}/{total} 个标的 · 未分类 {unclassified} 个',
+    sectorValueCoverage: '已分类标的占已估值市值 {pct}',
+    sectorUnsupported: '{count} 个标的暂无行业数据支持',
+    sectorPending: '{count} 个标的待查询',
+    sectorFailed: '{count} 个标的分类查询失败',
+    sectorSources: '分类来源 {sources}',
+    sectorPartialLeader: '已分类行业中权重最高：{sector}',
+    sectorPortfolioWeight: '占组合市值 {pct}',
+    sectorPortfolioBasis: '组合市值占比',
+    sectorPricesIncomplete: '部分持仓缺少价格，暂无法计算行业权重。',
+    sectorFxIncomplete: '汇率缺失或过期，暂无法计算行业权重。',
+    sectorPartialPositionChart: '行业覆盖与个股集中度',
+    sectorCoverageTitle: '行业分类覆盖',
     estimated: '估算',
     partialAssessment: '部分评估',
+    partialAvailable: '部分可用',
     stopLossCoverage: '已评估 {evaluated} 条，无法评估 {unavailable} 条',
     showPositionDetails: '展开财务明细',
     hidePositionDetails: '收起财务明细',
@@ -159,6 +175,17 @@ const PORTFOLIO_RISK_DASHBOARD_TEXT = {
     stable: '正常',
     unavailable: '不可用',
     maxDrawdown: '最大回撤',
+    drawdownPoints: '权益样本 {count} 天',
+    drawdownDateRange: '{first} 至 {latest}',
+    drawdownMissingPriceDates: '因历史价格不足跳过 {count} 天',
+    drawdownMissingFxDates: '因缺少历史汇率跳过 {count} 天',
+    drawdownReasons: {
+      no_history: '评估窗口内暂无带日期的权益快照。',
+      insufficient_points: '至少需要两天有效权益快照。',
+      missing_prices: '历史价格覆盖不足，暂无法计算回撤。',
+      missing_fx: '缺少历史汇率，暂无法折算组合权益。',
+      stale_fx: '权益快照含过期汇率，暂无法计算回撤。',
+    } satisfies Record<PortfolioDrawdownUnavailableReason, string>,
     topPosition: 'Top1',
     topSector: 'Top1',
     triggered: '触发',
@@ -196,8 +223,22 @@ const PORTFOLIO_RISK_DASHBOARD_TEXT = {
     fxUnavailable: 'Amounts without an exchange rate are excluded.',
     fxEstimated: 'Some amounts use historical exchange rates.',
     nonLocalSector: 'Sector classification is unavailable in some markets.',
+    sectorCoverage: '{classified}/{total} symbols classified · {unclassified} unclassified',
+    sectorValueCoverage: 'Classified holdings: {pct} of valued holdings',
+    sectorUnsupported: '{count} symbols lack provider sector coverage',
+    sectorPending: '{count} symbols pending lookup',
+    sectorFailed: 'Sector lookup failed for {count} symbols',
+    sectorSources: 'Classification sources: {sources}',
+    sectorPartialLeader: 'Largest classified sector: {sector}',
+    sectorPortfolioWeight: '{pct} of portfolio market value',
+    sectorPortfolioBasis: 'Share of portfolio market value',
+    sectorPricesIncomplete: 'Missing prices prevent calculation of sector weights.',
+    sectorFxIncomplete: 'Missing or stale FX prevents calculation of sector weights.',
+    sectorPartialPositionChart: 'Sector coverage and position concentration',
+    sectorCoverageTitle: 'Sector classification coverage',
     estimated: 'Estimate',
     partialAssessment: 'Partial assessment',
+    partialAvailable: 'Partially available',
     stopLossCoverage: 'Evaluated {evaluated} · unavailable {unavailable}',
     showPositionDetails: 'Show financial details',
     hidePositionDetails: 'Hide financial details',
@@ -205,6 +246,17 @@ const PORTFOLIO_RISK_DASHBOARD_TEXT = {
     stable: 'Normal',
     unavailable: 'Unavailable',
     maxDrawdown: 'Max drawdown',
+    drawdownPoints: 'Equity sample dates: {count}',
+    drawdownDateRange: '{first} through {latest}',
+    drawdownMissingPriceDates: 'Skipped {count} days for missing historical prices',
+    drawdownMissingFxDates: 'Skipped {count} days for missing historical FX rates',
+    drawdownReasons: {
+      no_history: 'No dated equity snapshots in the evaluation window.',
+      insufficient_points: 'Drawdown needs at least two valid daily equity snapshots.',
+      missing_prices: 'Historical price coverage is insufficient to calculate drawdown.',
+      missing_fx: 'Missing historical FX prevents conversion of portfolio equity.',
+      stale_fx: 'Equity snapshots contain stale FX rates. Drawdown is unavailable.',
+    } satisfies Record<PortfolioDrawdownUnavailableReason, string>,
     topPosition: 'Top1',
     topSector: 'Top1',
     triggered: 'Triggered',
@@ -228,11 +280,14 @@ type PortfolioRiskFlag = {
   tone: PortfolioRiskFlagTone;
   estimated?: boolean;
   partiallyEvaluated?: boolean;
+  partiallyAvailable?: boolean;
+  metricScope?: string;
 };
 
 type PortfolioRiskAvailability = {
   concentration: boolean;
   sectorConcentration: boolean;
+  partialSectorLeader: PortfolioSectorConcentrationItem | null;
   drawdown: boolean;
   stopLoss: boolean;
   decisionSignalRisk: boolean;
@@ -320,7 +375,11 @@ function getValidTopPositionRows(risk: PortfolioRiskResponse | null) {
   return valid && rows[0].weightPct > 0 && rows[0].weightPct === concentration?.topWeightPct ? rows : [];
 }
 
-function getClassifiedSectorRows(risk: PortfolioRiskResponse | null) {
+function isUnclassifiedSector(sector: string) {
+  return sector.trim().toUpperCase() === UNCLASSIFIED_SECTOR;
+}
+
+function getValidSectorRows(risk: PortfolioRiskResponse | null) {
   const rows = risk?.sectorConcentration?.topSectors;
   if (!Array.isArray(rows) || rows.length === 0) return [];
   // Sector flags, Top1 and pie charts must obey the same ordering/summary
@@ -328,7 +387,6 @@ function getClassifiedSectorRows(risk: PortfolioRiskResponse | null) {
   const valid = rows.every((item, index) => (
     typeof item?.sector === 'string'
       && item.sector.trim().length > 0
-      && item.sector.trim().toUpperCase() !== UNCLASSIFIED_SECTOR
       && typeof item.weightPct === 'number'
       && Number.isFinite(item.weightPct)
       && item.weightPct >= 0
@@ -336,6 +394,37 @@ function getClassifiedSectorRows(risk: PortfolioRiskResponse | null) {
       && (index === 0 || item.weightPct <= rows[index - 1].weightPct)
   ));
   return valid && rows[0].weightPct > 0 && rows[0].weightPct === risk?.sectorConcentration?.topWeightPct ? rows : [];
+}
+
+function getClassifiedSectorRows(risk: PortfolioRiskResponse | null) {
+  const rows = getValidSectorRows(risk);
+  return rows.some((row) => isUnclassifiedSector(row.sector)) ? [] : rows;
+}
+
+function isCount(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
+}
+
+function getSectorClassifiedValuePct(risk: PortfolioRiskResponse | null) {
+  const sector = risk?.sectorConcentration;
+  if (!hasNumberField(sector, 'totalMarketValue') || sector.totalMarketValue <= 0) return null;
+  const pct = sector.classifiedMarketValuePct;
+  return typeof pct === 'number' && Number.isFinite(pct) && pct >= 0 && pct <= 100 ? pct : null;
+}
+
+function getPartialSectorLeader(risk: PortfolioRiskResponse | null) {
+  const pct = getSectorClassifiedValuePct(risk);
+  const coverage = risk?.sectorConcentration?.coverage;
+  if (pct == null || pct <= 0 || !isCount(coverage?.classifiedCount) || coverage.classifiedCount === 0
+    || !isCount(coverage?.unclassifiedCount) || coverage.unclassifiedCount === 0) return null;
+
+  const leader = getValidSectorRows(risk).find((row) => !isUnclassifiedSector(row.sector));
+  return leader && leader.weightPct > 0 && leader.weightPct <= pct ? leader : null;
+}
+
+function getDrawdownReason(risk: PortfolioRiskResponse | null, text: RiskDashboardText) {
+  const reason = risk?.drawdown?.unavailableReason;
+  return reason && Object.hasOwn(text.drawdownReasons, reason) ? text.drawdownReasons[reason] : null;
 }
 
 function hasCompleteSectorCoverage(risk: PortfolioRiskResponse | null) {
@@ -395,12 +484,15 @@ function getPortfolioRiskAvailability(
       && hasBooleanField(sectorConcentration, 'alert')
       && hasCompleteSectorCoverage(risk)
       && getClassifiedSectorRows(risk).length > 0,
+    partialSectorLeader: fxQualityAvailable && priceCoverageAvailable
+      && snapshot?.accounts.some((account) => account.positions.length > 0) ? getPartialSectorLeader(risk) : null,
     drawdown: hasNumberField(drawdown, 'currentDrawdownPct')
       && hasNumberField(drawdown, 'maxDrawdownPct')
-      && hasNumberField(drawdown, 'seriesPoints')
+      && isCount(drawdown?.seriesPoints)
       && drawdown.seriesPoints > 1
       && hasBooleanField(drawdown, 'fxStale')
       && drawdown.fxStale === false
+      && !drawdown.unavailableReason
       && hasBooleanField(drawdown, 'alert'),
     stopLoss: (stopLoss?.evaluatedCount != null
       ? stopLoss.evaluatedCount > 0
@@ -504,6 +596,7 @@ function buildPortfolioRiskFlags(
   const stopLoss = risk?.stopLoss;
   const decisionSignalRisk = risk?.decisionSignalRisk;
   const availability = getPortfolioRiskAvailability(risk, snapshot);
+  const partialSectorLeader = availability.partialSectorLeader;
   const snapshotAvailable = snapshot !== null;
   const defensiveSignalCount = availability.decisionSignalRisk ? (decisionSignalRisk?.total ?? 0) : 0;
 
@@ -519,16 +612,19 @@ function buildPortfolioRiskFlags(
     {
       key: 'sector',
       estimated: stalePriceCount > 0,
+      partiallyAvailable: partialSectorLeader !== null,
       label: text.sector,
-      value: availability.sectorConcentration ? formatPct(topClassifiedSector?.weightPct) : '--',
-      detail: availability.sectorConcentration ? `${text.topSector}: ${topClassifiedSector?.sector ?? '--'}` : text.unavailable,
-      tone: availability.sectorConcentration ? (sectorConcentration?.alert ? 'danger' : 'success') : 'neutral',
+      value: availability.sectorConcentration ? formatPct(topClassifiedSector?.weightPct) : formatPct(partialSectorLeader?.weightPct),
+      detail: partialSectorLeader ? formatUiText(text.sectorPartialLeader, { sector: partialSectorLeader.sector })
+        : availability.sectorConcentration ? `${text.topSector}: ${topClassifiedSector?.sector ?? '--'}` : text.unavailable,
+      metricScope: partialSectorLeader ? text.sectorPortfolioBasis : undefined,
+      tone: partialSectorLeader ? 'warning' : availability.sectorConcentration ? (sectorConcentration?.alert ? 'danger' : 'success') : 'neutral',
     },
     {
       key: 'drawdown',
       label: text.drawdown,
       value: availability.drawdown ? formatPct(drawdown?.currentDrawdownPct) : '--',
-      detail: availability.drawdown ? `${text.maxDrawdown}: ${formatPct(drawdown?.maxDrawdownPct)}` : text.unavailable,
+      detail: availability.drawdown ? `${text.maxDrawdown}: ${formatPct(drawdown?.maxDrawdownPct)}` : getDrawdownReason(risk, text) || text.unavailable,
       tone: availability.drawdown ? (drawdown?.alert ? 'danger' : 'success') : 'neutral',
     },
     {
@@ -578,11 +674,12 @@ const PortfolioRiskFlagCard: React.FC<{
         <span className="truncate text-sm font-semibold text-foreground">{flag.label}</span>
       </div>
       <Badge variant={riskFlagBadgeVariant(flag.tone)}>
-        {flag.tone === 'neutral' ? text.unavailable : flag.partiallyEvaluated ? text.partialAssessment : flag.estimated ? text.estimated : flag.tone === 'success' ? text.stable : text.active}
+        {flag.tone === 'neutral' ? text.unavailable : flag.partiallyAvailable ? text.partialAvailable : flag.partiallyEvaluated ? text.partialAssessment : flag.estimated ? text.estimated : flag.tone === 'success' ? text.stable : text.active}
       </Badge>
     </div>
     <div className="mt-2 text-lg font-semibold text-foreground">{flag.value}</div>
-    <div className="mt-1 truncate text-xs text-secondary">{flag.detail}</div>
+    <div className="mt-1 break-words text-xs text-secondary">{flag.detail}</div>
+    {flag.metricScope ? <div className="mt-1 text-xs text-secondary">{flag.metricScope}</div> : null}
   </div>
 );
 
@@ -1182,6 +1279,36 @@ const PortfolioPage: React.FC = () => {
 
   const concentrationPieData = sectorPieData.length > 0 ? sectorPieData : positionFallbackPieData;
   const concentrationMode = sectorPieData.length > 0 ? 'sector' : 'position';
+  const sectorBlock = risk?.sectorConcentration;
+  const sectorCoverage = sectorBlock?.coverage;
+  const classifiedCount = sectorCoverage?.classifiedCount;
+  const unclassifiedCount = sectorCoverage?.unclassifiedCount;
+  const sectorCoverageTotal = isCount(classifiedCount) && isCount(unclassifiedCount)
+    ? classifiedCount + unclassifiedCount : 0;
+  const classifiedMarketValuePct = getSectorClassifiedValuePct(risk);
+  const hasCurrentSectorDiagnostics = classifiedMarketValuePct != null
+    || isCount(sectorCoverage?.unsupportedCount) || isCount(sectorCoverage?.pendingCount);
+  const sectorCoverageReasons = [
+    { count: sectorCoverage?.unsupportedCount, label: riskDashboardText.sectorUnsupported },
+    { count: sectorCoverage?.pendingCount, label: riskDashboardText.sectorPending },
+    { count: sectorCoverage?.failedCount, label: riskDashboardText.sectorFailed },
+  ].flatMap(({ count, label }) => isCount(count) && count > 0 && isCount(unclassifiedCount) && count <= unclassifiedCount
+    ? [formatUiText(label, { count })] : []);
+  const sectorSources = [...new Set((Array.isArray(sectorBlock?.sources) ? sectorBlock.sources : [])
+    .filter((source) => typeof source === 'string' && source.trim())
+    .map((source) => source.trim().toLowerCase() === 'yfinance' ? 'Yahoo Finance' : source.trim()))];
+  const partialSectorLeader = riskAvailability.partialSectorLeader;
+  const concentrationTitle = concentrationMode === 'sector' ? text.sectorConcentration
+    : hasCurrentSectorDiagnostics && sectorCoverageTotal > 0
+      ? positionFallbackPieData.length > 0 ? riskDashboardText.sectorPartialPositionChart : riskDashboardText.sectorCoverageTitle
+      : text.positionConcentrationFallback;
+  const drawdown = risk?.drawdown;
+  const drawdownReason = getDrawdownReason(risk, riskDashboardText);
+  const drawdownSampleDates = [drawdown?.firstSnapshotDate, drawdown?.latestSnapshotDate]
+    .filter((value): value is string => typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value));
+  const drawdownDateRange = drawdownSampleDates.length === 2 && drawdownSampleDates[0] < drawdownSampleDates[1]
+    ? formatUiText(riskDashboardText.drawdownDateRange, { first: drawdownSampleDates[0], latest: drawdownSampleDates[1] })
+    : drawdownSampleDates[0];
 
   const handleTradeSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -1876,9 +2003,31 @@ const PortfolioPage: React.FC = () => {
         </Card>
 
         <Card padding="md">
-          <h2 className="text-sm font-semibold text-foreground mb-3">
-            {concentrationMode === 'sector' ? text.sectorConcentration : text.positionConcentrationFallback}
-          </h2>
+          <h2 className="text-sm font-semibold text-foreground mb-3">{concentrationTitle}</h2>
+          {sectorCoverageTotal > 0 ? (
+            <div className="mb-3 space-y-1 text-xs text-secondary">
+              <p>{formatUiText(riskDashboardText.sectorCoverage, {
+                classified: classifiedCount ?? 0, unclassified: unclassifiedCount ?? 0, total: sectorCoverageTotal,
+              })}</p>
+              {classifiedMarketValuePct != null ? (
+                <p>{formatUiText(riskDashboardText.sectorValueCoverage, { pct: formatPct(classifiedMarketValuePct) })}</p>
+              ) : null}
+              {sectorSources.length > 0 ? <p>{formatUiText(riskDashboardText.sectorSources, { sources: sectorSources.join(' · ') })}</p> : null}
+              {sectorCoverageReasons.length > 0 ? <p>{sectorCoverageReasons.join(' · ')}</p> : null}
+              {hasCurrentSectorDiagnostics && !riskAvailability.sectorConcentration && !partialSectorLeader ? (
+                <>
+                  {missingQuotes > 0 ? <p>{riskDashboardText.sectorPricesIncomplete}</p> : null}
+                  {missingFx || staleFx ? <p>{riskDashboardText.sectorFxIncomplete}</p> : null}
+                </>
+              ) : null}
+              {partialSectorLeader ? (
+                <p className="font-medium text-foreground">
+                  {formatUiText(riskDashboardText.sectorPartialLeader, { sector: partialSectorLeader.sector })}
+                  {' · '}{formatUiText(riskDashboardText.sectorPortfolioWeight, { pct: formatPct(partialSectorLeader.weightPct) })}
+                </p>
+              ) : null}
+            </div>
+          ) : null}
           {concentrationPieData.length > 0 ? (
             <div className="h-64">
               <ResponsiveContainer width="100%" height="100%">
@@ -1903,7 +2052,7 @@ const PortfolioPage: React.FC = () => {
           <div className="mt-3 text-xs text-secondary space-y-1">
             <div>{text.displayScope}: {concentrationMode === 'sector' ? text.sectorDimension : text.positionDimensionFallback}</div>
             <div>{text.sectorAlert}: {riskAvailability.sectorConcentration ? (risk?.sectorConcentration?.alert ? text.yes : text.no) : riskDashboardText.unavailable}</div>
-            {!riskAvailability.sectorConcentration && positionRows.some((row) => row.market.toLowerCase() !== 'cn') ? (
+            {!hasCurrentSectorDiagnostics && !riskAvailability.sectorConcentration && positionRows.some((row) => row.market.toLowerCase() !== 'cn') ? (
               <p>{riskDashboardText.nonLocalSector}</p>
             ) : null}
             <div>{text.topWeight}: {formatPct(concentrationTopWeight)}</div>
@@ -1923,9 +2072,22 @@ const PortfolioPage: React.FC = () => {
         <Card padding="md">
           <h3 className="text-sm font-semibold text-foreground mb-2">{text.drawdownMonitor}</h3>
           <div className="text-xs text-secondary space-y-1">
-            <div>{text.maxDrawdown}: {riskAvailability.drawdown ? formatPct(risk?.drawdown?.maxDrawdownPct) : '--'}</div>
-            <div>{text.currentDrawdown}: {riskAvailability.drawdown ? formatPct(risk?.drawdown?.currentDrawdownPct) : '--'}</div>
-            <div>{text.alert}: {riskAvailability.drawdown ? (risk?.drawdown?.alert ? text.yes : text.no) : riskDashboardText.unavailable}</div>
+            {!riskAvailability.drawdown && drawdownReason ? <p className="font-medium text-foreground">{drawdownReason}</p> : null}
+            <div>{text.maxDrawdown}: {riskAvailability.drawdown ? formatPct(drawdown?.maxDrawdownPct) : '--'}</div>
+            <div>{text.currentDrawdown}: {riskAvailability.drawdown ? formatPct(drawdown?.currentDrawdownPct) : '--'}</div>
+            <div>{text.alert}: {riskAvailability.drawdown ? (drawdown?.alert ? text.yes : text.no) : riskDashboardText.unavailable}</div>
+            {isCount(drawdown?.seriesPoints) ? (
+              <p>
+                {formatUiText(riskDashboardText.drawdownPoints, { count: drawdown.seriesPoints })}
+                {drawdownDateRange ? ` · ${drawdownDateRange}` : null}
+              </p>
+            ) : null}
+            {isCount(drawdown?.excludedMissingPriceDates) && drawdown.excludedMissingPriceDates > 0 ? (
+              <p>{formatUiText(riskDashboardText.drawdownMissingPriceDates, { count: drawdown.excludedMissingPriceDates })}</p>
+            ) : null}
+            {isCount(drawdown?.excludedMissingFxDates) && drawdown.excludedMissingFxDates > 0 ? (
+              <p>{formatUiText(riskDashboardText.drawdownMissingFxDates, { count: drawdown.excludedMissingFxDates })}</p>
+            ) : null}
           </div>
         </Card>
         <Card padding="md">

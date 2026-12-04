@@ -957,6 +957,41 @@ describe('PortfolioPage FX refresh', () => {
     expect(within(drawdownFlag as HTMLElement).getAllByText('不可用')).toHaveLength(2);
   });
 
+  it.each([
+    ['no_history', 0, '评估窗口内暂无带日期的权益快照。'],
+    ['insufficient_points', 1, '至少需要两天有效权益快照。'],
+    ['missing_prices', 1, '历史价格覆盖不足，暂无法计算回撤。'],
+    ['missing_fx', 1, '缺少历史汇率，暂无法折算组合权益。'],
+    ['stale_fx', 2, '权益快照含过期汇率，暂无法计算回撤。'],
+  ])('explains %s without interpreting unavailable drawdown as zero', async (reason, seriesPoints, message) => {
+    getRisk.mockResolvedValueOnce(makeRisk({
+      drawdown: {
+        seriesPoints,
+        maxDrawdownPct: 12,
+        currentDrawdownPct: 3,
+        alert: true,
+        fxStale: false,
+        unavailableReason: reason,
+        firstSnapshotDate: seriesPoints ? '2026-03-17' : null,
+        latestSnapshotDate: seriesPoints > 1 ? '2026-03-18' : null,
+        excludedMissingPriceDates: reason === 'missing_prices' ? 4 : 0,
+        excludedMissingFxDates: reason === 'missing_fx' ? 2 : 0,
+      },
+    }));
+
+    render(<PortfolioPage />);
+    await waitForInitialLoad();
+
+    const card = within(screen.getByText('回撤监控').closest('div.rounded-2xl') as HTMLElement);
+    expect(card.getByText(message)).toBeInTheDocument();
+    expect(card.getByText('最大回撤: --')).toBeInTheDocument();
+    expect(card.getByText('告警: 不可用')).toBeInTheDocument();
+    expect(card.getByText(new RegExp(`权益样本 ${seriesPoints} 天`))).toBeInTheDocument();
+    if (reason === 'missing_prices') expect(card.getByText('因历史价格不足跳过 4 天')).toBeInTheDocument();
+    if (reason === 'missing_fx') expect(card.getByText('因缺少历史汇率跳过 2 天')).toBeInTheDocument();
+    if (reason === 'stale_fx') expect(card.getByText(/2026-03-17 至 2026-03-18/)).toBeInTheDocument();
+  });
+
   it('treats stale-FX concentration summaries as unavailable instead of authoritative', async () => {
     getSnapshot.mockResolvedValueOnce(makeSnapshot({ fxStale: true }));
     getRisk.mockResolvedValueOnce(makeRisk({
@@ -1331,6 +1366,63 @@ describe('PortfolioPage FX refresh', () => {
     expect(concentrationScope.getByText('板块集中度告警: 不可用')).toBeInTheDocument();
     expect(concentrationScope.getByText('Top1 权重: --')).toBeInTheDocument();
     expect(screen.queryByText('UNCLASSIFIED')).not.toBeInTheDocument();
+  });
+
+  it.each(['complete', 'missingPrice', 'missingFx'] as const)('shows diagnostics for verified partial sector coverage (%s)', async (valuation) => {
+    const positions = ['AAPL', 'TSLA', 'SOXX', 'PLTR', 'ARKK'].map((symbol, index) => makePosition({
+      symbol,
+      market: 'us',
+      marketValueBase: [800, 400, 320, 240, 240][index],
+      priceAvailable: index !== 0 || valuation !== 'missingPrice',
+      fxAvailable: index !== 0 || valuation !== 'missingFx',
+    }));
+    getSnapshot.mockResolvedValueOnce(makeSnapshot({ fxStale: false, positions }));
+    getRisk.mockResolvedValueOnce(makeRisk({
+      concentration: {
+        totalMarketValue: 2000,
+        topWeightPct: 40,
+        alert: true,
+        topPositions: [{ symbol: 'AAPL', marketValueBase: 800, weightPct: 40, isAlert: true }],
+      },
+      sectorConcentration: {
+        totalMarketValue: 2000,
+        topWeightPct: 40,
+        alert: true,
+        topSectors: [
+          { sector: 'UNCLASSIFIED', marketValueBase: 800, weightPct: 40, symbolCount: 3, isAlert: true },
+          { sector: 'Technology', marketValueBase: 800, weightPct: 40, symbolCount: 1, isAlert: true },
+          { sector: 'Consumer Cyclical', marketValueBase: 400, weightPct: 20, symbolCount: 1, isAlert: false },
+        ],
+        coverage: { classifiedCount: 2, unclassifiedCount: 3, unsupportedCount: 1, pendingCount: 1, failedCount: 1 },
+        classifiedMarketValuePct: 60,
+        sources: ['yfinance'],
+        errors: ['ARKK: unavailable'],
+      },
+    }));
+
+    render(<PortfolioPage />);
+    await waitForInitialLoad();
+
+    expect(screen.getByText('已分类 2/5 个标的 · 未分类 3 个')).toBeInTheDocument();
+    expect(screen.getByText('已分类标的占已估值市值 60.00%')).toBeInTheDocument();
+    expect(screen.getByText('1 个标的暂无行业数据支持 · 1 个标的待查询 · 1 个标的分类查询失败')).toBeInTheDocument();
+    expect(screen.getByText('分类来源 Yahoo Finance')).toBeInTheDocument();
+    expect(screen.getByText('板块集中度告警: 不可用')).toBeInTheDocument();
+    expect(screen.queryByText('Top1: Technology')).not.toBeInTheDocument();
+    const flag = within(screen.getByText('行业集中').closest('div.rounded-xl') as HTMLElement);
+    if (valuation === 'complete') {
+      expect(flag.getByText('部分可用')).toBeInTheDocument();
+      expect(flag.getByText('40.00%')).toBeInTheDocument();
+      expect(flag.getByText('已分类行业中权重最高：Technology')).toBeInTheDocument();
+      expect(screen.getByText('已分类行业中权重最高：Technology · 占组合市值 40.00%')).toBeInTheDocument();
+      expect(flag.queryByText('需处理')).not.toBeInTheDocument();
+    } else {
+      expect(flag.getByText('--')).toBeInTheDocument();
+      expect(flag.queryByText('已分类行业中权重最高：Technology')).not.toBeInTheDocument();
+      expect(screen.getByText(valuation === 'missingPrice'
+        ? '部分持仓缺少价格，暂无法计算行业权重。'
+        : '汇率缺失或过期，暂无法计算行业权重。')).toBeInTheDocument();
+    }
   });
 
   it.each([

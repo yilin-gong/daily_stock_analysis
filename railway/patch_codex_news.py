@@ -4,20 +4,15 @@ import argparse
 from pathlib import Path
 
 
-_LOAD_REPORT_INTELLIGENCE = '''\
-    def _load_report_intelligence_context(
-        self, *, code: str, stock_name: str, market: str
-    ) -> Optional[str]:
+_LOAD_REPORT_INTELLIGENCE_RETURN = '''\
         from src.services.codex_news import get_report_news_context
 
-        saved_context = self._load_persisted_intelligence_context(
-            code=code, stock_name=stock_name, market=market,
-        )
+        sources = ["Local intelligence"] if news_evidence_present(saved_context) else []
         web_context = get_report_news_context(self.config, code=code, market=market)
         if not web_context:
-            return saved_context
-        return f"{web_context}\\n\\n{saved_context}" if saved_context else web_context
-
+            return saved_context, sources
+        combined = f"{web_context}\\n\\n{saved_context}" if saved_context else web_context
+        return combined, ["Codex Web", *sources]
 '''
 
 _CAPTURE_NEWS_URLS = '''\
@@ -53,14 +48,11 @@ def _replace_checked(source: str, original: str, replacement: str, count: int = 
 
 
 def patch_pipeline(source: str) -> str:
-    source = _replace_checked(
+    return _replace_checked(
         source,
-        "            persisted_intelligence_context = self._load_persisted_intelligence_context(\n",
-        "            persisted_intelligence_context = self._load_report_intelligence_context(\n",
-        count=2,
+        '        return saved_context, ["Local intelligence"] if news_evidence_present(saved_context) else []\n',
+        _LOAD_REPORT_INTELLIGENCE_RETURN,
     )
-    anchor = "    def _load_persisted_intelligence_context(\n"
-    return _replace_checked(source, anchor, _LOAD_REPORT_INTELLIGENCE + anchor)
 
 
 def patch_local_cli(source: str) -> str:

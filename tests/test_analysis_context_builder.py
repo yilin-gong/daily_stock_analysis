@@ -477,6 +477,17 @@ def test_news_block_treats_blank_as_missing_and_records_pack_metadata() -> None:
     assert available.blocks["news"].status == ContextFieldStatus.AVAILABLE
     assert available.blocks["news"].items["content"].value == "news"
     assert available.metadata["news_result_count"] == 5
+    assert available.blocks["news"].source is None
+
+    attributed = AnalysisContextBuilder.build(
+        _artifacts(
+            news_context="Local and verified web news",
+            news_result_count=0,
+            metadata={"news_sources": ["Codex Web", "Local intelligence", "Codex Web", "unknown"]},
+        )
+    )
+    assert attributed.blocks["news"].status == ContextFieldStatus.AVAILABLE
+    assert attributed.blocks["news"].source == "Codex Web + Local intelligence"
 
 
 def test_data_quality_scores_fixed_blocks_and_limits_auxiliary_missing() -> None:

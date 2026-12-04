@@ -449,6 +449,12 @@ def _build_news_block(artifacts: PipelineAnalysisArtifacts) -> AnalysisContextBl
             metadata=metadata,
         )
 
+    recorded_sources = (artifacts.metadata or {}).get("news_sources")
+    sources = [
+        source
+        for value in recorded_sources
+        if (source := _recorded_provider(value))
+    ] if isinstance(recorded_sources, (list, tuple)) else []
     return AnalysisContextBlock(
         status=ContextFieldStatus.AVAILABLE,
         items={
@@ -457,6 +463,7 @@ def _build_news_block(artifacts: PipelineAnalysisArtifacts) -> AnalysisContextBl
                 value=content,
             )
         },
+        source=" + ".join(dict.fromkeys(sources)) or None,
         metadata=metadata,
     )
 

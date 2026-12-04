@@ -26,6 +26,7 @@ from src.config import Config
 from src.services.decision_signal_service import DecisionSignalService
 from src.services.portfolio_import_service import PortfolioImportService
 from src.services.portfolio_risk_service import PortfolioRiskService
+from src.services.portfolio_sectors import UsSector, get_us_portfolio_sectors
 from src.services.portfolio_service import PortfolioBusyError, PortfolioService
 from src.storage import DatabaseManager
 
@@ -487,7 +488,8 @@ class PortfolioPr2TestCase(unittest.TestCase):
         self.assertIn("AAPL", positions)
         self.assertAlmostEqual(positions["AAPL"]["market_value_base"], 700.0, places=6)
 
-    def test_sector_concentration_uses_unclassified_for_non_cn(self) -> None:
+    @patch("src.services.portfolio_risk_service.get_us_portfolio_sectors", return_value={"AAPL": UsSector("missing")})
+    def test_sector_concentration_keeps_missing_us_sector_unclassified(self, _mock_sectors) -> None:
         us_account = self.service.create_account(name="US", broker="Demo", market="us", base_currency="USD")
         us_id = us_account["id"]
         self.service.record_cash_ledger(
@@ -513,6 +515,46 @@ class PortfolioPr2TestCase(unittest.TestCase):
         sectors = report["sector_concentration"]["top_sectors"]
         self.assertTrue(len(sectors) >= 1)
         self.assertEqual(sectors[0]["sector"], "UNCLASSIFIED")
+
+    @patch("src.services.portfolio_risk_service.get_us_portfolio_sectors", return_value={
+        "AAPL": UsSector("available", "Technology"),
+        "MSFT": UsSector("available", "Technology"),
+        "SOXX": UsSector("unsupported"),
+    })
+    def test_sector_concentration_includes_us_with_explicit_fund_gap(self, mock_sectors) -> None:
+        report = self.risk_service._build_sector_concentration(
+            {"total_market_value": 500.0, "currency": "USD", "accounts": [{
+                "market": "us", "base_currency": "USD", "positions": [
+                    {"symbol": "AAPL", "market_value_base": 100.0},
+                    {"symbol": "MSFT", "market_value_base": 100.0},
+                    {"symbol": "SOXX", "market_value_base": 300.0},
+                ],
+            }]}, 35.0, as_of_date=date(2026, 1, 5),
+        )
+
+        mock_sectors.assert_called_once_with(["AAPL", "MSFT", "SOXX"])
+        self.assertEqual(report["coverage"]["classified_count"], 2)
+        self.assertEqual(report["coverage"]["unsupported_count"], 1)
+        self.assertEqual(report["sources"], ["yfinance"])
+        self.assertEqual(report["classified_market_value_pct"], 40.0)
+        self.assertEqual([(row["sector"], row["weight_pct"]) for row in report["top_sectors"]], [
+            ("UNCLASSIFIED", 60.0), ("Technology", 40.0),
+        ])
+        self.assertFalse(report["alert"])
+        self.assertFalse(report["top_sectors"][0]["is_alert"])
+
+    @patch("yfinance.Ticker")
+    def test_us_sector_profiles_validate_identity_and_coalesce_share_class(self, mock_ticker) -> None:
+        mock_ticker.return_value.get_info.return_value = {
+            "symbol": "BRK-B", "quoteType": "EQUITY", "sector": "Financial Services",
+        }
+        expected = UsSector("available", "Financial Services")
+        self.assertEqual(get_us_portfolio_sectors(["BRK.B", "BRK-B", "BRK.B.US"]), {
+            "BRK.B": expected, "BRK-B": expected, "BRK.B.US": expected,
+        })
+        self.assertEqual(get_us_portfolio_sectors(["BRK-B"]), {"BRK-B": expected})
+        mock_ticker.assert_called_once_with("BRK-B")
+        self.assertEqual(get_us_portfolio_sectors(["WRONG"]), {"WRONG": UsSector("missing")})
 
     def test_stop_loss_skips_invalid_stale_and_incomparable_prices(self) -> None:
         report = self.risk_service._build_stop_loss(

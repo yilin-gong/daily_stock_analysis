@@ -478,6 +478,8 @@ class PortfolioService:
         cost_method: str = "fifo",
         include_realtime: bool = True,
         read_only: bool = False,
+        historical_us_prices: Optional[Dict[str, UsPortfolioPrice]] = None,
+        snapshot_only: bool = False,
     ) -> Dict[str, Any]:
         """Replay holdings; read-only callers skip live quotes and snapshot writes."""
         as_of_date = as_of or date.today()
@@ -510,6 +512,7 @@ class PortfolioService:
                 as_of_date=as_of_date,
                 cost_method=method,
                 include_realtime=include_realtime and not read_only,
+                historical_us_prices=historical_us_prices,
             )
 
             if not read_only:
@@ -530,6 +533,7 @@ class PortfolioService:
                     positions=account_snapshot["positions_cache"],
                     lots=account_snapshot["lots_cache"],
                     valuation_currency=account.base_currency,
+                    update_position_cache=not snapshot_only,
                 )
 
             accounts_payload.append(account_snapshot["public"])
@@ -749,6 +753,7 @@ class PortfolioService:
         as_of_date: date,
         cost_method: str,
         include_realtime: bool,
+        historical_us_prices: Optional[Dict[str, UsPortfolioPrice]] = None,
     ) -> Dict[str, Any]:
         trades = self.repo.list_trades(account.id, as_of=as_of_date)
         cash_ledger = self.repo.list_cash_ledger(account.id, as_of=as_of_date)
@@ -912,6 +917,7 @@ class PortfolioService:
             fifo_lots=fifo_lots,
             avg_state=avg_state,
             include_realtime=include_realtime,
+            historical_us_prices=historical_us_prices,
         )
         fx_stale = fx_stale or stale_pos
 
@@ -986,6 +992,7 @@ class PortfolioService:
         fifo_lots: Dict[Tuple[str, str, str], List[Dict[str, Any]]],
         avg_state: Dict[Tuple[str, str, str], _AvgState],
         include_realtime: bool = True,
+        historical_us_prices: Optional[Dict[str, UsPortfolioPrice]] = None,
     ) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]], float, float, bool]:
         position_rows: List[Dict[str, Any]] = []
         lot_rows: List[Dict[str, Any]] = []
@@ -1020,7 +1027,9 @@ class PortfolioService:
             if active_symbols
             else None
         )
-        us_prices = get_us_portfolio_prices(active_us_symbols, us_close_date) if active_us_symbols and us_close_date else {}
+        us_prices = historical_us_prices or {}
+        if active_us_symbols and us_close_date and historical_us_prices is None:
+            us_prices = get_us_portfolio_prices(active_us_symbols, us_close_date)
 
         for key in sorted(keys):
             symbol, market, currency = key
@@ -1156,15 +1165,26 @@ class PortfolioService:
                 )
 
         expected_close = us_close_date or as_of_date
-        close = self.repo.get_latest_close_with_date(symbol=symbol, as_of=expected_close)
         if us_price is not None and (
-            us_price.source == "realtime_quote" or close is None or us_price.price_date >= close[1]
+            us_price.source == "realtime_quote" or us_price.price_date == expected_close
         ):
             return _ResolvedPositionPrice(
                 price=us_price.price,
                 source=us_price.source,
                 price_date=us_price.price_date,
                 is_stale=us_price.is_stale,
+                is_available=True,
+                provider=us_price.provider,
+            )
+        close = self.repo.get_latest_close_with_date(symbol=symbol, as_of=expected_close)
+        if us_price is not None and us_price.price_date <= expected_close and (
+            close is None or us_price.price_date >= close[1]
+        ):
+            return _ResolvedPositionPrice(
+                price=us_price.price,
+                source=us_price.source,
+                price_date=us_price.price_date,
+                is_stale=True,
                 is_available=True,
                 provider=us_price.provider,
             )

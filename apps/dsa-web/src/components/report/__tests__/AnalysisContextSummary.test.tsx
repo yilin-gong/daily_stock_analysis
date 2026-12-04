@@ -395,6 +395,32 @@ describe('AnalysisContextSummary', () => {
     expect(container).toBeEmptyDOMElement();
   });
 
+  it('describes missing provenance for historical reports without an input snapshot', () => {
+    render(<AnalysisContextSummary overview={null} historical />);
+
+    expect(screen.getByText('这份历史报告未保留可核实的输入来源。')).toBeInTheDocument();
+  });
+
+  it('shows the archived source scope, quote-derived valuations and recorded news channels', () => {
+    render(<AnalysisContextSummary historical overview={{
+      ...overview,
+      warnings: ['historical_provenance_incomplete'],
+      blocks: [
+        { ...overview.blocks[0], source: 'yfinance', status: 'partial', warnings: ['historical_quote_origin_incomplete'] },
+        { ...overview.blocks[1], source: 'Codex Web + Local intelligence', status: 'available', warnings: [], missingReasons: [] },
+        { ...overview.blocks[2], source: 'realtime_quote', status: 'available', warnings: [], missingReasons: [] },
+      ],
+    }} />);
+
+    expect(screen.getByText('历史报告仅显示可从原始快照核实的来源。')).toBeInTheDocument();
+    fireEvent.click(screen.getAllByText('输入数据块')[0]);
+    expect(screen.getByText('来源: Yahoo Finance')).toBeInTheDocument();
+    expect(screen.getByText(/历史快照没有完整记录行情切换过程/)).toBeInTheDocument();
+    expect(screen.queryByText(/本次分析使用备用行情/)).not.toBeInTheDocument();
+    expect(screen.getByText('来源: Codex Web · 本地资讯池')).toBeInTheDocument();
+    expect(screen.getByText('来源: 行情衍生估值')).toBeInTheDocument();
+  });
+
   it('does not render raw values or unexpected sensitive fields', () => {
     const unsafeOverview = {
       ...overview,

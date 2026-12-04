@@ -12,14 +12,20 @@ from threading import Lock
 from typing import Any, Dict, List, Optional, Tuple
 
 from src.config import Config, get_config
+from src.core.trading_calendar import get_trading_dates
 from src.repositories.portfolio_repo import PortfolioRepository
 from src.services.decision_signal_service import DecisionSignalService
 from src.services.decision_signal_summary import summarize_decision_signal
+from src.services.portfolio_market_quotes import UsPortfolioPrice, completed_us_session, get_us_portfolio_history
+from src.services.portfolio_sectors import UsSector, get_us_portfolio_sectors
 from src.services.portfolio_service import PortfolioService
 
 logger = logging.getLogger(__name__)
 
 DEFENSIVE_DECISION_SIGNAL_ACTIONS = ("sell", "reduce", "alert")
+_MAX_DRAWDOWN_REPLAYS = 24
+_MAX_DRAWDOWN_REPAIR_DAYS = 366
+_DRAWDOWN_REPAIR_LOCK = Lock()
 
 
 class PortfolioRiskService:
@@ -61,6 +67,7 @@ class PortfolioRiskService:
             as_of=as_of_date,
             cost_method=cost_method,
             include_realtime=include_realtime,
+            read_only=as_of_date != date.today(),
         )
 
         thresholds = {
@@ -81,13 +88,23 @@ class PortfolioRiskService:
             thresholds["concentration_alert_pct"],
             as_of_date=as_of_date,
         )
-        self._ensure_drawdown_snapshot_window(
-            account_id=account_id,
-            as_of_date=as_of_date,
-            cost_method=cost_method,
-            lookback_days=thresholds["lookback_days"],
-            include_realtime=include_realtime,
+        accounts = snapshot.get("accounts", [])
+        us_only = bool(accounts) and all(
+            account.get("market") == "us"
+            and all(position.get("market") == "us" for position in account.get("positions", []))
+            for account in accounts
         )
+        if _DRAWDOWN_REPAIR_LOCK.acquire(blocking=False):
+            try:
+                self._ensure_drawdown_snapshot_window(
+                    account_id=account_id,
+                    as_of_date=as_of_date,
+                    cost_method=cost_method,
+                    lookback_days=thresholds["lookback_days"],
+                    us_only=us_only,
+                )
+            finally:
+                _DRAWDOWN_REPAIR_LOCK.release()
         drawdown = self._build_drawdown(
             account_id=account_id,
             as_of_date=as_of_date,
@@ -95,6 +112,7 @@ class PortfolioRiskService:
             threshold_pct=thresholds["drawdown_alert_pct"],
             lookback_days=thresholds["lookback_days"],
             currency=snapshot.get("currency") or "CNY",
+            us_only=us_only,
         )
         stop_loss = self._build_stop_loss(snapshot, thresholds)
         decision_signal_risk = self._build_decision_signal_risk(snapshot)
@@ -219,56 +237,142 @@ class PortfolioRiskService:
         as_of_date: date,
         cost_method: str,
         lookback_days: int,
-        include_realtime: bool,
+        us_only: bool = False,
     ) -> None:
-        if lookback_days <= 0:
+        repair_days = min(lookback_days, _MAX_DRAWDOWN_REPAIR_DAYS)
+        if repair_days <= 0:
             return
 
         start_date = self._resolve_backfill_start_date(
             account_id=account_id,
             as_of_date=as_of_date,
-            lookback_days=lookback_days,
+            lookback_days=repair_days,
         )
-        if start_date > as_of_date:
+        account_ids = [account_id] if account_id is not None else [
+            int(account.id) for account in self.repo.list_accounts(include_inactive=False)
+        ]
+        if not account_ids or start_date > as_of_date:
             return
 
-        existing_rows = self.repo.list_daily_snapshots_for_risk(
+        rows = self.repo.list_daily_snapshots_for_risk(
             as_of=as_of_date,
             cost_method=cost_method,
             account_id=account_id,
-            lookback_days=lookback_days,
+            lookback_days=repair_days,
         )
-        if account_id is not None:
-            existing_dates = {row.snapshot_date for row in existing_rows if int(row.account_id) == int(account_id)}
-            current_date = start_date
-            while current_date <= as_of_date:
-                if current_date not in existing_dates:
-                    self.portfolio_service.get_portfolio_snapshot(
-                        account_id=account_id,
-                        as_of=current_date,
-                        cost_method=cost_method,
-                        include_realtime=include_realtime,
-                    )
-                    existing_dates.add(current_date)
-                current_date += timedelta(days=1)
+        existing = {(int(row.account_id), row.snapshot_date): row for row in rows}
+        pending = []
+        if us_only:
+            last_session = completed_us_session(as_of_date)
+            if last_session is None or last_session < start_date:
+                return
+            sessions = get_trading_dates("us", start_date, last_session)
+            if sessions is None:
+                return
+            replay_dates = [session.date() for session in reversed(sessions)]
+        else:
+            replay_dates = [
+                as_of_date - timedelta(days=offset) for offset in range((as_of_date - start_date).days + 1)
+            ]
+
+        for day in replay_dates:
+            for aid in account_ids:
+                row = existing.get((aid, day))
+                payload = self._drawdown_snapshot_payload(row) if row is not None else None
+                if payload is None:
+                    pending.append((aid, day, None))
+                    continue
+                positions = payload.get("positions", [])
+                missing = [pos for pos in positions if self._drawdown_price_missing(pos)]
+                if missing and all(pos.get("market") == "us" and pos.get("symbol") for pos in missing):
+                    # Repricing a partial row must retain its other valid U.S. holdings.
+                    symbols = {str(pos["symbol"]) for pos in positions if pos.get("market") == "us" and pos.get("symbol")}
+                    pending.append((aid, day, symbols))
+        if not pending:
             return
 
-        account_ids = [int(account.id) for account in self.repo.list_accounts(include_inactive=False)]
-        if not account_ids:
-            return
-        existing_pairs = {(int(row.account_id), row.snapshot_date) for row in existing_rows}
-        current_date = start_date
-        while current_date <= as_of_date:
-            if not all((aid, current_date) in existing_pairs for aid in account_ids):
-                self.portfolio_service.get_portfolio_snapshot(
-                    account_id=None,
-                    as_of=current_date,
-                    cost_method=cost_method,
-                    include_realtime=include_realtime,
+        accounts_without_snapshots = {aid for aid, _, symbols in pending if symbols is None}
+        account_symbols = {
+            aid: {
+                PortfolioService._normalize_symbol_for_position(trade.symbol)
+                for trade in self.repo.list_trades(aid, as_of=as_of_date)
+                if trade.market == "us"
+            }
+            for aid in accounts_without_snapshots
+        }
+        needs = [
+            (aid, day, account_symbols[aid] if symbols is None else symbols, symbols is not None)
+            for aid, day, symbols in pending
+        ]
+        sessions = {day: completed_us_session(day) for day in {day for _, day, symbols, _ in needs if symbols}}
+        valid_sessions = [session for session in sessions.values() if session is not None]
+        local_closes = {}
+        us_history = {}
+        if valid_sessions:
+            needed_symbols = {symbol for _, _, symbols, _ in needs for symbol in symbols}
+            local_closes = self.repo.get_closes_in_range(needed_symbols, min(valid_sessions), max(valid_sessions))
+            fetch_symbols = sorted({
+                symbol
+                for _, day, symbols, _ in needs
+                for symbol in symbols
+                if sessions.get(day) is not None
+                and not self._has_drawdown_close(local_closes, symbol, sessions[day])
+            })
+            if fetch_symbols:
+                latest_session = completed_us_session(as_of_date) or max(valid_sessions)
+                us_history = get_us_portfolio_history(
+                    fetch_symbols, as_of_date - timedelta(days=repair_days + 7), latest_session,
                 )
-                for aid in account_ids:
-                    existing_pairs.add((aid, current_date))
-            current_date += timedelta(days=1)
+
+        replays = 0
+        for aid, day, symbols, repair in needs:
+            session = sessions.get(day)
+            prices = {
+                symbol: UsPortfolioPrice(us_history[symbol][session], session, "history_close", "yfinance", False)
+                for symbol in symbols
+                if session is not None and self._has_drawdown_close(us_history, symbol, session)
+            }
+            if repair and not all(
+                symbol in prices or (session is not None and self._has_drawdown_close(local_closes, symbol, session))
+                for symbol in symbols
+            ):
+                continue
+            self.portfolio_service.get_portfolio_snapshot(
+                account_id=aid,
+                as_of=day,
+                cost_method=cost_method,
+                include_realtime=False,
+                historical_us_prices=prices,
+                snapshot_only=True,
+            )
+            replays += 1
+            if replays >= _MAX_DRAWDOWN_REPLAYS:
+                break
+
+    @staticmethod
+    def _has_drawdown_close(closes: Dict[str, Dict[date, float]], symbol: str, session: date) -> bool:
+        return 0 < closes.get(symbol, {}).get(session, 0.0) < float("inf")
+
+    @staticmethod
+    def _drawdown_snapshot_payload(row: Any) -> Optional[Dict[str, Any]]:
+        raw = getattr(row, "payload", None)
+        try:
+            payload = json.loads(raw) if isinstance(raw, str) and raw else {}
+        except ValueError:
+            return None
+        if not isinstance(payload, dict):
+            return None
+        positions = payload.get("positions", [])
+        if not isinstance(positions, list) or any(not isinstance(position, dict) for position in positions):
+            return None
+        return payload
+
+    @staticmethod
+    def _drawdown_price_missing(position: Dict[str, Any]) -> bool:
+        return position.get("price_available") is False or (
+            position.get("market") == "us"
+            and (position.get("price_stale") is True or position.get("price_source") == "realtime_quote")
+        )
 
     def _resolve_backfill_start_date(
         self,
@@ -350,9 +454,20 @@ class PortfolioRiskService:
             "classified_count": 0,
             "unclassified_count": 0,
             "failed_count": 0,
+            "unsupported_count": 0,
+            "pending_count": 0,
         }
         errors: List[str] = []
         board_cache: Dict[Tuple[str, str], str] = {}
+        sources: set[str] = set()
+        us_symbols = [
+            str(pos.get("symbol") or "").strip().upper()
+            for account in snapshot.get("accounts", [])
+            for pos in account.get("positions", [])
+            if str(pos.get("market") or account.get("market") or "").strip().lower() == "us"
+            and pos.get("symbol")
+        ]
+        us_sectors = get_us_portfolio_sectors(us_symbols) if us_symbols else {}
 
         for account in snapshot.get("accounts", []):
             for pos in account.get("positions", []):
@@ -376,6 +491,7 @@ class PortfolioRiskService:
                     board_cache=board_cache,
                     coverage=coverage,
                     errors=errors,
+                    us_sectors=us_sectors,
                 )
                 if (
                     pos.get("price_available") is False or pos.get("fx_available") is False
@@ -384,6 +500,8 @@ class PortfolioRiskService:
                     continue
                 sector_exposure[sector] = sector_exposure.get(sector, 0.0) + converted
                 sector_symbols.setdefault(sector, set()).add(symbol)
+                if sector != "UNCLASSIFIED":
+                    sources.add("yfinance" if market == "us" else "a_share_board_membership")
 
         rows = []
         for sector, exposure in sector_exposure.items():
@@ -394,7 +512,7 @@ class PortfolioRiskService:
                     "market_value_base": round(exposure, 6),
                     "weight_pct": round(weight, 4),
                     "symbol_count": len(sector_symbols.get(sector, set())),
-                    "is_alert": bool(weight >= threshold_pct),
+                    "is_alert": bool(sector != "UNCLASSIFIED" and weight >= threshold_pct),
                 }
             )
         rows.sort(key=lambda item: item["market_value_base"], reverse=True)
@@ -403,9 +521,14 @@ class PortfolioRiskService:
         return {
             "total_market_value": round(total_mv, 6),
             "top_weight_pct": round(float(top_weight), 4),
-            "alert": bool(top_weight >= threshold_pct),
+            "alert": bool(coverage["unclassified_count"] == 0 and top_weight >= threshold_pct),
             "top_sectors": rows[:10],
             "coverage": coverage,
+            "classified_market_value_pct": round(
+                100 * sum(exposure for sector, exposure in sector_exposure.items() if sector != "UNCLASSIFIED") / total_mv,
+                4,
+            ) if total_mv > 0 else None,
+            "sources": sorted(sources),
             "errors": errors[:20],
         }
 
@@ -417,13 +540,27 @@ class PortfolioRiskService:
         board_cache: Dict[Tuple[str, str], str],
         coverage: Dict[str, int],
         errors: List[str],
+        us_sectors: Dict[str, UsSector],
     ) -> str:
         cache_key = (symbol, market)
         if cache_key in board_cache:
             return board_cache[cache_key]
 
+        if market == "us":
+            profile = us_sectors.get(symbol)
+            if profile and profile.status == "available" and profile.name:
+                coverage["classified_count"] += 1
+                board_cache[cache_key] = profile.name
+                return profile.name
+            if profile and profile.status in {"failed", "unsupported", "pending"}:
+                coverage[f"{profile.status}_count"] += 1
+            coverage["unclassified_count"] += 1
+            board_cache[cache_key] = "UNCLASSIFIED"
+            return board_cache[cache_key]
+
         if market != "cn":
             coverage["unclassified_count"] += 1
+            coverage["unsupported_count"] += 1
             board_cache[cache_key] = "UNCLASSIFIED"
             return board_cache[cache_key]
 
@@ -517,6 +654,7 @@ class PortfolioRiskService:
         threshold_pct: float,
         lookback_days: int,
         currency: str = "CNY",
+        us_only: bool = False,
     ) -> Dict[str, Any]:
         rows = self.repo.list_daily_snapshots_for_risk(
             as_of=as_of_date,
@@ -524,65 +662,84 @@ class PortfolioRiskService:
             account_id=account_id,
             lookback_days=lookback_days,
         )
-        if not rows:
-            return {
-                "series_points": 0,
-                "max_drawdown_pct": 0.0,
-                "current_drawdown_pct": 0.0,
-                "alert": False,
-                "fx_stale": False,
-            }
-
+        expected_accounts = {account_id} if account_id is not None else {
+            int(account.id) for account in self.repo.list_accounts(include_inactive=False)
+        }
         grouped: Dict[str, float] = {}
-        incomplete_dates: set[str] = set()
-        stale_flag = False
+        accounts_by_date: Dict[str, set[int]] = {}
+        missing_price_dates: set[str] = set()
+        missing_fx_dates: set[str] = set()
+        stale_fx_dates: set[str] = set()
+        us_session_dates: Dict[date, Optional[date]] = {}
         for row in rows:
             key = row.snapshot_date.isoformat()
+            if us_only:
+                if row.snapshot_date not in us_session_dates:
+                    us_session_dates[row.snapshot_date] = completed_us_session(row.snapshot_date)
+                if us_session_dates[row.snapshot_date] != row.snapshot_date:
+                    continue
+            accounts_by_date.setdefault(key, set()).add(int(row.account_id))
+            payload = self._drawdown_snapshot_payload(row)
+            if payload is None:
+                missing_price_dates.add(key)
+                continue
+            positions = payload.get("positions", [])
             converted, stale, source = self.portfolio_service.convert_amount(
                 amount=float(row.total_equity or 0.0),
                 from_currency=str(row.base_currency or "CNY"),
                 to_currency=currency,
                 as_of_date=row.snapshot_date,
             )
-            raw_payload = getattr(row, "payload", None)
-            try:
-                payload = json.loads(raw_payload) if isinstance(raw_payload, str) and raw_payload else {}
-            except ValueError:
-                incomplete_dates.add(key)
-                continue
-            if not isinstance(payload, dict):
-                incomplete_dates.add(key)
-                continue
-            bad_prices = any(
-                pos.get("price_available") is False or pos.get("fx_available") is False
-                or (pos.get("market") == "us" and pos.get("price_stale") is True)
-                for pos in payload.get("positions", [])
-            )
-            if source == "missing_rate" or "fx_rates_missing" in payload.get("limitations", []) or bad_prices:
-                incomplete_dates.add(key)
-                continue
+            if any(self._drawdown_price_missing(pos) for pos in positions) or not isfinite(converted):
+                missing_price_dates.add(key)
+            if (
+                source == "missing_rate" or "fx_rates_missing" in (payload.get("limitations") or [])
+                or any(pos.get("fx_available") is False for pos in positions)
+            ):
+                missing_fx_dates.add(key)
+            if stale or bool(row.fx_stale):
+                stale_fx_dates.add(key)
             grouped[key] = grouped.get(key, 0.0) + converted
-            stale_flag = stale_flag or stale or bool(row.fx_stale)
 
-        series = sorted((key, value) for key, value in grouped.items() if key not in incomplete_dates)
+        excluded = missing_price_dates | missing_fx_dates
+        series = sorted(
+            (key, value) for key, value in grouped.items()
+            if key not in excluded and accounts_by_date[key] == expected_accounts
+        )
+
+        stale_flag = any(key in stale_fx_dates for key, _ in series)
+        unavailable_reason = None
+        if not rows:
+            unavailable_reason = "no_history"
+        elif len(series) < 2:
+            if missing_fx_dates:
+                unavailable_reason = "missing_fx"
+            elif missing_price_dates:
+                unavailable_reason = "missing_prices"
+            else:
+                unavailable_reason = "insufficient_points"
+        elif stale_flag:
+            unavailable_reason = "stale_fx"
+
         peak = 0.0
         max_drawdown = 0.0
         current_drawdown = 0.0
         for _, equity in series:
             peak = max(peak, equity)
-            if peak <= 0:
-                drawdown = 0.0
-            else:
-                drawdown = (peak - equity) / peak * 100.0
-            max_drawdown = max(max_drawdown, drawdown)
-            current_drawdown = drawdown
+            current_drawdown = (peak - equity) / peak * 100.0 if peak > 0 else 0.0
+            max_drawdown = max(max_drawdown, current_drawdown)
 
         return {
             "series_points": len(series),
             "max_drawdown_pct": round(max_drawdown, 4),
             "current_drawdown_pct": round(current_drawdown, 4),
-            "alert": bool(max_drawdown >= threshold_pct),
+            "alert": unavailable_reason is None and max_drawdown >= threshold_pct,
             "fx_stale": stale_flag,
+            "unavailable_reason": unavailable_reason,
+            "first_snapshot_date": series[0][0] if series else None,
+            "latest_snapshot_date": series[-1][0] if series else None,
+            "excluded_missing_price_dates": len(missing_price_dates),
+            "excluded_missing_fx_dates": len(missing_fx_dates),
         }
 
     @staticmethod

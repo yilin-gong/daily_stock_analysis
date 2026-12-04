@@ -78,6 +78,7 @@ export const ReportSummary: React.FC<ReportSummaryProps> = ({
       <AnalysisContextSummary
         overview={details?.analysisContextPackOverview}
         language={reportLanguage}
+        historical={isHistory && Boolean(recordId)}
       />
 
       {/* 运行诊断摘要 */}

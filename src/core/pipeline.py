@@ -696,7 +696,7 @@ class StockAnalysisPipeline:
 
             # Step 4: 多维度情报搜索（最新消息+风险排查+业绩预期）
             news_context = None
-            persisted_intelligence_context = self._load_persisted_intelligence_context(
+            persisted_intelligence_context, news_sources = self._load_report_intelligence_context(
                 code=code,
                 stock_name=stock_name,
                 market=market or "cn",
@@ -722,11 +722,17 @@ class StockAnalysisPipeline:
 
                 # 格式化情报报告
                 if intel_results:
-                    news_context = self.search_service.format_intel_report(intel_results, stock_name)
                     total_results = sum(
                         len(r.results) for r in intel_results.values() if r.success
                     )
                     news_result_count = total_results
+                    if total_results:
+                        news_context = self.search_service.format_intel_report(intel_results, stock_name)
+                        news_sources.extend(
+                            response.provider
+                            for response in intel_results.values()
+                            if response.success and response.results
+                        )
                     logger.info(f"{stock_name}({code}) 情报搜索完成: 共 {total_results} 条结果")
                     logger.debug(f"{stock_name}({code}) 情报搜索结果:\n{news_context}")
 
@@ -753,9 +759,10 @@ class StockAnalysisPipeline:
             if self.social_sentiment_service is not None and self.social_sentiment_service.is_available and is_us_stock_code(code):
                 try:
                     social_context = self.social_sentiment_service.get_social_context(code)
-                    if social_context:
+                    if news_evidence_present(social_context):
                         logger.info(f"{stock_name}({code}) Social sentiment data retrieved")
                         social_evidence_context = social_context
+                        news_sources.append("Social sentiment")
                         if news_context:
                             news_context = news_context + "\n\n" + social_context
                         else:
@@ -830,6 +837,7 @@ class StockAnalysisPipeline:
                     fundamental_context=fundamental_context,
                     news_context=news_context,
                     news_result_count=news_result_count,
+                    news_sources=news_sources,
                     query_id=query_id,
                     portfolio_context=portfolio_context,
                     technical_daily_sources=technical_daily_sources,
@@ -1579,7 +1587,7 @@ class StockAnalysisPipeline:
             if self.social_sentiment_service is not None and self.social_sentiment_service.is_available and is_us_stock_code(code):
                 try:
                     social_context = self.social_sentiment_service.get_social_context(code)
-                    if social_context:
+                    if news_evidence_present(social_context):
                         social_evidence_context = social_context
                         existing = initial_context.get("news_context")
                         if existing:
@@ -1590,7 +1598,7 @@ class StockAnalysisPipeline:
                 except Exception as e:
                     logger.warning(f"[{code}] Agent mode: social sentiment fetch failed: {e}")
 
-            persisted_intelligence_context = self._load_persisted_intelligence_context(
+            persisted_intelligence_context, news_sources = self._load_report_intelligence_context(
                 code=code,
                 stock_name=stock_name,
                 market=("cn" if is_index else get_market_for_stock(normalize_stock_code(code)) or "cn"),
@@ -1603,6 +1611,8 @@ class StockAnalysisPipeline:
                     else persisted_intelligence_context
                 )
                 logger.info(f"[{code}] Agent mode: local intelligence evidence injected into news_context")
+            if social_evidence_context:
+                news_sources.append("Social sentiment")
 
             # Issue #1066: ensure deep history is in DB before agent tools run
             if analysis_target is None:
@@ -1630,6 +1640,7 @@ class StockAnalysisPipeline:
                     portfolio_context=portfolio_context,
                     technical_daily_sources=technical_daily_sources,
                     technical_overlay_source=technical_overlay_source,
+                    news_sources=news_sources,
                 ),
                 report_language=report_language,
                 code=code,
@@ -3122,6 +3133,15 @@ class StockAnalysisPipeline:
             except Exception as exc:
                 logger.warning("回写通知诊断快照失败（fail-open）: %s", exc)
 
+    def _load_report_intelligence_context(
+        self, *, code: str, stock_name: str, market: str
+    ) -> Tuple[Optional[str], List[str]]:
+        """Load report intelligence with the channels that supplied evidence."""
+        saved_context = self._load_persisted_intelligence_context(
+            code=code, stock_name=stock_name, market=market,
+        )
+        return saved_context, ["Local intelligence"] if news_evidence_present(saved_context) else []
+
     def _load_persisted_intelligence_context(
         self,
         *,
@@ -3193,6 +3213,7 @@ class StockAnalysisPipeline:
         query_id: str,
         portfolio_context: Optional[Dict[str, Any]] = None,
         technical_daily_sources: Optional[List[str]] = None,
+        news_sources: Optional[List[str]] = None,
     ) -> PipelineAnalysisArtifacts:
         return PipelineAnalysisArtifacts(
             code=code,
@@ -3211,6 +3232,7 @@ class StockAnalysisPipeline:
                 "query_id": query_id,
                 "trigger_source": self.query_source,
                 **({"technical_daily_sources": technical_daily_sources} if technical_daily_sources is not None else {}),
+                **({"news_sources": news_sources} if news_sources else {}),
             },
             portfolio_context=dict(portfolio_context) if isinstance(portfolio_context, dict) else None,
         )
@@ -3229,6 +3251,7 @@ class StockAnalysisPipeline:
         portfolio_context: Optional[Dict[str, Any]] = None,
         technical_daily_sources: Optional[List[str]] = None,
         technical_overlay_source: Optional[str] = None,
+        news_sources: Optional[List[str]] = None,
     ) -> PipelineAnalysisArtifacts:
         context_candidate = base_context
         if not isinstance(context_candidate, dict):
@@ -3268,6 +3291,7 @@ class StockAnalysisPipeline:
                 "query_id": query_id,
                 "trigger_source": self.query_source,
                 **({"technical_daily_sources": technical_daily_sources} if technical_daily_sources is not None else {}),
+                **({"news_sources": news_sources} if news_sources else {}),
             },
             portfolio_context=dict(portfolio_context) if isinstance(portfolio_context, dict) else None,
         )
