@@ -42,6 +42,7 @@ REPAIR_SOURCES = (
     "src/analysis_context_pack_overview.py",
     "src/core/pipeline.py",
     "src/repositories/portfolio_repo.py",
+    "src/services/alpaca_volume_data.py",
     "src/services/analysis_context_builder.py",
     "src/services/data_capability_service.py",
     "src/services/data_center_observations.py",

@@ -280,7 +280,7 @@ class UsVolumeProfile(BaseModel):
     reason: Optional[Literal[
         "unsupported_symbol", "provider_unavailable", "no_regular_session_data", "temporarily_busy",
     ]] = None
-    source: Literal["akshare_eastmoney"]
+    source: Literal["alpaca_sip", "akshare_eastmoney"]
     method: Literal["minute_close"]
     bar_interval_minutes: Literal[1]
     session_timezone: Literal["America/New_York"]

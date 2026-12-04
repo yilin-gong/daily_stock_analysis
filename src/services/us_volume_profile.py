@@ -1,4 +1,4 @@
-"""Estimate U.S. minute volume by closing-price band using Eastmoney data."""
+"""Estimate U.S. minute volume by closing-price band from public market data."""
 
 from __future__ import annotations
 
@@ -20,6 +20,11 @@ import requests
 from data_provider.akshare_fetcher import _akshare_call_with_timeout
 from data_provider.us_index_mapping import is_us_stock_code
 from src.core import trading_calendar
+from src.services.alpaca_volume_data import (
+    alpaca_volume_configured,
+    alpaca_volume_symbol,
+    fetch_alpaca_minutes,
+)
 
 
 logger = logging.getLogger(__name__)
@@ -33,6 +38,7 @@ _PROVIDER_TZ = ZoneInfo("Asia/Shanghai")
 _FRESH_SECONDS = 90
 _RETRY_SECONDS = 30
 _MAX_WAIT_SECONDS = 8
+_ALPACA_WAIT_SECONDS = 5
 _MAX_CONCURRENT_REQUESTS = 2
 _MAX_CACHED_SYMBOLS = 48
 _WORKERS = ThreadPoolExecutor(max_workers=_MAX_CONCURRENT_REQUESTS, thread_name_prefix="us-volume-profile")
@@ -41,6 +47,7 @@ _LOCK = Lock()
 UnavailableReason = Literal[
     "unsupported_symbol", "provider_unavailable", "no_regular_session_data", "temporarily_busy",
 ]
+VolumeSource = Literal["alpaca_sip", "akshare_eastmoney"]
 
 
 class VolumeBin(TypedDict):
@@ -54,7 +61,7 @@ class UsVolumeProfile(TypedDict):
     stock_code: str
     status: Literal["available", "unavailable"]
     reason: UnavailableReason | None
-    source: Literal["akshare_eastmoney"]
+    source: VolumeSource
     method: Literal["minute_close"]
     bar_interval_minutes: Literal[1]
     session_timezone: Literal["America/New_York"]
@@ -73,6 +80,7 @@ class _MinuteSample:
     provider_symbol: str | None = None
     bars: pd.DataFrame | None = None
     reason: UnavailableReason | None = None
+    alpaca_bars: list[tuple[datetime, float, float]] | None = None
 
 
 _CACHE: dict[str, tuple[float, _MinuteSample]] = {}
@@ -121,6 +129,14 @@ def _fetch_minutes(provider_symbol: str) -> pd.DataFrame:
 
 
 def _fetch_sample(stock_code: str) -> _MinuteSample:
+    if alpaca_volume_configured():
+        try:
+            minutes = fetch_alpaca_minutes(stock_code, datetime.now(_MARKET_TZ))
+            if any(volume > 0 for _, _, volume in minutes):
+                return _MinuteSample(provider_symbol=alpaca_volume_symbol(stock_code), alpaca_bars=minutes)
+        except Exception as error:
+            logger.info("Alpaca U.S. volume profile source unavailable (%s)", type(error).__name__)
+
     provider_symbol = None
     try:
         provider_symbol = _resolve_eastmoney_symbol(stock_code)
@@ -164,19 +180,21 @@ def _cached_sample(stock_code: str) -> _MinuteSample:
             future = _WORKERS.submit(_fetch_and_cache, stock_code)
             _JOBS[stock_code] = future
     try:
-        return future.result(timeout=_MAX_WAIT_SECONDS)
+        timeout = _MAX_WAIT_SECONDS + (_ALPACA_WAIT_SECONDS if alpaca_volume_configured() else 0)
+        return future.result(timeout=timeout)
     except TimeoutError:
         return _MinuteSample(reason="temporarily_busy")
 
 
 def _unavailable(
     stock_code: str, reason: UnavailableReason, provider_symbol: str | None = None,
+    *, source: VolumeSource = "akshare_eastmoney",
 ) -> UsVolumeProfile:
     return {
         "stock_code": stock_code,
         "status": "unavailable",
         "reason": reason,
-        "source": "akshare_eastmoney",
+        "source": source,
         "method": "minute_close",
         "bar_interval_minutes": 1,
         "session_timezone": "America/New_York",
@@ -235,6 +253,21 @@ def _regular_session_bars(
     return deduped, current_partial
 
 
+def _alpaca_bars_as_of(
+    rows: list[tuple[datetime, float, float]], cutoff: datetime,
+) -> tuple[dict[datetime, tuple[float, float]], bool]:
+    # The Alpaca client already selects the five available regular sessions.
+    # Also enforce this report's cutoff, which may precede the cached fetch.
+    minute = timedelta(minutes=1)
+    bars = {stamp: (close, volume) for stamp, close, volume in rows if stamp + minute <= cutoff}
+    last_bar = max(bars, default=None)
+    if last_bar is None or last_bar.date() != cutoff.date():
+        return bars, False
+    calendar = trading_calendar.xcals.get_calendar(trading_calendar.MARKET_EXCHANGE["us"])
+    close_time = calendar.session_close(last_bar.date().isoformat()).to_pydatetime()
+    return bars, last_bar + minute < close_time
+
+
 def _price_bins(bars: list[tuple[float, float]], total: float) -> list[VolumeBin]:
     prices = {price for price, _ in bars}
     low, high = min(prices), max(prices)
@@ -267,17 +300,24 @@ def get_us_volume_profile(stock_code: str, *, as_of: datetime | None = None) -> 
         now = datetime.now(_MARKET_TZ)
         cutoff = min(now, trading_calendar.get_market_now("us", current_time=as_of)) if as_of is not None else now
         sample = _cached_sample(code)
-        if sample.reason is not None or sample.bars is None:
-            return _unavailable(code, sample.reason or "provider_unavailable", sample.provider_symbol)
-        bars, current_partial = _regular_session_bars(sample.bars, cutoff)
+        if sample.reason is not None:
+            return _unavailable(code, sample.reason, sample.provider_symbol)
+        source: VolumeSource = "akshare_eastmoney"
+        if sample.alpaca_bars is not None:
+            source = "alpaca_sip"
+            bars, current_partial = _alpaca_bars_as_of(sample.alpaca_bars, cutoff)
+        elif sample.bars is not None:
+            bars, current_partial = _regular_session_bars(sample.bars, cutoff)
+        else:
+            return _unavailable(code, "provider_unavailable", sample.provider_symbol)
         total = fsum(volume for _, volume in bars.values())
         if not bars or total <= 0 or not isfinite(total):
-            return _unavailable(code, "no_regular_session_data", sample.provider_symbol)
+            return _unavailable(code, "no_regular_session_data", sample.provider_symbol, source=source)
         return {
             "stock_code": code,
             "status": "available",
             "reason": None,
-            "source": "akshare_eastmoney",
+            "source": source,
             "method": "minute_close",
             "bar_interval_minutes": 1,
             "session_timezone": "America/New_York",

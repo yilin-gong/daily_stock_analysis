@@ -377,7 +377,7 @@ export interface UsVolumeProfile {
   stockCode: string;
   status: 'available' | 'unavailable';
   reason: UsVolumeProfileUnavailableReason | null;
-  source: 'akshare_eastmoney';
+  source: 'akshare_eastmoney' | 'alpaca_sip';
   method: 'minute_close';
   barIntervalMinutes: 1;
   sessionTimezone: 'America/New_York';

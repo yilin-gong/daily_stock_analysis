@@ -224,6 +224,7 @@ COPY --chmod=0444 repairs/data_provider/realtime_types.py /app/data_provider/rea
 COPY --chmod=0444 repairs/data_provider/us_index_mapping.py /app/data_provider/us_index_mapping.py
 COPY --chmod=0444 repairs/data_provider/yfinance_fetcher.py /app/data_provider/yfinance_fetcher.py
 COPY --chmod=0444 repairs/src/analysis_context_pack_overview.py /app/src/analysis_context_pack_overview.py
+COPY --chmod=0444 repairs/src/services/alpaca_volume_data.py /app/src/services/alpaca_volume_data.py
 COPY --chmod=0444 repairs/src/services/analysis_context_builder.py /app/src/services/analysis_context_builder.py
 COPY --chmod=0444 repairs/src/services/data_capability_service.py /app/src/services/data_capability_service.py
 COPY --chmod=0444 repairs/src/services/data_center_observations.py /app/src/services/data_center_observations.py

@@ -89,6 +89,23 @@ describe('US volume profile in a stock report', () => {
     expect(panel.queryByRole('table')).not.toBeInTheDocument();
   });
 
+  it.each([
+    ['zh', '成交量分布（估算）', 'Alpaca SIP（15 分钟延迟）'],
+    ['en', 'Volume by Price (Estimated)', 'Alpaca SIP (15-minute delay)'],
+  ])('shows recorded Alpaca SIP provenance and delay for %s reports', (language, title, sourceLabel) => {
+    const data = toCamelCase<AnalysisReport>({
+      ...stockReport,
+      meta: { ...stockReport.meta, report_language: language },
+      details: { us_volume_profile: { ...profile, source: 'alpaca_sip', provider_symbol: 'AAPL' } },
+    });
+
+    render(<ReportSummary data={data} isHistory />);
+    const panel = within(screen.getByRole('region', { name: title }));
+    expect(panel.getByText(sourceLabel)).toBeInTheDocument();
+    expect(panel.queryByText(/AKShare/)).not.toBeInTheDocument();
+    expect(panel.getByRole('table', { name: title })).toBeInTheDocument();
+  });
+
   it('preserves legacy reports that have no profile snapshot', () => {
     const data = toCamelCase<AnalysisReport>(stockReport);
     render(<ReportSummary data={data} isHistory />);

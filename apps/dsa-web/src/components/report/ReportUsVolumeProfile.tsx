@@ -11,7 +11,11 @@ const TEXT = {
     unavailable: '暂不可用',
     source: '数据来源',
     channel: '数据渠道',
-    provider: '东方财富（经 AKShare）',
+    providers: {
+      akshare_eastmoney: '东方财富（经 AKShare）',
+      alpaca_sip: 'Alpaca SIP（15 分钟延迟）',
+    },
+    unknownSource: '来源未记录',
     window: '样本区间（纽约时间）',
     sample: (sessions: string, bars: string, volume: string) => `${sessions} 个交易日 · ${bars} 根分钟线 · ${volume} 股`,
     separator: '至',
@@ -33,7 +37,11 @@ const TEXT = {
     unavailable: 'Unavailable',
     source: 'Data source',
     channel: 'Data channel',
-    provider: 'Eastmoney via AKShare',
+    providers: {
+      akshare_eastmoney: 'Eastmoney via AKShare',
+      alpaca_sip: 'Alpaca SIP (15-minute delay)',
+    },
+    unknownSource: 'Source not recorded',
     window: 'Sample window (New York time)',
     sample: (sessions: string, bars: string, volume: string) => `${sessions} trading days · ${bars} minute bars · ${volume} shares`,
     separator: 'to',
@@ -55,7 +63,11 @@ const TEXT = {
     unavailable: '사용 불가',
     source: '데이터 출처',
     channel: '데이터 채널',
-    provider: 'Eastmoney (AKShare 경유)',
+    providers: {
+      akshare_eastmoney: 'Eastmoney (AKShare 경유)',
+      alpaca_sip: 'Alpaca SIP (15분 지연)',
+    },
+    unknownSource: '출처 기록 없음',
     window: '표본 기간 (뉴욕 시간)',
     sample: (sessions: string, bars: string, volume: string) => `거래일 ${sessions}일 · 1분봉 ${bars}개 · ${volume}주`,
     separator: '–',
@@ -119,7 +131,7 @@ export function ReportUsVolumeProfile({ profile, language }: ReportUsVolumeProfi
         <dl className="mt-2 flex flex-wrap gap-x-5 gap-y-2 text-xs leading-5">
           <div>
             <dt className="font-medium text-secondary-text">{available ? text.source : text.channel}</dt>
-            <dd className="text-secondary-text">{text.provider}</dd>
+            <dd className="text-secondary-text">{text.providers[profile.source] ?? text.unknownSource}</dd>
           </div>
           {available && Number.isFinite(dateStart) && Number.isFinite(dateEnd) && (
             <div>
