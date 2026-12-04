@@ -33,7 +33,7 @@ _STOCK_PROVIDERS = frozenset({
     "akshare", "alphavantage", "baostock", "efinance", "finnhub", "futu", "longbridge",
     "pytdx", "tencent", "tickflow", "tickplus", "tushare", "yfinance",
 })
-_NEWS_PROVIDERS = frozenset({"anspire", "bocha", "brave", "codex_web", "minimax", "searxng", "serpapi", "tavily"})
+_NEWS_PROVIDERS = frozenset({"anspire", "bocha", "brave", "codex_web", "finnhub", "minimax", "searxng", "serpapi", "tavily"})
 
 
 @dataclass(frozen=True)

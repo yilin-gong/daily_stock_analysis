@@ -11,12 +11,7 @@ def main() -> None:
     args = parser.parse_args()
 
     source = args.source.read_text(encoding="utf-8")
-    anchor = "from src.services.run_diagnostics import build_run_diagnostic_summary\n"
-    original = "            return self.get_news_intel(query_id=record.query_id, limit=limit)\n"
-    replacement = (
-        "            original = self.get_news_intel(query_id=record.query_id, limit=limit)\n"
-        "            return merge_report_news(record, original, limit)\n"
-    )
+    anchor = "from src.services.report_news_evidence import merge_report_news\n"
     footer = '        # ========== 底部 ==========\n'
     markdown_sources = r'''        source_links = []
         for item in merge_report_news(record, [], limit=8):
@@ -31,12 +26,10 @@ def main() -> None:
             report_lines.extend([f"### {source_heading}", "", *source_links, ""])
 
 '''
-    if source.count(anchor) != 1 or source.count(original) != 2 or source.count(footer) != 1:
+    if source.count(anchor) != 1 or source.count(footer) != 1:
         raise SystemExit("The pinned DSA history news integration has changed")
 
-    patched = source.replace(anchor, anchor + "from src.services.report_news import merge_report_news\n", 1)
-    patched = patched.replace(original, replacement)
-    patched = patched.replace(footer, markdown_sources + footer, 1)
+    patched = source.replace(footer, markdown_sources + footer, 1)
     compile(patched, str(args.source), "exec")
     args.output.write_text(patched, encoding="utf-8")
 

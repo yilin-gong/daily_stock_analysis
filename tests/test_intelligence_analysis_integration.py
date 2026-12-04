@@ -75,6 +75,52 @@ class PersistedIntelligenceAnalysisIntegrationTestCase(unittest.TestCase):
         self.assertIn("Company wins major AI order", context)
         self.assertIn("https://news.example.com/symbol", context)
 
+    def test_finnhub_is_used_only_when_linked_ticker_evidence_is_missing(self) -> None:
+        repo = IntelligenceRepository()
+        now = datetime.now()
+        common = {
+            "source_name": "public-feed",
+            "source_type": "rss",
+            "source": "Publisher",
+            "published_at": now,
+            "fetched_at": now,
+            "market": "us",
+        }
+        repo.upsert_items([{
+            **common,
+            "title": "Broad market story",
+            "url": "https://example.com/market",
+            "scope_type": "market",
+            "scope_value": None,
+        }])
+        pipeline = StockAnalysisPipeline.__new__(StockAnalysisPipeline)
+        pipeline.config = replace(self.config, news_intel_auto_fetch_enabled=False)
+        target = {"code": "AAPL", "stock_name": "Apple", "market": "us"}
+
+        with patch("src.core.pipeline.get_finnhub_company_news_context", return_value="Finnhub article") as fetch:
+            context, sources = pipeline._load_report_intelligence_context(**target)
+            self.assertIn("Broad market story", context)
+            self.assertIn("Finnhub article", context)
+            self.assertEqual(sources, ["Finnhub", "Local intelligence"])
+            fetch.assert_called_once_with(pipeline.config, code="AAPL", market="us")
+
+            fetch.reset_mock()
+            _, sources = pipeline._load_report_intelligence_context(**target, has_ticker_news=True)
+            self.assertEqual(sources, ["Local intelligence"])
+            fetch.assert_not_called()
+
+            repo.upsert_items([{
+                **common,
+                "title": "Ticker scoped story",
+                "url": "https://example.com/apple",
+                "scope_type": "symbol",
+                "scope_value": "AAPL",
+            }])
+            context, sources = pipeline._load_report_intelligence_context(**target)
+            self.assertIn("Ticker scoped story", context)
+            self.assertEqual(sources, ["Local intelligence"])
+            fetch.assert_not_called()
+
     def test_pipeline_refreshes_auto_sources_before_loading_local_intelligence(self) -> None:
         self.config.news_intel_auto_fetch_enabled = True
         pipeline = StockAnalysisPipeline.__new__(StockAnalysisPipeline)

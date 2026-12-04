@@ -75,6 +75,8 @@ from src.llm.backend_registry import (
 )
 from src.llm.generation_backend import GenerationError
 from src.services.empty_news import news_evidence_present
+from src.services.finnhub_news import get_finnhub_company_news_context
+from src.services.report_news_evidence import combine_report_news_context, public_report_news_url
 from src.formatters import strip_hidden_markdown_metadata
 from src.phase_decision_guardrail import apply_phase_decision_guardrails
 from src.services.daily_market_context import (
@@ -728,11 +730,8 @@ class StockAnalysisPipeline:
 
             # Step 4: 多维度情报搜索（最新消息+风险排查+业绩预期）
             news_context = None
-            persisted_intelligence_context, news_sources = self._load_report_intelligence_context(
-                code=code,
-                stock_name=stock_name,
-                market=market or "cn",
-            )
+            news_sources: List[str] = []
+            has_ticker_news = False
             news_result_count: Optional[int] = None
             self._emit_progress(46, f"{stock_name}：正在检索新闻与舆情")
             if self.search_service is not None and self.search_service.is_available:
@@ -754,6 +753,12 @@ class StockAnalysisPipeline:
 
                 # 格式化情报报告
                 if intel_results:
+                    latest = intel_results.get("latest_news")
+                    has_ticker_news = bool(market == "us" and latest and latest.success and any(
+                        getattr(item, "relevance_category", None) == "direct_company_news"
+                        and public_report_news_url(getattr(item, "url", None))
+                        for item in latest.results
+                    ))
                     total_results = sum(
                         len(r.results) for r in intel_results.values() if r.success
                     )
@@ -785,6 +790,14 @@ class StockAnalysisPipeline:
                         logger.warning(f"{stock_name}({code}) 保存新闻情报失败: {e}")
             else:
                 logger.info(f"{stock_name}({code}) 搜索服务不可用，跳过情报搜索")
+
+            persisted_intelligence_context, supplemental_sources = self._load_report_intelligence_context(
+                code=code,
+                stock_name=stock_name,
+                market=market or "cn",
+                has_ticker_news=has_ticker_news,
+            )
+            news_sources = [*supplemental_sources, *news_sources]
 
             # Step 4.5: Social sentiment intelligence (US stocks only)
             social_evidence_context: Optional[str] = None
@@ -1975,7 +1988,7 @@ class StockAnalysisPipeline:
                         result=result,
                         query_id=query_id,
                         report_type=report_type.value,
-                        news_content=None,
+                        news_content=persisted_intelligence_context,
                         context_snapshot=agent_context_snapshot,
                         save_snapshot=self.save_context_snapshot,
                     )
@@ -3198,13 +3211,20 @@ class StockAnalysisPipeline:
                 logger.warning("回写通知诊断快照失败（fail-open）: %s", exc)
 
     def _load_report_intelligence_context(
-        self, *, code: str, stock_name: str, market: str
+        self, *, code: str, stock_name: str, market: str, has_ticker_news: bool = False,
     ) -> Tuple[Optional[str], List[str]]:
-        """Load report intelligence with the channels that supplied evidence."""
+        """Use Finnhub only when existing sources have no linked company news."""
+        symbol_links: set[str] = set()
         saved_context = self._load_persisted_intelligence_context(
-            code=code, stock_name=stock_name, market=market,
+            code=code, stock_name=stock_name, market=market, symbol_links=symbol_links,
         )
-        return saved_context, ["Local intelligence"] if news_evidence_present(saved_context) else []
+        finnhub_context = None
+        if market == "us" and not (has_ticker_news or symbol_links):
+            finnhub_context = get_finnhub_company_news_context(self.config, code=code, market=market)
+        return combine_report_news_context(
+            (finnhub_context, "Finnhub"),
+            (saved_context, "Local intelligence"),
+        )
 
     def _load_persisted_intelligence_context(
         self,
@@ -3213,8 +3233,9 @@ class StockAnalysisPipeline:
         stock_name: str,
         market: str,
         limit: int = 6,
+        symbol_links: Optional[set[str]] = None,
     ) -> Optional[str]:
-        """Load locally persisted intelligence as fail-open evidence context."""
+        """Load local evidence and optionally report linked, dated ticker coverage."""
         try:
             service = IntelligenceService(config=self.config)
             service.refresh_auto_sources()
@@ -3234,6 +3255,11 @@ class StockAnalysisPipeline:
                     if url in seen_urls:
                         continue
                     seen_urls.add(url)
+                    if (
+                        symbol_links is not None and filters["scope_type"] == "symbol"
+                        and item.get("title") and item.get("published_at") and public_report_news_url(url)
+                    ):
+                        symbol_links.add(url)
                     collected.append(item)
                     if len(collected) >= limit:
                         break

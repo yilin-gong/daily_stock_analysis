@@ -1199,6 +1199,8 @@ class DataCapabilityService:
             or getattr(self.config, "searxng_public_instances_enabled", False)
         ):
             sources.append("searxng")
+        if _truthy(getattr(self.config, "finnhub_api_key", None)):
+            sources.append("finnhub")
         return sources
 
     @staticmethod

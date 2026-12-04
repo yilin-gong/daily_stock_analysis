@@ -2,6 +2,7 @@ import type React from 'react';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { decisionSignalsApi } from '../../api/decisionSignals';
+import { earningsCalendarApi } from '../../api/earningsCalendar';
 import { createApiError, createParsedApiError } from '../../api/error';
 import { UiLanguageProvider } from '../../contexts/UiLanguageContext';
 import type { DecisionSignalItem } from '../../types/decisionSignals';
@@ -59,6 +60,10 @@ vi.mock('../../api/decisionSignals', () => ({
     list: listDecisionSignals,
     getLatest: getLatestDecisionSignals,
   },
+}));
+
+vi.mock('../../api/earningsCalendar', () => ({
+  earningsCalendarApi: { getSnapshot: vi.fn() },
 }));
 
 vi.mock('../../api/portfolio', () => ({
@@ -288,6 +293,8 @@ describe('PortfolioPage FX refresh', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     window.localStorage.clear();
+    vi.mocked(earningsCalendarApi.getSnapshot).mockReset();
+    vi.mocked(earningsCalendarApi.getSnapshot).mockImplementation(() => new Promise(() => undefined));
 
     getAccounts.mockResolvedValue(makeAccounts());
     getSnapshot.mockImplementation(async ({ accountId }: { accountId?: number } = {}) => makeSnapshot({ accountId, fxStale: true }));
@@ -352,6 +359,23 @@ describe('PortfolioPage FX refresh', () => {
 
     expect(getSnapshot).toHaveBeenCalledWith({ accountId: undefined, costMethod: 'fifo', includeRealtime: true });
     expect(getRisk).toHaveBeenCalledWith({ accountId: undefined, asOf: '2026-03-19', costMethod: 'fifo', includeRealtime: true });
+  });
+
+  it('queries earnings only for the selected account’s US holdings', async () => {
+    getAccounts.mockResolvedValue(makeAccounts([{ id: 1, name: 'First account' }, { id: 2, name: 'Second account' }]));
+    const first = makeSnapshot({ accountId: 1, positions: [makePosition({ symbol: 'AAPL', market: 'us' })] });
+    const second = makeSnapshot({ accountId: 2, positions: [makePosition(), makePosition({ symbol: 'MSFT', market: 'us' })] });
+    getSnapshot.mockImplementation(async ({ accountId }: { accountId?: number } = {}) => {
+      if (accountId === 1) return first;
+      if (accountId === 2) return second;
+      return { ...first, accountCount: 2, accounts: [...first.accounts, ...second.accounts] };
+    });
+
+    render(<PortfolioPage />);
+    const lookup = vi.mocked(earningsCalendarApi.getSnapshot);
+    await waitFor(() => expect(lookup).toHaveBeenCalledWith(['AAPL', 'MSFT'], expect.any(AbortSignal)));
+    fireEvent.change(screen.getByRole('combobox', { name: '账户视图' }), { target: { value: '2' } });
+    await waitFor(() => expect(lookup).toHaveBeenLastCalledWith(['MSFT'], expect.any(AbortSignal)));
   });
 
   it('never renders late holdings or risk from a previous account', async () => {

@@ -1,5 +1,6 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { earningsCalendarApi } from '../../../api/earningsCalendar';
 import { watchlistQuotesApi } from '../../../api/watchlistQuotes';
 import { UiLanguageProvider } from '../../../contexts/UiLanguageContext';
 import { UI_LANGUAGE_STORAGE_KEY } from '../../../utils/uiLanguage';
@@ -8,6 +9,10 @@ import type { HomeWatchlistRow, HomeWorkspaceTab } from '../HomeStockWorkspace';
 
 vi.mock('../../../api/watchlistQuotes', () => ({
   watchlistQuotesApi: { getSnapshot: vi.fn() },
+}));
+
+vi.mock('../../../api/earningsCalendar', () => ({
+  earningsCalendarApi: { getSnapshot: vi.fn() },
 }));
 
 function renderWorkspace({
@@ -70,6 +75,23 @@ describe('HomeStockWorkspace', () => {
   beforeEach(() => {
     vi.mocked(watchlistQuotesApi.getSnapshot).mockReset();
     vi.mocked(watchlistQuotesApi.getSnapshot).mockImplementation(() => new Promise(() => undefined));
+    vi.mocked(earningsCalendarApi.getSnapshot).mockReset();
+    vi.mocked(earningsCalendarApi.getSnapshot).mockImplementation(() => new Promise(() => undefined));
+  });
+
+  it('shows the calendar in the watchlist and only requests US equity codes', () => {
+    renderWorkspace({
+      watchlistRows: [
+        { code: 'aapl.us', analyzedToday: false },
+        { code: 'BRK-B', analyzedToday: false },
+        { code: '600519', analyzedToday: false },
+        { code: 'NDX', assetType: 'index', analyzedToday: false },
+        { code: 'DJI', analyzedToday: false },
+      ],
+    });
+
+    expect(screen.getByRole('region', { name: '财报日历' })).toBeInTheDocument();
+    expect(earningsCalendarApi.getSnapshot).toHaveBeenCalledWith(['AAPL', 'BRK.B'], expect.any(AbortSignal));
   });
 
   it('uses the mobile scroll-shell contract for watchlist and today content', () => {

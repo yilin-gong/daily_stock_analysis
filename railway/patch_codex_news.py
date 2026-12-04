@@ -4,15 +4,17 @@ import argparse
 from pathlib import Path
 
 
-_LOAD_REPORT_INTELLIGENCE_RETURN = '''\
+_FINNHUB_FALLBACK = '''\
+        finnhub_context = None
+        if market == "us" and not (has_ticker_news or symbol_links):
+'''
+
+_CODEX_FALLBACK = '''\
         from src.services.codex_news import get_report_news_context
 
-        sources = ["Local intelligence"] if news_evidence_present(saved_context) else []
         web_context = get_report_news_context(self.config, code=code, market=market)
-        if not web_context:
-            return saved_context, sources
-        combined = f"{web_context}\\n\\n{saved_context}" if saved_context else web_context
-        return combined, ["Codex Web", *sources]
+        finnhub_context = None
+        if market == "us" and not (has_ticker_news or symbol_links or web_context):
 '''
 
 _CAPTURE_NEWS_URLS = '''\
@@ -48,11 +50,9 @@ def _replace_checked(source: str, original: str, replacement: str, count: int = 
 
 
 def patch_pipeline(source: str) -> str:
-    return _replace_checked(
-        source,
-        '        return saved_context, ["Local intelligence"] if news_evidence_present(saved_context) else []\n',
-        _LOAD_REPORT_INTELLIGENCE_RETURN,
-    )
+    source = _replace_checked(source, _FINNHUB_FALLBACK, _CODEX_FALLBACK)
+    anchor = '            (finnhub_context, "Finnhub"),\n'
+    return _replace_checked(source, anchor, anchor + '            (web_context, "Codex Web"),\n')
 
 
 def patch_local_cli(source: str) -> str:

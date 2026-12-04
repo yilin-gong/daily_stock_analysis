@@ -8,6 +8,7 @@ import type { ParsedApiError } from '../api/error';
 import { getParsedApiError } from '../api/error';
 import { ApiErrorAlert, Card, Badge, ConfirmDialog, EmptyState, InlineAlert, StatusDot } from '../components/common';
 import { PortfolioSignalSummary } from '../components/decision-signals/DecisionSignalDisplay';
+import { EarningsCalendar } from '../components/earnings/EarningsCalendar';
 import { useUiLanguage } from '../contexts/UiLanguageContext';
 import { formatUiText } from '../i18n/uiText';
 import { PORTFOLIO_TEXT } from '../locales/featureText';
@@ -1151,6 +1152,9 @@ const PortfolioPage: React.FC = () => {
     }
     return accounts.length === 0 || Number(snapshot.accountCount || 0) === accounts.length;
   }, [accounts.length, queryAccountId, snapshot]);
+  const earningsStockCodes = useMemo(() => (
+    snapshotMatchesAccountScope ? positionRows.filter((row) => row.market === 'us').map((row) => row.symbol) : []
+  ), [positionRows, snapshotMatchesAccountScope]);
 
   const positionSignalLookups = useMemo(() => {
     const lookups = new Map<string, PortfolioSignalLookup>();
@@ -1836,6 +1840,8 @@ const PortfolioPage: React.FC = () => {
           ) : null}
         </Card>
       </section>
+
+      <EarningsCalendar stockCodes={earningsStockCodes} scopeKey={String(selectedAccount)} />
 
       <section>
         <Card padding="md">

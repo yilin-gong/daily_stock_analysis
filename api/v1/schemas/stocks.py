@@ -9,7 +9,8 @@
 2. 定义历史 K 线数据模型
 """
 
-from typing import Dict, Literal, Optional, List
+from datetime import date, datetime
+from typing import Annotated, Dict, Literal, Optional, List
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -18,6 +19,36 @@ from api.v1.schemas.intelligence import IntelligenceItem
 from api.v1.schemas.research_artifact import ResearchArtifact
 
 StockProfileStatus = Literal["fresh", "partial", "unavailable"]
+
+
+class EarningsCalendarLookup(BaseModel):
+    """Tickers to filter locally against the shared U.S. earnings calendar."""
+
+    stock_codes: List[Annotated[str, Field(max_length=24)]] = Field(max_length=250)
+
+
+class EarningsCalendarEventResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    symbol: str
+    name: Optional[str] = None
+    report_date: date
+    report_date_end: Optional[date] = None
+    fiscal_date_ending: Optional[date] = None
+    estimate: Optional[float] = Field(None, allow_inf_nan=False)
+    currency: Optional[str] = None
+    time_of_day: Literal["before_open", "after_close", "during_session", "unknown"] = "unknown"
+    source: Literal["yfinance", "nasdaq", "alpha_vantage"] = "alpha_vantage"
+
+
+class EarningsCalendarResponse(BaseModel):
+    source: Optional[Literal["yfinance", "nasdaq", "alpha_vantage", "mixed"]] = None
+    status: Literal["ready", "stale", "partial", "unconfigured", "unavailable"]
+    reason: Optional[str] = None
+    fetched_at: Optional[datetime] = None
+    requested_symbol_count: int = 0
+    matched_symbol_count: int = 0
+    events: List[EarningsCalendarEventResponse] = Field(default_factory=list)
 
 
 class StockQuote(BaseModel):

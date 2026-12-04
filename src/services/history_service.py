@@ -40,6 +40,7 @@ from src.report_language import (
     strategy_invalid_opinion_count,
 )
 from src.storage import DatabaseManager
+from src.services.report_news_evidence import merge_report_news
 from src.services.run_diagnostics import build_run_diagnostic_summary
 from src.services.empty_news import (
     empty_news_disclosure,
@@ -550,7 +551,8 @@ class HistoryService:
             if not record:
                 logger.warning(f"resolve_and_get_news: record not found for {record_id}")
                 return []
-            return self.get_news_intel(query_id=record.query_id, limit=limit)
+            original = self.get_news_intel(query_id=record.query_id, limit=limit)
+            return merge_report_news(record, original, limit)
         except Exception as e:
             logger.error(f"resolve_and_get_news failed for {record_id}: {e}", exc_info=True)
             return []
@@ -886,7 +888,8 @@ class HistoryService:
                 return []
 
             # Get query_id from record, then call original method
-            return self.get_news_intel(query_id=record.query_id, limit=limit)
+            original = self.get_news_intel(query_id=record.query_id, limit=limit)
+            return merge_report_news(record, original, limit)
 
         except Exception as e:
             logger.error(f"根据 record_id 查询新闻情报失败: {e}", exc_info=True)

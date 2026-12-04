@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import { Badge, Button, InlineAlert, Input, ScrollArea, StatusDot } from '../common';
 import { DashboardPanelHeader, DashboardStateBlock } from '../dashboard';
+import { EarningsCalendar } from '../earnings/EarningsCalendar';
 import { StockBar } from '../history';
 import type { WatchlistQuote } from '../../api/watchlistQuotes';
 import { useWatchlistQuotes } from '../../hooks/useWatchlistQuotes';
@@ -501,6 +502,10 @@ export const HomeStockWorkspace: React.FC<HomeStockWorkspaceProps> = ({
     Array.from(new Set(watchlistRows.map((row) => getUsQuoteKey(row.code)).filter(Boolean))).sort().join(',')
   ), [watchlistRows]);
   const hasUsQuotes = quoteKey.length > 0;
+  const earningsStockCodes = useMemo(() => watchlistRows.flatMap((row) => {
+    const code = getUsQuoteKey(row.code);
+    return code && row.assetType !== 'index' && !US_INDEX_CODES.has(code) ? [code] : [];
+  }), [watchlistRows]);
   const quotesState = useWatchlistQuotes(activeTab === 'watchlist' && hasUsQuotes && !watchlistLoading, quoteKey);
   const quotesByCode = useMemo(() => (
     new Map<string, WatchlistQuote>(quotesState.snapshot?.quotes.map((quote) => [getUsQuoteKey(quote.stockCode), quote]))
@@ -772,6 +777,7 @@ export const HomeStockWorkspace: React.FC<HomeStockWorkspaceProps> = ({
             />
           ) : (
             <div className="space-y-1.5">
+              <EarningsCalendar stockCodes={earningsStockCodes} compact />
               <div className="flex items-center gap-2 text-[11px] text-muted-text">
                 <ArrowDownWideNarrow className="h-3.5 w-3.5" aria-hidden="true" />
                 {t('watchlist.listHint')}
