@@ -103,6 +103,8 @@ class RealtimeSource(Enum):
     TENCENT = "tencent"             # 腾讯直连
     SINA = "sina"                   # 新浪直连
     YFINANCE = "yfinance"           # Yahoo Finance
+    FINNHUB = "finnhub"             # Finnhub
+    ALPHAVANTAGE = "alphavantage"   # Alpha Vantage
     STOOQ = "stooq"                 # Stooq 美股兜底
     LONGBRIDGE = "longbridge"       # 长桥（美股/港股兜底）
     FUTU = "futu"                   # 富途 OpenD（港股）

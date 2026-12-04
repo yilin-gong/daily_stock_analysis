@@ -9,8 +9,9 @@ Markets: US only
 
 import logging
 import os
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Optional
+from zoneinfo import ZoneInfo
 
 import pandas as pd
 import requests
@@ -124,6 +125,14 @@ class FinnhubFetcher(BaseFetcher):
         high = data.get('h')
         low = data.get('l')
         open_price = data.get('o')
+        raw_timestamp = data.get('t')
+        provider_time = None
+        if (
+            isinstance(raw_timestamp, (int, float))
+            and not isinstance(raw_timestamp, bool)
+            and 0 < raw_timestamp <= datetime.now(timezone.utc).timestamp()
+        ):
+            provider_time = datetime.fromtimestamp(raw_timestamp, tz=timezone.utc)
 
         amplitude = None
         if high and low and prev_close and prev_close > 0:
@@ -131,7 +140,12 @@ class FinnhubFetcher(BaseFetcher):
 
         return UnifiedRealtimeQuote(
             code=symbol,
-            source=RealtimeSource.FALLBACK,
+            source=RealtimeSource.FINNHUB,
+            provider_timestamp=provider_time.isoformat() if provider_time is not None else None,
+            quote_date=(
+                provider_time.astimezone(ZoneInfo("America/New_York")).date().isoformat()
+                if provider_time is not None else None
+            ),
             price=price,
             change_pct=round(change_pct, 2) if change_pct is not None else None,
             change_amount=round(change_amount, 4) if change_amount is not None else None,

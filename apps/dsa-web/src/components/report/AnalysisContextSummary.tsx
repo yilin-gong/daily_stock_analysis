@@ -189,6 +189,11 @@ const WARNING_DETAILS: Record<ReportLanguage, Record<string, string>> = {
 };
 
 const PROVIDER_NAMES: Record<string, string> = {
+  alphavantage: 'Alpha Vantage',
+  alphavantagefetcher: 'Alpha Vantage',
+  finnhub: 'Finnhub',
+  finnhubfetcher: 'Finnhub',
+  stooq: 'Stooq',
   yfinance: 'Yahoo Finance',
   yfinancefetcher: 'Yahoo Finance',
   akshare: 'AkShare',

@@ -9,8 +9,9 @@ Markets: US only
 
 import logging
 import os
-from datetime import datetime
+from datetime import date, datetime
 from typing import Optional
+from zoneinfo import ZoneInfo
 
 import pandas as pd
 import requests
@@ -140,10 +141,21 @@ class AlphaVantageFetcher(BaseFetcher):
         prev_close = float(gq.get('08. previous close', 0))
         change_pct_str = gq.get('10. change percent', '0%').replace('%', '')
         change_pct = float(change_pct_str) if change_pct_str else None
+        raw_quote_date = gq.get('07. latest trading day')
+        quote_date = None
+        if isinstance(raw_quote_date, str):
+            try:
+                parsed_date = date.fromisoformat(raw_quote_date)
+                market_today = datetime.now(ZoneInfo("America/New_York")).date()
+                if parsed_date.isoformat() == raw_quote_date and parsed_date <= market_today:
+                    quote_date = raw_quote_date
+            except ValueError:
+                pass
 
         return UnifiedRealtimeQuote(
             code=symbol,
-            source=RealtimeSource.FALLBACK,
+            source=RealtimeSource.ALPHAVANTAGE,
+            quote_date=quote_date,
             price=price,
             change_pct=round(change_pct, 2) if change_pct is not None else None,
             change_amount=round(float(gq.get('09. change', 0)), 4),

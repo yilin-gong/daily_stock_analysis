@@ -29,6 +29,8 @@ WATCHLIST_SOURCES = {
 }
 REPAIR_SOURCES = (
     "api/v1/schemas/portfolio.py",
+    "data_provider/alphavantage_fetcher.py",
+    "data_provider/finnhub_fetcher.py",
     "data_provider/realtime_types.py",
     "data_provider/yfinance_fetcher.py",
     "src/core/pipeline.py",
