@@ -157,6 +157,74 @@ describe('DataCenterPage', () => {
     expect(card).not.toHaveTextContent('就绪');
   });
 
+  it('shows verified history and uncertain routing separately, with real sources', async () => {
+    const lastSuccess = '2026-08-29T09:28:00+08:00';
+    const volume = {
+      status: 'unknown', source: 'alpaca', observedSource: 'alpaca_sip', lastSuccess,
+      fallbackFrom: [], warnings: ['runtime_probe_not_performed', 'source_status:alpaca:unknown'],
+    };
+    getOverview.mockResolvedValueOnce({
+      ...overview,
+      providers: [],
+      datasets: [
+        { dataset: 'volume.profile', ...volume, coverage: { markets: { us: volume } } },
+        {
+          dataset: 'news.events', status: 'unknown', observedSource: 'codex_web', lastSuccess,
+          fallbackFrom: [], warnings: ['news_sources_configured_unverified'],
+          coverage: { configuredSources: ['codex_web'], observedMarket: 'us' },
+        },
+        { dataset: 'kline.daily', status: 'degraded', lastSuccess, fallbackFrom: [], warnings: [] },
+      ],
+      priorities: [{ scenario: 'us.volume.profile', providers: ['alpaca', 'akshare'], source: 'runtime', warnings: [] }],
+      warnings: [],
+    });
+
+    render(<MemoryRouter><DataCenterPage /></MemoryRouter>);
+    await screen.findByRole('article', { name: '新闻与事件' });
+    fireEvent.change(screen.getByRole('combobox', { name: '查看市场' }), { target: { value: 'us' } });
+    const profileCard = within(screen.getByRole('article', { name: '成交量分布（估算） · 美股' }));
+    expect(profileCard.getAllByText('Alpaca SIP（15 分钟延迟）')).toHaveLength(2);
+    expect(profileCard.getByText('已观测成功')).toBeVisible();
+    expect(profileCard.getByText(/当前路由待确认/)).toBeVisible();
+    expect(profileCard.queryByText(/尚未记录运行验证/)).not.toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: '美股 · 成交量分布（估算）' })).toBeVisible();
+
+    const news = within(screen.getByRole('article', { name: '新闻与事件' }));
+    expect(news.getByText('已观测成功')).toBeVisible();
+    expect(news.queryByText(/尚无成功获取记录/)).not.toBeInTheDocument();
+    expect(within(screen.getByRole('article', { name: '股票日线' })).getByText('备用来源')).toBeVisible();
+    expect(screen.getByText('就绪路由').parentElement).toHaveTextContent('0');
+    expect(screen.getByText('有成功记录的数据项').parentElement).toHaveTextContent('3');
+  });
+
+  it('uses only valid provider observation timestamps for the selected market', async () => {
+    const lastSuccess = '2026-08-29T09:28:00+08:00';
+    getOverview.mockResolvedValueOnce({
+      ...overview,
+      providers: [{
+        ...overview.providers[0], name: 'yfinance', status: 'unknown', markets: ['HK', 'US'], lastSuccess,
+        warnings: ['runtime_probe_not_performed'], observedMarkets: { hk: lastSuccess, us: 'bad timestamp' },
+      }],
+    });
+
+    render(<MemoryRouter><DataCenterPage /></MemoryRouter>);
+    const providerCard = await screen.findByRole('article', { name: 'Yahoo Finance' });
+    const yahoo = within(providerCard);
+    const market = screen.getByRole('combobox', { name: '查看市场' });
+    fireEvent.change(market, { target: { value: 'us' } });
+    expect(yahoo.getByText('未验证')).toBeVisible();
+    expect(yahoo.getByText('未记录成功时间')).toBeVisible();
+    expect(yahoo.queryByText('已观测成功')).not.toBeInTheDocument();
+
+    fireEvent.change(market, { target: { value: 'hk' } });
+    expect(yahoo.getByText('已观测成功')).toBeVisible();
+    expect(providerCard.querySelector('time')).toHaveAttribute('datetime', lastSuccess);
+    expect(yahoo.queryByText(/尚未记录运行验证/)).not.toBeInTheDocument();
+
+    fireEvent.change(market, { target: { value: 'all' } });
+    expect(yahoo.getByText('已观测成功')).toBeVisible();
+  });
+
   it('shows only selected market routes with scoped observations while retaining global news', async () => {
     render(<MemoryRouter><DataCenterPage /></MemoryRouter>);
 

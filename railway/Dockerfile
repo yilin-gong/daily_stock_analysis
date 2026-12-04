@@ -215,6 +215,7 @@ COPY --chmod=0444 watchlist_app.py /app/api/app.py
 COPY --chmod=0444 watchlist_stocks.py /app/api/v1/endpoints/stocks.py
 COPY --chmod=0444 repairs/api/v1/endpoints/analysis.py /app/api/v1/endpoints/analysis.py
 COPY --chmod=0444 repairs/api/v1/endpoints/history.py /app/api/v1/endpoints/history.py
+COPY --chmod=0444 repairs/api/v1/schemas/data_capability.py /app/api/v1/schemas/data_capability.py
 COPY --chmod=0444 repairs/api/v1/schemas/history.py /app/api/v1/schemas/history.py
 COPY --chmod=0444 repairs/api/v1/schemas/stocks.py /app/api/v1/schemas/stocks.py
 COPY --chmod=0444 repairs/data_provider/alphavantage_fetcher.py /app/data_provider/alphavantage_fetcher.py

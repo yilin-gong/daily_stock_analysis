@@ -38,6 +38,11 @@ function mapProvider(raw: Record<string, unknown>): DataProviderCapability {
     datasetMarkets: Object.fromEntries(Object.entries(asRecord(raw.dataset_markets) ?? {})
       .map(([dataset, markets]) => [dataset, strings(markets)])),
     warnings: strings(raw.warnings),
+    lastSuccess: stringOrNull(raw.last_success),
+    observedMarkets: Object.fromEntries(Object.entries(asRecord(raw.observed_markets) ?? {}).flatMap(([market, value]) => {
+      const timestamp = stringOrNull(value);
+      return timestamp ? [[market.trim().toLowerCase(), timestamp]] : [];
+    })),
     lastError: raw.last_error == null ? null : String(raw.last_error),
     cooldown: raw.cooldown == null ? null : Boolean(raw.cooldown),
   };

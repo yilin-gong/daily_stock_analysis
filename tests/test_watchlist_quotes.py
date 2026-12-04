@@ -1,6 +1,7 @@
 """US watchlist session boundaries and persisted quote refresh behavior."""
 
-from datetime import date, datetime
+import json
+from datetime import date, datetime, timezone
 from types import SimpleNamespace
 
 import pytest
@@ -98,7 +99,100 @@ def test_last_sessions_quote_is_stale_when_fetched_this_session(provider_date, p
         price=230.0, quote_date=provider_date, provider_timestamp=provider_timestamp,
         fetched_at="2026-12-04T14:30:00Z", is_stale=False,
     ))
-    quote = quotes._fetch_quote(manager, "AAPL", date(2026, 12, 4))
+    quote = quotes._fetch_quote(manager, "AAPL", date(2026, 12, 4)).quote
     assert quote.stale is True
     assert quote.fetched_at.isoformat() == "2026-12-04T14:30:00+00:00"
     assert quote.provider_timestamp is None if provider_timestamp is None else quote.provider_timestamp is not None
+
+
+def test_worker_records_actual_us_equity_retrieval_by_provider_without_schema_changes(tmp_path, monkeypatch):
+    from data_provider import base
+    from data_provider.realtime_types import RealtimeSource
+    from src import config
+
+    def at(hhmm):
+        return datetime.fromisoformat(f"2026-12-04T{hhmm}+00:00")
+
+    class FrozenDateTime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            value = at("16:15")
+            return value.astimezone(tz) if tz is not None else value.replace(tzinfo=None)
+
+    responses = {
+        "AAPL": SimpleNamespace(
+            price=200, source=RealtimeSource.FINNHUB, fetched_at="2026-12-04T14:40:00Z",
+            provider_timestamp="2026-12-03T21:00:00Z", is_stale=True,
+        ),
+        "MSFT": SimpleNamespace(price=400, source="yfinance", fetched_at="2026-12-04T15:12:00Z"),
+        "IBM": SimpleNamespace(price=250, source="longbridge", fetched_at="2026-12-04T15:05:00Z"),
+        "CAT": SimpleNamespace(price=350, source="alphavantage"),
+        "ORCL": SimpleNamespace(price=250, source="finnhub", fetched_at="2026-12-04T16:16:00Z"),
+        "GLD": SimpleNamespace(price=400, source="alphavantage", fetched_at="2026-12-04T15:15:00Z", cache_hit=True),
+        "SPY": SimpleNamespace(price=400, source="finnhub", fetched_at="2026-12-04T14:25:00Z"),
+        "V": SimpleNamespace(price=300, source="stooq", fetched_at="2026-12-04T15:15:00Z"),
+        "^GSPC": SimpleNamespace(price=5000, source="yfinance", fetched_at="2026-12-04T15:30:00Z"),
+    }
+    symbols = list(responses)
+    cfg = SimpleNamespace(
+        stock_list=symbols,
+        database_path=str(tmp_path / "analysis.db"),
+        refresh_stock_list=lambda: None,
+    )
+    manager = SimpleNamespace(get_realtime_quote=lambda code, **kwargs: responses.get(code))
+    monkeypatch.setattr(config, "get_config", lambda: cfg)
+    monkeypatch.setattr(base, "DataFetcherManager", lambda: manager)
+    monkeypatch.setattr(quotes, "datetime", FrozenDateTime)
+    (tmp_path / "analysis.db.watchlist-quotes.json").write_text(json.dumps({
+        "quotes": {}, "provider_successes": {"yfinance": "2099-01-01T00:00:00Z"},
+    }), encoding="utf-8")
+
+    quotes._refresh_due(at("15:15"))
+    expected = {"yfinance": at("15:12"), "longbridge": at("15:05"), "finnhub": at("14:40")}
+    assert quotes.read_watchlist_provider_successes(since=at("14:30"), until=at("15:12")) == expected
+    assert quotes.read_watchlist_provider_successes(since=at("15:12"), until=at("15:12")) == {
+        "yfinance": at("15:12"),
+    }
+    assert quotes.read_watchlist_provider_successes(since=at("15:00"), until=at("15:11")) == {
+        "longbridge": at("15:05"),
+    }
+    public_quote = quotes.read_watchlist_quotes(["MSFT"]).quotes[0]
+    assert "observed_provider" not in public_quote.model_dump()
+    assert "source" not in public_quote.model_dump()
+
+    responses.clear()
+    quotes._refresh_due(at("15:45"))
+    stored = quotes._read_snapshot(tmp_path / "analysis.db.watchlist-quotes.json")
+    assert stored["quotes"]["MSFT"]["stale"] is True
+    assert stored["provider_successes"] == {provider: stamp.isoformat() for provider, stamp in expected.items()}
+    assert quotes.read_watchlist_provider_successes(since=at("14:30"), until=at("16:15")) == expected
+
+
+def test_provider_success_reader_ignores_legacy_invalid_and_unrecognized_evidence(tmp_path, monkeypatch):
+    snapshot = tmp_path / "quotes.json"
+    monkeypatch.setattr(quotes, "_snapshot_path", lambda: snapshot)
+    since = datetime(2026, 12, 4, tzinfo=timezone.utc)
+    until = datetime(2026, 12, 5, tzinfo=timezone.utc)
+
+    assert quotes.read_watchlist_provider_successes(since=since, until=until) == {}
+    snapshot.write_text(json.dumps({
+        "quotes": {"IBM": {"source": "yfinance", "fetched_at": "2026-12-04T15:00:00Z"}},
+        "updated_at": "2026-12-04T15:00:00Z",
+    }), encoding="utf-8")
+    assert quotes.read_watchlist_provider_successes(since=since, until=until) == {}
+    snapshot.write_text(json.dumps({
+        "quotes": {},
+        "provider_successes": {
+            "yfinance": "2026-12-04T10:20:00-05:00",
+            "finnhub": "2026-12-04T15:00:00",
+            "alphavantage": "0001-01-01T00:00:00+01:00",
+            "longbridge": "2026-12-06T15:00:00Z",
+            "stooq": "2026-12-04T15:00:00Z",
+        },
+    }), encoding="utf-8")
+    assert quotes.read_watchlist_provider_successes(since=since, until=until) == {
+        "yfinance": datetime(2026, 12, 4, 15, 20, tzinfo=timezone.utc),
+    }
+    assert quotes.read_watchlist_provider_successes(since=since.replace(tzinfo=None), until=until) == {}
+    snapshot.write_text("not JSON", encoding="utf-8")
+    assert quotes.read_watchlist_provider_successes(since=since, until=until) == {}

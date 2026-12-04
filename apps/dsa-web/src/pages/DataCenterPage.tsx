@@ -6,7 +6,7 @@ import { dataCapabilityApi } from '../api/dataCapability';
 import { AppPage, Badge, Button, Card, EmptyState, InlineAlert, Loading, PageHeader } from '../components/common';
 import { useUiLanguage } from '../contexts/UiLanguageContext';
 import type { UiTextKey } from '../i18n/uiText';
-import type { DataCapabilityOverview, DataDatasetQuality, DataDatasetStatus, DatasetQualityStatus } from '../types/dataCapability';
+import type { DataCapabilityOverview, DataDatasetQuality, DataDatasetStatus, DataProviderCapability, DatasetQualityStatus } from '../types/dataCapability';
 
 type Translate = ReturnType<typeof useUiLanguage>['t'];
 const MARKETS = ['all', 'us', 'cn', 'hk', 'jp', 'kr', 'tw'] as const;
@@ -45,6 +45,7 @@ const DATASET_NAMES: Record<string, UiTextKey> = {
   'market.overview': 'dataCenter.marketOverview',
   'financial.snapshot': 'dataCenter.financialSnapshot',
   'news.events': 'dataCenter.newsEvents',
+  'volume.profile': 'dataCenter.volumeProfile',
   'strategy.screening': 'dataCenter.screeningSnapshot',
   'screening.snapshot': 'dataCenter.screeningSnapshot',
   'alert.monitor': 'dataCenter.alertMonitor',
@@ -71,11 +72,39 @@ const DIAGNOSTIC_NAMES: Record<string, UiTextKey> = {
   tickflow_configured_but_not_in_realtime_priority: 'dataCenter.diagTickflowPriority',
 };
 
+const UNOBSERVED_DIAGNOSTICS = new Set([
+  'runtime_probe_not_performed',
+  'runtime_probe_unknown',
+  'screening_health_unknown',
+  'news_sources_configured_unverified',
+]);
+
 type Presentation = {
   t: Translate;
   sourceName: (token: string) => string;
   formatTimestamp: (value: string) => string | null;
 };
+
+type SuccessTime = { timestamp: string; label: string };
+
+function successTime(value: string | null | undefined, presentation: Presentation): SuccessTime | null {
+  if (!value) return null;
+  const label = presentation.formatTimestamp(value);
+  return label ? { timestamp: value, label } : null;
+}
+
+function providerSuccess(provider: DataProviderCapability, market: Market, presentation: Presentation): SuccessTime | null {
+  if (market === 'all') {
+    const globalSuccess = successTime(provider.lastSuccess, presentation);
+    if (globalSuccess) return globalSuccess;
+  }
+  const timestamps = Object.entries(provider.observedMarkets ?? {})
+    .filter(([scope]) => market === 'all' || marketOf(scope) === market)
+    .map(([, value]) => value)
+    .filter((value) => Number.isFinite(Date.parse(value)))
+    .sort((left, right) => Date.parse(right) - Date.parse(left));
+  return successTime(timestamps[0], presentation);
+}
 
 function marketOf(scope: string): Market | undefined {
   const key = scope.toLowerCase().split('.')[0];
@@ -105,31 +134,55 @@ function priorityLabel(scenario: string, t: Translate): string {
   if (market && scenario.endsWith('.index.daily')) {
     return `${marketLabel(market, t)} · ${t('dataCenter.indexDaily')}`;
   }
+  if (market && scenario.endsWith('.volume.profile')) {
+    return `${marketLabel(market, t)} · ${t('dataCenter.volumeProfile')}`;
+  }
   const name = datasetLabel(scenario, t);
   return market ? name : `${name} · ${t('dataCenter.globalScope')}`;
 }
 
-function formatDiagnostics(warnings: string[], presentation: Presentation): string[] {
+function formatDiagnostics(
+  warnings: string[],
+  presentation: Presentation,
+  hasObservation = false,
+  observedScopes?: ReadonlySet<string>,
+): string[] {
   const { t, sourceName } = presentation;
-  return [...new Set(warnings.map((warning) => {
+  return [...new Set(warnings.flatMap((warning) => {
     let [code, provider, status] = warning.split(':');
     let scope = '';
     if (marketOf(code) && provider) {
       scope = code;
       [code, provider, status] = warning.slice(code.length + 1).split(':');
     }
+    if ((scope ? observedScopes?.has(scope) : hasObservation) && UNOBSERVED_DIAGNOSTICS.has(code)) return [];
     const translated = code === 'source_status' && provider && status && Object.hasOwn(STATUS_NAMES, status)
-      ? t('dataCenter.diagSourceStatus', { source: sourceName(provider), status: t(STATUS_NAMES[status as keyof typeof STATUS_NAMES]) })
+      ? t('dataCenter.diagSourceStatus', {
+        source: sourceName(provider),
+        status: t(status === 'unknown' ? 'dataCenter.routeUnknown' : STATUS_NAMES[status as keyof typeof STATUS_NAMES]),
+      })
       : t(Object.hasOwn(DIAGNOSTIC_NAMES, code) ? DIAGNOSTIC_NAMES[code] : 'dataCenter.diagOther');
-    return scope ? `${marketLabel(scope, t)} · ${translated}` : translated;
+    return [scope ? `${marketLabel(scope, t)} · ${translated}` : translated];
   }))];
 }
 
-function StatusBadge({ status, t }: { status: DatasetQualityStatus; t: Translate }) {
+function StatusBadge({ status, observed = false, t }: { status: DatasetQualityStatus; observed?: boolean; t: Translate }) {
+  if (status === 'unknown' && observed) {
+    return <Badge variant="info">{t('dataCenter.statusObserved')}</Badge>;
+  }
   const variant = status === 'ok' ? 'success'
     : status === 'unavailable' ? 'danger'
       : status === 'unknown' || status === 'unconfigured' ? 'default' : 'warning';
   return <Badge variant={variant}>{t(STATUS_NAMES[status])}</Badge>;
+}
+
+function LastSuccess({ success, t }: { success: SuccessTime | null; t: Translate }) {
+  return (
+    <div>
+      <dt className="inline font-medium">{t('dataCenter.lastSuccess')}: </dt>
+      <dd className="inline">{success ? <time dateTime={success.timestamp}>{success.label}</time> : t('dataCenter.unobserved')}</dd>
+    </div>
+  );
 }
 
 function SummaryTile({ label, value, note }: { label: string; value: number; note: string }) {
@@ -162,27 +215,25 @@ function datasetViews(datasets: DataDatasetQuality[], market: Market): ScopedDat
 }
 
 function ObservationDetails({
-  data, observationMarket, presentation,
+  data, success, observationMarket, observedScopes, presentation,
 }: {
   data: DataDatasetStatus;
+  success: SuccessTime | null;
   observationMarket?: string | null;
+  observedScopes?: ReadonlySet<string>;
   presentation: Presentation;
 }) {
-  const { t, sourceName, formatTimestamp } = presentation;
-  const lastSuccess = data.lastSuccess ? formatTimestamp(data.lastSuccess) : null;
-  const diagnostics = formatDiagnostics(data.warnings, presentation);
+  const { t, sourceName } = presentation;
+  const diagnostics = formatDiagnostics(data.warnings, presentation, Boolean(success), observedScopes);
   return (
     <>
       <dl className="mt-2 space-y-1 break-words text-xs leading-5 text-secondary-text">
         <div><dt className="inline font-medium">{t('dataCenter.source')}: </dt><dd className="inline">{data.source ? sourceName(data.source) : '—'}</dd></div>
-        <div>
-          <dt className="inline font-medium">{t('dataCenter.lastSuccess')}: </dt>
-          <dd className="inline">{lastSuccess ? <time dateTime={data.lastSuccess || undefined}>{lastSuccess}</time> : t('dataCenter.unobserved')}</dd>
-        </div>
-        {data.observedSource && lastSuccess ? (
+        <LastSuccess success={success} t={t} />
+        {data.observedSource && success ? (
           <div><dt className="inline font-medium">{t('dataCenter.observedSource')}: </dt><dd className="inline">{sourceName(data.observedSource)}</dd></div>
         ) : null}
-        {observationMarket && lastSuccess ? (
+        {observationMarket && success ? (
           <div><dt className="inline font-medium">{t('dataCenter.observedMarket')}: </dt><dd className="inline">{marketLabel(observationMarket, t)}</dd></div>
         ) : null}
         {data.fallbackFrom.length ? (
@@ -202,11 +253,13 @@ function DatasetCard({ view, presentation }: { view: ScopedDataset; presentation
   const { data, dataset, scope, markets } = view;
   const { t, sourceName } = presentation;
   const title = datasetLabel(dataset.dataset, t);
+  const success = successTime(data.lastSuccess, presentation);
+  const observedScopes = new Set(markets.filter(([, item]) => successTime(item.lastSuccess, presentation)).map(([key]) => key));
   return (
     <article aria-label={scope ? `${title} · ${marketLabel(scope, t)}` : title} className="min-w-0 rounded-xl border border-border/70 bg-surface/60 p-3">
       <header className="flex flex-wrap items-center justify-between gap-2">
         <h3 className="font-semibold text-foreground">{title}</h3>
-        <StatusBadge status={data.status} t={t} />
+        <StatusBadge status={data.status} observed={Boolean(success)} t={t} />
       </header>
       <p className="mt-1 text-xs text-secondary-text">
         {scope ? marketLabel(scope, t) : t(markets.length ? 'dataCenter.allMarkets' : 'dataCenter.globalScope')}
@@ -214,22 +267,31 @@ function DatasetCard({ view, presentation }: { view: ScopedDataset; presentation
       {dataset.coverage?.configuredSources?.length ? (
         <p className="mt-2 break-words text-xs text-secondary-text">{t('dataCenter.configuredSources')}: {dataset.coverage.configuredSources.map(sourceName).join(' · ')}</p>
       ) : null}
-      <ObservationDetails data={data} observationMarket={scope ? null : dataset.coverage?.observedMarket} presentation={presentation} />
+      <ObservationDetails
+        data={data}
+        success={success}
+        observationMarket={scope ? null : dataset.coverage?.observedMarket}
+        observedScopes={observedScopes}
+        presentation={presentation}
+      />
       {markets.length ? (
         <details className="mt-2 border-t border-border/60">
           <summary className="min-h-11 cursor-pointer rounded py-3 text-sm font-medium text-foreground focus-visible:outline-2 focus-visible:outline-primary">
             {t('dataCenter.byMarket')}
           </summary>
           <div className="space-y-2">
-            {markets.map(([key, status]) => (
-              <div key={key} className="rounded-lg border border-border/60 p-2.5">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="text-sm font-medium text-foreground">{marketLabel(key, t)}</span>
-                  <StatusBadge status={status.status} t={t} />
+            {markets.map(([key, status]) => {
+              const marketSuccess = successTime(status.lastSuccess, presentation);
+              return (
+                <div key={key} className="rounded-lg border border-border/60 p-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-sm font-medium text-foreground">{marketLabel(key, t)}</span>
+                    <StatusBadge status={status.status} observed={Boolean(marketSuccess)} t={t} />
+                  </div>
+                  <ObservationDetails data={status} success={marketSuccess} presentation={presentation} />
                 </div>
-                <ObservationDetails data={status} presentation={presentation} />
-              </div>
-            ))}
+              );
+            })}
           </div>
         </details>
       ) : null}
@@ -276,6 +338,8 @@ const DataCenterPage: React.FC = () => {
 
   const providerLabels = new Map(overview?.providers.map((provider) => [provider.name, provider.label]) ?? []);
   providerLabels.set('yfinance', 'Yahoo Finance');
+  providerLabels.set('alpaca', t('dataCenter.sourceAlpaca'));
+  providerLabels.set('alpaca_sip', t('dataCenter.sourceAlpaca'));
   providerLabels.set('codex_web', 'Codex Web Search');
   providerLabels.set('intelligence', t('dataCenter.sourceIntelligence'));
   providerLabels.set('search', t('dataCenter.sourceSearch'));
@@ -307,6 +371,11 @@ const DataCenterPage: React.FC = () => {
   }), presentation);
   const configured = providers.filter((item) => item.configured).length;
   const ready = datasets.filter(({ data }) => data.status === 'ok').length;
+  const observed = datasets.filter(({ data, dataset, scope }) => {
+    const observedMarket = scope || dataset.coverage?.observedMarket;
+    return (market === 'all' || !observedMarket || marketOf(observedMarket) === market)
+      && Boolean(successTime(data.lastSuccess, presentation));
+  }).length;
   const snapshotTime = overview ? presentation.formatTimestamp(overview.asOf) : null;
   const isEmpty = overview && !overview.providers.length && !overview.datasets.length && !overview.priorities.length;
 
@@ -358,7 +427,7 @@ const DataCenterPage: React.FC = () => {
           <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 sm:gap-3">
             <SummaryTile label={t('dataCenter.configuredProviders')} value={configured} note={`${providers.length} ${t('dataCenter.totalProviders')}`} />
             <SummaryTile label={t('dataCenter.healthyDatasets')} value={ready} note={`${datasets.length} ${t('dataCenter.totalDatasets')}`} />
-            <SummaryTile label={t('dataCenter.attentionDatasets')} value={datasets.length - ready} note={t('dataCenter.attentionNote')} />
+            <SummaryTile label={t('dataCenter.observedDatasets')} value={observed} note={t('dataCenter.observedNote')} />
           </div>
 
           <Card title={t('dataCenter.datasetQuality')} variant="bordered" padding="md">
@@ -384,20 +453,22 @@ const DataCenterPage: React.FC = () => {
                     const relevant = markets.filter((scope) => market === 'all' || marketOf(scope) === market);
                     return relevant.length ? [`${datasetLabel(dataset, t)} · ${relevant.map((scope) => marketLabel(scope, t)).join(', ')}`] : [];
                   });
-                  const details = formatDiagnostics(provider.warnings, presentation);
+                  const success = providerSuccess(provider, market, presentation);
+                  const details = formatDiagnostics(provider.warnings, presentation, Boolean(success));
                   if (provider.lastError) details.push(t('dataCenter.recentError'));
                   return (
-                    <div key={provider.name} className="min-w-0 rounded-xl border border-border/70 bg-surface/60 p-3">
+                    <article key={provider.name} aria-label={presentation.sourceName(provider.name)} className="min-w-0 rounded-xl border border-border/70 bg-surface/60 p-3">
                       <div className="flex flex-wrap items-start justify-between gap-2">
                         <span className="break-words font-semibold text-foreground">{presentation.sourceName(provider.name)}</span>
-                        <StatusBadge status={provider.status} t={t} />
+                        <StatusBadge status={provider.status} observed={Boolean(success)} t={t} />
                       </div>
                       <div className="mt-2 break-words text-xs leading-5 text-secondary-text">
                         <p>{t('dataCenter.markets')}: {providerMarkets.map((scope) => marketLabel(scope, t)).join(', ') || '—'}</p>
                         {capabilities.length ? <p>{t('dataCenter.datasets')}: {capabilities.join(' / ')}</p> : null}
+                        <dl><LastSuccess success={success} t={t} /></dl>
                         {details.length ? <p>{details.join(' ')}</p> : null}
                       </div>
-                    </div>
+                    </article>
                   );
                 })}
               </div>

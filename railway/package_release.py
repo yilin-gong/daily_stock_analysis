@@ -30,6 +30,7 @@ WATCHLIST_SOURCES = {
 REPAIR_SOURCES = (
     "api/v1/endpoints/analysis.py",
     "api/v1/endpoints/history.py",
+    "api/v1/schemas/data_capability.py",
     "api/v1/schemas/history.py",
     "api/v1/schemas/portfolio.py",
     "api/v1/schemas/stocks.py",

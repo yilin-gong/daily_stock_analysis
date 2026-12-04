@@ -12,8 +12,9 @@ from unittest.mock import patch
 from fastapi.testclient import TestClient
 
 from api.app import create_app
+from api.v1.schemas.data_capability import DataCapabilityOverviewResponse
 from src.services.data_capability_service import DataCapabilityService
-from src.services.data_center_observations import DataCenterObservation
+from src.services.data_center_observations import DataCenterEvidence, DataCenterObservation
 
 
 class _Fetcher:
@@ -602,10 +603,11 @@ def test_us_routes_expose_configured_backups_and_honor_daily_priority() -> None:
     )
     quote = DataCenterObservation("alphavantage", "2026-12-03T19:30:00+00:00")
     daily = DataCenterObservation("finnhub", "2026-12-03T18:00:00+00:00")
-    with patch("src.services.data_capability_service.load_data_center_observations", return_value={
-        ("quote.realtime", "us"): quote,
-        ("kline.daily", "us"): daily,
-    }):
+    evidence = DataCenterEvidence(
+        datasets={("quote.realtime", "us"): quote, ("kline.daily", "us"): daily},
+        providers={("alphavantage", "us"): quote, ("finnhub", "us"): daily},
+    )
+    with patch("src.services.data_capability_service.load_data_center_evidence", return_value=evidence):
         overview = service.get_overview()
 
     us_route = next(item for item in overview["priorities"] if item["scenario"] == "us.realtime")
@@ -617,6 +619,50 @@ def test_us_routes_expose_configured_backups_and_honor_daily_priority() -> None:
         assert dataset["coverage"]["markets"]["us"]["source"] == "yfinance"
         assert dataset["coverage"]["markets"]["us"]["observed_source"] == observation.provider
         assert dataset["coverage"]["markets"]["us"]["last_success"] == observation.last_success
+
+
+def test_successful_observations_are_market_scoped_and_clear_news_no_success_warning(monkeypatch):
+    monkeypatch.setenv("APCA_API_KEY_ID", "test-alpaca-id")
+    monkeypatch.setenv("APCA_API_SECRET_KEY", "test-alpaca-secret")
+    service = DataCapabilityService(
+        config=_config(finnhub_api_key="test-finnhub-key"),
+        fetcher_manager=_FetcherManager([_Fetcher("YfinanceFetcher", 0), _Fetcher("FinnhubFetcher", 2)]),
+    )
+    quote = DataCenterObservation("yfinance", "2026-12-03T19:30:00+00:00")
+    news = DataCenterObservation("finnhub", "2026-12-03T19:32:00+00:00")
+    volume = DataCenterObservation("alpaca", "2026-12-03T19:31:00+00:00")
+    evidence = DataCenterEvidence(
+        datasets={
+            ("quote.realtime", "us"): quote,
+            ("news.events", "us"): news,
+            ("volume.profile", "us"): volume,
+        },
+        providers={(item.provider, "us"): item for item in (quote, news, volume)},
+    )
+    with patch("src.services.data_capability_service.load_data_center_evidence", return_value=evidence):
+        overview = DataCapabilityOverviewResponse.model_validate(service.get_overview()).model_dump()
+
+    quote_us = _dataset(overview, "quote.realtime")["coverage"]["markets"]["us"]
+    assert quote_us["status"] == "unknown"
+    assert quote_us["last_success"] == quote.last_success
+    assert _provider(overview, "yfinance")["observed_markets"] == {"us": quote.last_success}
+
+    news_quality = _dataset(overview, "news.events")
+    assert news_quality["last_success"] == news.last_success
+    assert news_quality["warnings"] == []
+    assert news_quality["coverage"]["markets"]["us"]["warnings"] == []
+
+    volume_us = _dataset(overview, "volume.profile")["coverage"]["markets"]["us"]
+    assert volume_us["status"] == "unknown"
+    assert volume_us["observed_source"] == "alpaca"
+    assert volume_us["last_success"] == volume.last_success
+    alpaca = _provider(overview, "alpaca")
+    assert alpaca["configured"] is True
+    assert alpaca["last_success"] == volume.last_success
+    assert alpaca["dataset_markets"] == {"volume.profile": ["us"]}
+    priority = next(item for item in overview["priorities"] if item["scenario"] == "us.volume.profile")
+    assert priority["providers"] == ["alpaca", "akshare"]
+    assert "test-alpaca" not in json.dumps(overview)
 
 
 def test_index_daily_quality_uses_only_the_executable_us_runtime_route() -> None:
@@ -1073,6 +1119,8 @@ def test_data_capability_api_paths_return_valid_contract() -> None:
                 "warnings": [],
                 "last_error": None,
                 "cooldown": None,
+                "last_success": "2026-08-26T07:04:00+00:00",
+                "observed_markets": {"cn": "2026-08-26T07:04:00+00:00"},
             }
         ],
         "datasets": [

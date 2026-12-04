@@ -23,6 +23,8 @@ describe('dataCapabilityApi', () => {
           markets: ['CN', 'HK', 'US'],
           datasets: ['financial.snapshot'],
           dataset_markets: { 'financial.snapshot': ['HK', 'US'] },
+          last_success: '2026-08-29T09:29:00+08:00',
+          observed_markets: { US: '2026-08-29T09:29:00+08:00', hk: '2026-08-28T09:28:00+08:00', cn: 42 },
           warnings: [],
         }],
         datasets: [],
@@ -35,6 +37,10 @@ describe('dataCapabilityApi', () => {
 
     expect(apiClient.get).toHaveBeenCalledWith('/api/v1/data/overview');
     expect(result.providers[0].datasetMarkets).toEqual({ 'financial.snapshot': ['HK', 'US'] });
+    expect(result.providers[0].lastSuccess).toBe('2026-08-29T09:29:00+08:00');
+    expect(result.providers[0].observedMarkets).toEqual({
+      us: '2026-08-29T09:29:00+08:00', hk: '2026-08-28T09:28:00+08:00',
+    });
   });
 
   it('keeps routing and observed market evidence separate', async () => {

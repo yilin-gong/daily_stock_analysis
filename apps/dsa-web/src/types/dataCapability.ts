@@ -20,6 +20,8 @@ export type DataProviderCapability = {
   datasets: string[];
   datasetMarkets: Record<string, string[]>;
   warnings: string[];
+  lastSuccess?: string | null;
+  observedMarkets?: Record<string, string>;
   lastError?: string | null;
   cooldown?: boolean | null;
 };

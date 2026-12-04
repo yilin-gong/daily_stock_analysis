@@ -10,7 +10,8 @@ from datetime import datetime, timezone
 from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Sequence
 
 from src.config import get_config
-from src.services.data_center_observations import DataCenterObservation, load_data_center_observations
+from src.services.alpaca_volume_data import alpaca_volume_configured
+from src.services.data_center_observations import DataCenterObservation, load_data_center_evidence
 from src.services.run_diagnostics import sanitize_diagnostic_text
 from src.utils.sanitize import sanitize_decision_signal_text
 
@@ -62,6 +63,7 @@ _PROVIDER_DEFINITIONS: Sequence[_ProviderDefinition] = (
             "index.daily": ("cn",),
             "market.overview": ("cn",),
             "financial.snapshot": ("cn",),
+            "volume.profile": ("us",),
         },
         builtin=True,
     ),
@@ -166,6 +168,12 @@ _PROVIDER_DEFINITIONS: Sequence[_ProviderDefinition] = (
             "kline.daily": ("us",),
         },
     ),
+    _ProviderDefinition(
+        name="alpaca",
+        label="Alpaca SIP",
+        fetcher_name=None,
+        dataset_markets={"volume.profile": ("us",)},
+    ),
 )
 
 _PROVIDER_DEFINITION_MAP = {
@@ -256,10 +264,17 @@ class DataCapabilityService:
         fetchers = self._fetchers_snapshot()
         providers = self._build_provider_capabilities(fetchers)
         provider_map = {item["name"]: item for item in providers}
-        observations = load_data_center_observations()
+        evidence = load_data_center_evidence()
         priorities = self._build_priority_views(fetchers)
         datasets = self._build_dataset_quality(provider_map, priorities, fetchers)
-        self._attach_observations(datasets, observations)
+        self._attach_observations(datasets, evidence.datasets)
+        provider_observations: Dict[str, Dict[str, str]] = {}
+        for (name, market), observation in evidence.providers.items():
+            provider_observations.setdefault(name, {})[market] = observation.last_success
+        for provider in providers:
+            observed_markets = provider_observations.get(provider["name"])
+            if observed_markets:
+                provider.update(observed_markets=observed_markets, last_success=max(observed_markets.values()))
         warnings = self._build_global_warnings(provider_map, priorities)
 
         return {
@@ -283,6 +298,9 @@ class DataCapabilityService:
             }
             if not records:
                 continue
+            dataset["warnings"] = [
+                warning for warning in dataset["warnings"] if warning != "news_sources_configured_unverified"
+            ]
             coverage = dataset["coverage"] or {}
             markets = coverage.setdefault("markets", {})
             for market, observation in records.items():
@@ -329,6 +347,9 @@ class DataCapabilityService:
 
             if not configured and not definition.builtin:
                 status = "unconfigured"
+            elif definition.fetcher_name is None:
+                status = "unknown"
+                warnings.append("runtime_probe_not_performed")
             elif fetcher is None and enabled:
                 status = "unavailable"
                 warnings.append("provider_not_initialized")
@@ -416,6 +437,8 @@ class DataCapabilityService:
             return _truthy(getattr(self.config, "finnhub_api_key", None))
         if name == "alphavantage":
             return _truthy(getattr(self.config, "alphavantage_api_key", None))
+        if name == "alpaca":
+            return alpaca_volume_configured()
         return False
 
     def _provider_priority(self, definition: _ProviderDefinition, fetcher: Any) -> Optional[int]:
@@ -476,6 +499,12 @@ class DataCapabilityService:
                 self._us_realtime_priority(fetchers),
                 "DataFetcherManager US realtime route",
                 known_sources={"longbridge", "yfinance", "finnhub", "alphavantage"},
+            ),
+            self._priority_view(
+                "us.volume.profile",
+                ["alpaca", "akshare"] if alpaca_volume_configured() else ["akshare"],
+                "US volume profile route",
+                known_sources={"alpaca", "akshare"},
             ),
             self._priority_view(
                 "daily.generic",
@@ -612,6 +641,13 @@ class DataCapabilityService:
                 market_priorities=daily_market_priorities,
                 provider_map=provider_map,
                 status_resolvers=self._daily_status_resolvers(fetchers, provider_map),
+            ),
+            self._aggregate_market_dataset(
+                dataset="volume.profile",
+                market_priorities={"us": priority_map.get("us.volume.profile", {})},
+                provider_map=provider_map,
+                # Availability probes for AkShare's other datasets do not test its US minute endpoint.
+                status_resolvers={"us": lambda _token: "unknown"},
             ),
             self._aggregate_market_dataset(
                 dataset="index.daily",
