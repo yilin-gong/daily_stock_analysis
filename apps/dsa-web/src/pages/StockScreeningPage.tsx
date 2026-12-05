@@ -2192,17 +2192,19 @@ const StockScreeningPage: React.FC = () => {
             <table aria-labelledby="screening-results-title" className="w-full table-fixed border-collapse text-sm xl:table-auto">
               <thead className="bg-surface text-left text-xs text-secondary-text">
                 <tr>
-                  {showSelection ? <th scope="col" className="w-8 sm:w-11"><span className="sr-only">{copy.selectionGroup}</span></th> : null}
+                  {showSelection ? <th scope="col" className="w-7 sm:w-11"><span className="sr-only">{copy.selectionGroup}</span></th> : null}
                   <th scope="col" className="hidden w-14 px-3 py-3 font-semibold xl:table-cell">#</th>
-                  <th scope="col" className={`${showSelection ? 'w-[24%] sm:w-[28%]' : 'w-[28%]'} px-1.5 py-3 font-semibold sm:px-3 xl:w-auto`}>{copy.code}</th>
+                  <th scope="col" className={`${showSelection ? 'w-[calc(100%_-_11.25rem)]' : 'w-[calc(100%_-_9.5rem)]'} px-1 py-3 font-semibold sm:w-[28%] sm:px-3 xl:w-auto`}>{copy.code}</th>
                   <th scope="col" className="hidden px-3 py-3 font-semibold xl:table-cell">{copy.industry}</th>
-                  <th scope="col" className={`${showSelection ? 'w-[22%] sm:w-[23%]' : 'w-[28%]'} px-1.5 py-3 font-semibold sm:px-3 xl:w-auto`}>
+                  <th scope="col" className={`${showSelection ? 'sm:w-[23%]' : 'sm:w-[28%]'} w-[4.75rem] px-1 py-3 font-semibold sm:px-3 xl:w-auto`}>
                     {isUsDailyResult ? copy.usAdjustedClose : market === 'us' ? copy.usPrice : copy.price}
                   </th>
-                  <th scope="col" className={`${showSelection ? 'w-[16%] sm:w-[19%]' : 'w-[19%]'} whitespace-nowrap px-1.5 py-3 font-semibold sm:px-3 xl:w-auto`}>{copy.score}</th>
+                  <th scope="col" className="w-10 whitespace-nowrap px-1 py-3 font-semibold sm:w-[19%] sm:px-3 xl:w-auto">{copy.score}</th>
                   <th scope="col" className="hidden px-3 py-3 font-semibold xl:table-cell">{copy.rankingBasis}</th>
                   <th scope="col" className="hidden px-3 py-3 font-semibold xl:table-cell">{copy.risk}</th>
-                  <th scope="col" className={`${showSelection ? 'w-[52px] sm:w-auto' : 'w-[25%]'} px-1.5 py-3 font-semibold sm:px-3 xl:w-auto`}>{copy.details}</th>
+                  <th scope="col" className={`${showSelection ? 'sm:w-auto' : 'sm:w-[25%]'} w-9 px-1 py-3 font-semibold sm:px-3 xl:w-auto`}>
+                    <span className="sr-only sm:not-sr-only">{copy.details}</span>
+                  </th>
                 </tr>
               </thead>
               <tbody>
@@ -2246,29 +2248,29 @@ const StockScreeningPage: React.FC = () => {
                           </td>
                         ) : null}
                         <td className="hidden px-3 py-3 text-secondary-text xl:table-cell">{item.rank}</td>
-                        <th scope="row" className="px-1.5 py-3 text-left text-foreground [overflow-wrap:anywhere] sm:px-3">
-                          <span id={codeId} className="block font-mono font-semibold">{item.code}</span>
+                        <th scope="row" className="px-1 py-3 text-left text-foreground [overflow-wrap:anywhere] sm:px-3">
+                          <span id={codeId} className="block font-mono text-xs font-semibold sm:text-sm">{item.code}</span>
                           {item.name && item.name !== item.code ? (
                             <span className="mt-1 block text-xs font-normal text-secondary-text">{item.name}</span>
                           ) : null}
                         </th>
                         <td className="hidden px-3 py-3 text-secondary-text xl:table-cell">{item.industry || '—'}</td>
-                        <td className="px-1.5 py-3 text-secondary-text [overflow-wrap:anywhere] sm:px-3">
-                          {formatNumber(item.price)}
+                        <td className="whitespace-nowrap px-1 py-3 text-secondary-text tabular-nums sm:px-3">
+                          <span className="block text-xs sm:text-sm">{formatNumber(item.price)}</span>
                           <span className="mt-1 block text-xs">
                             <span className="sr-only">{copy.change} </span>{formatCandidateChange(item.changePct)}
                           </span>
                         </td>
-                        <td className="whitespace-nowrap px-1.5 py-3 text-xs font-bold tabular-nums text-cyan sm:px-3 sm:text-sm">{formatScore(item.score)}</td>
+                        <td className="whitespace-nowrap px-1 py-3 text-xs font-bold tabular-nums text-cyan sm:px-3 sm:text-sm">{formatScore(item.score)}</td>
                         <td className="hidden px-3 py-3 text-secondary-text xl:table-cell">{factorRanking ? copy.factorRanking : formatScore(item.llmScore)}</td>
                         <td className="hidden px-3 py-3 xl:table-cell">
                           <span className={`rounded-lg px-2.5 py-1 text-xs font-semibold ${getRiskClassName(riskWasSkipped ? undefined : item.riskLevel)}`}>
                             {riskWasSkipped ? copy.riskNotAssessed : getRiskLabel(language, item.riskLevel)}
                           </span>
                         </td>
-                        <td className="px-1 py-1 sm:px-2">
+                        <td className="py-1 sm:px-2">
                           <button
-                            className="min-h-11 min-w-11 rounded-md px-2 text-xs font-semibold text-cyan transition-colors hover:text-foreground focus-visible:outline-2 focus-visible:outline-cyan sm:text-sm"
+                            className="inline-flex min-h-11 w-full min-w-0 items-center justify-center rounded-md text-xs font-semibold text-cyan transition-colors hover:text-foreground focus-visible:outline-2 focus-visible:outline-cyan sm:w-auto sm:min-w-11 sm:px-2 sm:text-sm"
                             type="button"
                             aria-controls={detailId}
                             aria-label={expanded ? copy.collapse : copy.expand}
@@ -2276,7 +2278,7 @@ const StockScreeningPage: React.FC = () => {
                             aria-describedby={codeId}
                             onClick={() => setExpandedCode(expanded ? null : item.code)}
                           >
-                            <span className="sm:hidden">{expanded ? copy.collapse : copy.expandShort}</span>
+                            <ChevronDown className={`h-4 w-4 sm:hidden ${expanded ? 'rotate-180' : ''}`} aria-hidden="true" />
                             <span className="hidden sm:inline">{expanded ? copy.collapse : copy.expand}</span>
                           </button>
                         </td>

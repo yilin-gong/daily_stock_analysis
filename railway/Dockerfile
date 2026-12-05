@@ -166,6 +166,10 @@ PY
 
 FROM dsa-base
 
+# Reap orphaned descendants when scheduled analyses exit or are cancelled.
+RUN apt-get update && apt-get install -y --no-install-recommends tini \
+    && rm -rf /var/lib/apt/lists/*
+
 ENV ENV_FILE=/app/data/runtime.env \
     DATABASE_PATH=/app/data/stock_analysis.db \
     TZ=America/New_York \
@@ -204,4 +208,5 @@ COPY --chown=dsa:dsa web-static/ /app/static/
 RUN ln -s /app/data/codex /home/dsa/.codex
 COPY --chmod=0444 railway_start.py /app/railway_start.py
 
+ENTRYPOINT ["/usr/bin/tini", "-s", "--", "/usr/local/bin/docker-entrypoint.sh"]
 CMD ["python", "/app/railway_start.py"]

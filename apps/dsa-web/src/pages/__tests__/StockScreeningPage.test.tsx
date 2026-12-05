@@ -1550,7 +1550,12 @@ describe('StockScreeningPage', () => {
     const run = { runId: 'saved-us', strategy: 'us_momentum_liquidity', market: 'us', candidateCount: 4 };
     getHistory.mockResolvedValue({ runs: [run] });
     getRun.mockResolvedValue({ ...run, result: {
-      enabled: true, candidateCount: 4, candidates: ['AAPL', 'BRK-B', 'NVDA', '^VIX'].map((code, index) => ({ rank: index + 1, code, name: code, raw: {} })),
+      enabled: true, candidateCount: 4, candidates: [
+        { code: 'AAPL', price: 272.2, changePct: 0.54 },
+        { code: 'BRK-B', price: 1572.55, changePct: -12.34 },
+        { code: 'NVDA', price: 82.79, changePct: 1.25 },
+        { code: '^VIX', price: 21.1, changePct: 0 },
+      ].map((row, index) => ({ ...row, rank: index + 1, name: row.code, raw: {} })),
     } });
     actOnSelection.mockResolvedValueOnce({ runId: 'saved-us', items: [
       { code: 'AAPL', status: 'added' }, { code: 'BRK.B', status: 'already_present' },
@@ -1566,6 +1571,12 @@ describe('StockScreeningPage', () => {
     expect(promote).toBeDisabled();
     expect(queue).toBeDisabled();
     expect(group.getByText(/可能消耗模型额度/)).toBeVisible();
+    const results = within(screen.getByRole('table', { name: '选股结果' }));
+    for (const [price, change] of [['272.20', '+0.54%'], ['1572.55', '-12.34%'], ['82.79', '+1.25%']]) {
+      const quote = results.getByText(price).closest('td') as HTMLTableCellElement;
+      expect(quote).toHaveClass('whitespace-nowrap', 'tabular-nums');
+      expect(within(quote).getByText(change)).toBeVisible();
+    }
     expect(screen.queryByRole('checkbox', { name: '选择 ^VIX' })).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole('checkbox', { name: '选择 AAPL' }));
     fireEvent.click(screen.getByRole('checkbox', { name: '选择 BRK-B' }));

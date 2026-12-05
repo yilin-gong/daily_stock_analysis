@@ -1,14 +1,13 @@
 """Persisted US homepage events, source coverage, and closing refresh regressions."""
 
 from datetime import date, datetime, timedelta
-from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient as HttpClient
 
-from api.deps import get_config_dep, get_database_manager, get_system_config_service
+from api.deps import get_config_dep, get_database_manager
 from api.v1.endpoints import home_attention as endpoint
 from api.v1.schemas.home_attention import HomeAttentionResponse
 from src.config import Config
@@ -218,7 +217,7 @@ def test_home_refresh_includes_early_and_regular_close_then_weekend_rollover(now
     assert due_at == expected
 
 
-def test_api_rejects_inactive_accounts_and_uses_server_watchlist(database, monkeypatch):
+def test_api_rejects_inactive_accounts_and_uses_server_watchlist(database, monkeypatch, tmp_path):
     active = _account(database)
     inactive = _account(database, "MSFT")
     PortfolioService(PortfolioRepository(database)).deactivate_account(inactive)
@@ -226,9 +225,8 @@ def test_api_rejects_inactive_accounts_and_uses_server_watchlist(database, monke
     app = FastAPI()
     app.include_router(endpoint.router, prefix="/api/v1/home")
     app.dependency_overrides[get_database_manager] = lambda: database
-    app.dependency_overrides[get_system_config_service] = lambda: SimpleNamespace(
-        get_config=lambda **_kw: {"items": [{"key": "STOCK_LIST", "value": ""}]},
-    )
+    monkeypatch.setenv("STOCK_LIST", "MSFT")
+    (tmp_path / ".env").write_text("STOCK_LIST=\n", encoding="utf-8")
     app.dependency_overrides[get_config_dep] = lambda: Config()
     with HttpClient(app) as client:
         current = client.get("/api/v1/home/attention", params={"account_id": active})
