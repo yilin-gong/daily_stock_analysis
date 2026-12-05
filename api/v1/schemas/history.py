@@ -11,6 +11,7 @@
 
 from datetime import date, datetime
 from typing import Optional, List, Any, Dict, Literal
+from typing_extensions import NotRequired, TypedDict
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StrictBool, ValidationError, field_serializer, model_validator
 
@@ -32,6 +33,16 @@ class ReportTechnicalChartBar(BaseModel):
     low: float
     close: float
     volume: Optional[float] = None
+    session_break: Optional[bool] = None
+    ema20: Optional[float] = None
+    ema50: Optional[float] = None
+    bb_upper: Optional[float] = None
+    bb_middle: Optional[float] = None
+    bb_lower: Optional[float] = None
+    macd: Optional[float] = None
+    macd_signal: Optional[float] = None
+    macd_histogram: Optional[float] = None
+    volume_sma20: Optional[float] = None
     supertrend: Optional[float] = None
     direction: Optional[ChartDirection] = None
     direction_change: Optional[ChartDirection] = None
@@ -59,6 +70,41 @@ class ReportTechnicalChartMomentum(BaseModel):
     points: List[ReportTechnicalChartMomentumPoint]
 
 
+class ReportTechnicalEmaParameters(TypedDict):
+    periods: List[int]
+    average: Literal["ema_sma_seed"]
+
+
+class ReportTechnicalBollingerParameters(TypedDict):
+    period: int
+    stddev_multiplier: float
+    middle_average: Literal["sma"]
+    stddev: Literal["population"]
+
+
+class ReportTechnicalMacdParameters(TypedDict):
+    fast_period: int
+    slow_period: int
+    signal_period: int
+    average: Literal["ema_sma_seed"]
+    histogram: NotRequired[Literal["dif_minus_dea"]]
+
+
+class ReportTechnicalVolumeSmaParameters(TypedDict):
+    period: int
+    average: Literal["sma"]
+
+
+class ReportTechnicalChartIndicators(TypedDict, total=False):
+    __pydantic_config__ = ConfigDict(extra="allow")
+
+    supertrend: Dict[str, Any]
+    ema: ReportTechnicalEmaParameters
+    bollinger: ReportTechnicalBollingerParameters
+    macd: ReportTechnicalMacdParameters
+    volume_sma: ReportTechnicalVolumeSmaParameters
+
+
 class ReportTechnicalChart(BaseModel):
     report_id: int
     stock_code: str
@@ -72,7 +118,7 @@ class ReportTechnicalChart(BaseModel):
     data_mode: Optional[Literal["report_snapshot", "local_reconstruction", "provider_reconstruction"]] = None
     price_cache: Optional[Literal["saved", "reused"]] = None
     bars: List[ReportTechnicalChartBar] = Field(default_factory=list)
-    indicators: Dict[str, Dict[str, Any]] = Field(default_factory=dict)
+    indicators: ReportTechnicalChartIndicators = Field(default_factory=dict)
     momentum_indicators: Optional[ReportTechnicalChartMomentum] = None
 
 

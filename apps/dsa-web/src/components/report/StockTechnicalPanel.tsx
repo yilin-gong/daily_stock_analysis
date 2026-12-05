@@ -1,9 +1,9 @@
 import { useEffect, useId, useState } from 'react';
-import { ChartCandlestick, Pause, Play, RefreshCw, RotateCcw } from 'lucide-react';
+import { ChartCandlestick, ChevronDown, Pause, Play, RefreshCw, RotateCcw, SlidersHorizontal } from 'lucide-react';
 import type { ReportLanguage } from '../../types/analysis';
 import type { StockTechnicalBar, StockTechnicalChartData, StockTechnicalChartLoadPhase } from '../../types/stockTechnicalChart';
 import { normalizeReportLanguage } from '../../utils/reportLanguage';
-import { StockTechnicalChart, type TechnicalChartGroup } from './StockTechnicalChart';
+import { StockTechnicalChart, type StockTechnicalChartLayers } from './StockTechnicalChart';
 import { STOCK_TECHNICAL_TEXT } from './stockTechnicalText';
 import styles from './StockTechnicalPanel.module.css';
 
@@ -17,10 +17,19 @@ export interface StockTechnicalPanelProps {
 
 const NUMBER_LOCALES = { zh: 'zh-CN', en: 'en-US', ko: 'ko-KR' } as const;
 const GROUPS = ['trend', 'squeeze', 'strength'] as const;
+const DEFAULT_LAYERS: StockTechnicalChartLayers = {
+  trend: true, ema: true, bollinger: false, volume: true, volumeAverage: false, squeeze: false, macd: false, strength: false,
+};
+const LAYER_CHOICES = [
+  { title: 'priceLayers', choices: [['trend', 'band'], ['ema', 'ema'], ['bollinger', 'bollinger']] },
+  { title: 'volume', choices: [['volumeAverage', 'volumeAverage']] },
+  { title: 'subplots', choices: [['squeeze', 'squeeze'], ['macd', 'macd'], ['strength', 'strength']] },
+] as const;
 const PLAYBACK_STEP_MS = 900;
 const DATE_NAVIGATION_KEYS = new Set(['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End', 'PageUp', 'PageDown']);
 type Text = (typeof STOCK_TECHNICAL_TEXT)[ReportLanguage];
 type Playback = { reportId: number; date: string; playing: boolean };
+type Reading = { label: string; value: string; direction?: 'bullish' | 'bearish' | 'neutral' };
 
 function dayTimestamp(date: string | null | undefined) {
   if (!date || !/^\d{4}-\d{2}-\d{2}$/.test(date)) return NaN;
@@ -57,22 +66,29 @@ function signalEvents(bar: StockTechnicalBar) {
   return events;
 }
 
-function indicatorLegend(group: TechnicalChartGroup, text: Text) {
-  if (group === 'trend') return [
-    { icon: 'band-up', label: `${text.band} · ${text.bullish}` }, { icon: 'band-down', label: text.bearish }, { icon: 'flip', label: text.flip },
-    { icon: 'confirmed', label: text.confirmed }, { icon: 'knn', label: text.knnStart },
+function indicatorLegend(layers: StockTechnicalChartLayers, text: Text) {
+  return [
+    ...(layers.trend ? [
+      { icon: 'band-up', label: `${text.band} · ${text.bullish}` }, { icon: 'band-down', label: text.bearish },
+      { icon: 'flip', label: text.flip }, { icon: 'confirmed', label: text.confirmed }, { icon: 'knn', label: text.knnStart },
+    ] : []),
+    ...(layers.ema ? [{ icon: 'ema20', label: text.ema20 }, { icon: 'ema50', label: text.ema50 }] : []),
+    ...(layers.bollinger ? [{ icon: 'bollinger', label: text.bollinger }] : []),
+    ...(layers.volumeAverage ? [{ icon: 'volumeAverage', label: text.volumeAverage }] : []),
+    ...(layers.squeeze ? [
+      { icon: 'above', label: text.aboveZero }, { icon: 'below', label: text.belowZero },
+      { icon: 'squeeze', label: text.squeezeOn }, { icon: 'off', label: text.squeezeOff }, { icon: 'release', label: text.release },
+    ] : []),
+    ...(layers.macd ? [
+      { icon: 'macd', label: text.macdLine }, { icon: 'signal', label: text.macdSignal }, { icon: 'macdHistogram', label: text.macdHistogram },
+    ] : []),
+    ...(layers.strength ? [{ icon: 'band', label: text.tsi }, { icon: 'signal', label: text.tsiSignal }, { icon: 'guide', label: text.reference }] : []),
   ];
-  if (group === 'squeeze') return [
-    { icon: 'above', label: text.aboveZero }, { icon: 'below', label: text.belowZero },
-    { icon: 'squeeze', label: text.squeezeOn }, { icon: 'off', label: text.squeezeOff }, { icon: 'release', label: text.release },
-  ];
-  return [{ icon: 'band', label: text.tsi }, { icon: 'signal', label: text.tsiSignal }, { icon: 'guide', label: text.reference }];
 }
 
 export function StockTechnicalPanel({ stockCode, data, phase, onRetry, language }: StockTechnicalPanelProps) {
   const id = useId();
-  const [group, setGroup] = useState<TechnicalChartGroup>('trend');
-  const [showVolume, setShowVolume] = useState(true);
+  const [layers, setLayers] = useState<StockTechnicalChartLayers>(DEFAULT_LAYERS);
   const [playback, setPlayback] = useState<Playback | null>(null);
   const reportLanguage = normalizeReportLanguage(language);
   const text = STOCK_TECHNICAL_TEXT[reportLanguage];
@@ -110,6 +126,7 @@ export function StockTechnicalPanel({ stockCode, data, phase, onRetry, language 
   const volumeFormatter = new Intl.NumberFormat(locale, { maximumFractionDigits: 0 });
   const formatPrice = (value: number) => priceFormatter.format(value);
   const formatPoint = (value: number | null | undefined) => typeof value === 'number' && Number.isFinite(value) ? formatPrice(value) : '—';
+  const formatVolume = (value: number | null | undefined) => typeof value === 'number' && Number.isFinite(value) ? volumeFormatter.format(value) : '—';
   const labelDate = (date: string) => dateFormatter.format(dayTimestamp(date));
   const market = data?.market?.trim().toUpperCase();
   const currency = market === 'US' ? 'USD' : null;
@@ -118,14 +135,29 @@ export function StockTechnicalPanel({ stockCode, data, phase, onRetry, language 
   const provenance = data?.dataMode ? provenanceByMode[data.dataMode] : undefined;
   const reason = data?.reason && Object.hasOwn(text.reasons, data.reason) ? text.reasons[data.reason as keyof Text['reasons']] : null;
   const hasVolume = bars.some(({ volume }) => volume !== null && Number.isFinite(volume) && volume >= 0);
+  const hasAverageVolume = bars.some(({ volumeSma20 }) => typeof volumeSma20 === 'number' && Number.isFinite(volumeSma20));
+  const showVolume = layers.volume && (hasVolume || (layers.volumeAverage && hasAverageVolume));
   const pointsByDate = new Map((data?.momentumIndicators?.points ?? []).map((point) => [point.date, point]));
   const momentum = bars.map(({ date }) => pointsByDate.get(date));
   const activePoint = selected ? pointsByDate.get(selected.date) : undefined;
-  const recentEvents = group === 'trend'
+  const recentEvents = layers.trend
     ? bars.flatMap((bar) => signalEvents(bar).map((event) => ({ ...event, date: bar.date }))).slice(-4).reverse()
     : [];
   const params = data?.indicators?.supertrend;
+  const overlayParams = data?.indicators;
   const groupParams = data?.momentumIndicators?.parameters;
+  const activePreset = !layers.macd && GROUPS.find((name) => layers[name] && GROUPS.every((other) => other === name || !layers[other]));
+  const applyPreset = (name: (typeof GROUPS)[number]) => {
+    setLayers((current) => ({ ...current, trend: name === 'trend', squeeze: name === 'squeeze', strength: name === 'strength', macd: false }));
+  };
+  const toggleLayer = (name: keyof StockTechnicalChartLayers, checked: boolean) => {
+    setLayers((current) => ({
+      ...current,
+      [name]: checked,
+      ...(name === 'volumeAverage' && checked ? { volume: true } : {}),
+      ...(name === 'volume' && !checked ? { volumeAverage: false } : {}),
+    }));
+  };
   const selectDate = (date: string) => {
     if (reportId !== undefined) setPlayback({ reportId, date, playing: false });
   };
@@ -144,10 +176,37 @@ export function StockTechnicalPanel({ stockCode, data, phase, onRetry, language 
     : selected?.aiLabel === 'neutral' ? text.knnNeutral : '—';
   const squeezeState = activePoint?.squeezeState === 'on' ? text.squeezeOn : activePoint?.squeezeState === 'off' ? text.squeezeOff
     : activePoint?.squeezeState === 'neutral' ? text.squeezeNeutral : '—';
-  const trendReady = Boolean(selected && (selected.supertrend != null || selected.aiLabel));
-  const squeezeReady = Boolean(activePoint && (activePoint.momentum != null || activePoint.squeezeState));
-  const strengthReady = Boolean(activePoint && (activePoint.tsi != null || activePoint.tsiSignal != null || activePoint.rsi != null));
-  const hasSelectedIndicator = group === 'trend' ? trendReady : group === 'squeeze' ? squeezeReady : strengthReady;
+  const legend = indicatorLegend(layers, text);
+  const readings: { title: string; values: Reading[] }[] = [
+    { title: text.priceLayers, values: [
+      ...(layers.trend && selected ? [
+        { label: text.band, value: formatPoint(selected.supertrend) },
+        { label: text.direction, value: selected.direction ? text[selected.direction] : '—', direction: selected.direction ?? undefined },
+        { label: text.knn, value: knnLabel, direction: selected.aiLabel ?? undefined },
+        ...signalEvents(selected).map((event) => ({ label: text[event.type], value: text[event.direction], direction: event.direction })),
+      ] : []),
+      ...(layers.ema ? [{ label: text.ema20, value: formatPoint(selected?.ema20) }, { label: text.ema50, value: formatPoint(selected?.ema50) }] : []),
+      ...(layers.bollinger ? [
+        { label: text.bbUpper, value: formatPoint(selected?.bbUpper) }, { label: text.bbMiddle, value: formatPoint(selected?.bbMiddle) },
+        { label: text.bbLower, value: formatPoint(selected?.bbLower) },
+      ] : []),
+    ] },
+    { title: text.volume, values: layers.volumeAverage ? [{ label: text.volumeAverage, value: formatVolume(selected?.volumeSma20) }] : [] },
+    { title: text.squeeze, values: layers.squeeze ? [
+      { label: text.momentum, value: formatPoint(activePoint?.momentum) },
+      { label: text.squeezeState, value: activePoint?.squeezeReleased ? text.release : squeezeState },
+    ] : [] },
+    { title: text.macd, values: layers.macd ? [
+      { label: text.macdLine, value: formatPoint(selected?.macd) }, { label: text.macdSignal, value: formatPoint(selected?.macdSignal) },
+      { label: text.macdHistogram, value: formatPoint(selected?.macdHistogram) },
+    ] : [] },
+    { title: text.strength, values: layers.strength ? [
+      { label: text.tsi, value: formatPoint(activePoint?.tsi) }, { label: text.tsiSignal, value: formatPoint(activePoint?.tsiSignal) },
+      { label: text.rsi, value: formatPoint(activePoint?.rsi) },
+    ] : [] },
+  ];
+  const shownReadings = readings.filter(({ values }) => values.length > 0);
+  const hasSelectedIndicator = shownReadings.some(({ values }) => values.some(({ value }) => value !== '—'));
   const providerPending = data?.reason === 'provider_pending';
   const retry = <button type="button" className={styles.retry} onClick={() => { if (selectedDate) selectDate(selectedDate); onRetry(); }}><RefreshCw size={14} aria-hidden="true" />{text.retry}</button>;
 
@@ -192,23 +251,31 @@ export function StockTechnicalPanel({ stockCode, data, phase, onRetry, language 
           <div className={styles.controls}>
             <div className={styles.groups} role="group" aria-label={text.indicators}>
               {GROUPS.map((item) => (
-                <button key={item} type="button" onClick={() => setGroup(item)} aria-pressed={group === item}>{text[item]}</button>
+                <button key={item} type="button" onClick={() => applyPreset(item)} aria-pressed={activePreset === item}>{text[item]}</button>
               ))}
             </div>
-            {hasVolume && <label className={styles.volumeControl}><input type="checkbox" checked={showVolume} onChange={(event) => setShowVolume(event.target.checked)} />{text.volume}</label>}
+            {(hasVolume || hasAverageVolume) && <label className={styles.volumeControl}><input type="checkbox" checked={layers.volume} onChange={(event) => toggleLayer('volume', event.target.checked)} />{text.volume}</label>}
           </div>
-          <ul className={styles.legend} aria-label={text.indicators}>
-            {indicatorLegend(group, text).map(({ icon, label }) => (
-              <li key={icon}><span data-legend={icon} aria-hidden="true" />{label}</li>
-            ))}
-          </ul>
-          <StockTechnicalChart
-            bars={bars} index={selectedIndex} chooseBar={selectBar} group={group} showVolume={showVolume && hasVolume} momentum={momentum}
-            priceAxis={(value) => value >= 1000 ? compactFormatter.format(value) : formatPrice(value)}
-            dateAxis={(date) => axisDateFormatter.format(dayTimestamp(date))}
-            labels={{ price: `${stockCode} ${text.chart}`, volume: text.volume, squeeze: text.squeeze, tsi: text.tsi, rsi: text.rsi }}
-          />
-
+          <details className={styles.combination} data-testid="stock-technical-combination">
+            <summary><SlidersHorizontal size={15} aria-hidden="true" />{text.combination}<ChevronDown size={15} aria-hidden="true" /></summary>
+            <div className={styles.layerOptions}>
+              {LAYER_CHOICES.map(({ title, choices }) => (
+                <fieldset key={title}>
+                  <legend>{text[title]}</legend>
+                  {choices.map(([name, label]) => (
+                    <label key={name}>
+                      <input type="checkbox" checked={layers[name]} onChange={(event) => toggleLayer(name, event.target.checked)} />
+                      {text[label]}
+                    </label>
+                  ))}
+                </fieldset>
+              ))}
+              <button type="button" className={styles.resetLayers} onClick={() => setLayers(DEFAULT_LAYERS)}>{text.resetLayers}</button>
+            </div>
+          </details>
+          {legend.length > 0 && <ul className={styles.legend} aria-label={text.indicators}>
+            {legend.map(({ icon, label }) => <li key={label}><span data-legend={icon} aria-hidden="true" />{label}</li>)}
+          </ul>}
           {timeline.length > 1 && <div className={styles.dateControl}>
             <button type="button" className={styles.playback} data-testid="stock-technical-playback" disabled={!canPlay} onClick={togglePlayback}>
               <PlaybackIcon size={15} aria-hidden="true" />{playing ? text.pause : replay ? text.replay : text.play}
@@ -220,40 +287,31 @@ export function StockTechnicalPanel({ stockCode, data, phase, onRetry, language 
               onKeyDown={(event) => { if (DATE_NAVIGATION_KEYS.has(event.key)) selectDate(selected.date); }}
               onChange={(event) => selectBar(event.target.valueAsNumber)} />
           </div>}
+          <StockTechnicalChart
+            bars={bars} index={selectedIndex} chooseBar={selectBar} layers={{ ...layers, volume: showVolume }} momentum={momentum}
+            priceAxis={(value) => value >= 1000 ? compactFormatter.format(value) : formatPrice(value)}
+            dateAxis={(date) => axisDateFormatter.format(dayTimestamp(date))}
+            labels={{
+              price: `${stockCode} ${text.chart}`, volume: text.volume, squeeze: text.squeeze, tsi: text.tsi, rsi: text.rsi,
+              ema20: text.ema20, ema50: text.ema50, bollinger: text.bollinger, volumeAverage: text.volumeAverage,
+              macd: text.macd, macdSignal: text.macdSignal, macdHistogram: text.macdHistogram,
+            }}
+          />
           <div className={styles.readout} role="group" aria-label={text.values}>
             <time dateTime={selected.date} className={styles.activeDate}>{labelDate(selected.date)}</time>
             <dl className={styles.prices}>
               {[
                 { label: text.open, value: formatPrice(selected.open) }, { label: text.high, value: formatPrice(selected.high) },
                 { label: text.low, value: formatPrice(selected.low) }, { label: text.close, value: formatPrice(selected.close) },
-                ...(showVolume && hasVolume ? [{ label: text.volume, value: selected.volume !== null ? volumeFormatter.format(selected.volume) : '—' }] : []),
+                ...(showVolume ? [{ label: text.volume, value: formatVolume(selected.volume) }] : []),
               ].map(({ label, value }) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}
             </dl>
-            {hasSelectedIndicator ? (
-              <dl className={styles.indicatorValues} aria-label={text[group]}>
-                {group === 'trend' && (
-                  <>
-                    <div><dt>{text.band}</dt><dd>{formatPoint(selected.supertrend)}</dd></div>
-                    <div><dt>{text.direction}</dt><dd data-direction={selected.direction ?? undefined}>{selected.direction ? text[selected.direction] : '—'}</dd></div>
-                    <div><dt>{text.knn}</dt><dd data-direction={selected.aiLabel ?? undefined}>{knnLabel}</dd></div>
-                    {signalEvents(selected).map((event) => <div key={event.type}><dt>{text[event.type]}</dt><dd data-direction={event.direction}>{text[event.direction]}</dd></div>)}
-                  </>
-                )}
-                {group === 'squeeze' && (
-                  <>
-                    <div><dt>{text.momentum}</dt><dd>{formatPoint(activePoint?.momentum)}</dd></div>
-                    <div><dt>{text.squeezeState}</dt><dd>{activePoint?.squeezeReleased ? text.release : squeezeState}</dd></div>
-                  </>
-                )}
-                {group === 'strength' && (
-                  <>
-                    <div><dt>{text.tsi}</dt><dd>{formatPoint(activePoint?.tsi)}</dd></div>
-                    <div><dt>{text.tsiSignal}</dt><dd>{formatPoint(activePoint?.tsiSignal)}</dd></div>
-                    <div><dt>{text.rsi}</dt><dd>{formatPoint(activePoint?.rsi)}</dd></div>
-                  </>
-                )}
+            {shownReadings.map(({ title, values }) => (
+              <dl key={title} className={styles.indicatorValues} aria-label={title}>
+                {values.map(({ label, value, direction }) => <div key={label}><dt>{label}</dt><dd data-direction={direction} aria-label={value === '—' ? text.missingValue : undefined}>{value}</dd></div>)}
               </dl>
-            ) : <p className={styles.warmup}>{text.warmup}</p>}
+            ))}
+            {shownReadings.length > 0 && !hasSelectedIndicator && <p className={styles.warmup}>{text.warmup}</p>}
           </div>
 
           {recentEvents.length > 0 && <div className={styles.events}>
@@ -270,6 +328,10 @@ export function StockTechnicalPanel({ stockCode, data, phase, onRetry, language 
           <details className={styles.settings}>
             <summary>{text.settings}</summary>
             {params && <p><strong>{text.band}</strong> · {text.length} {params.length} · {text.factor} {params.factor} · {text.average} {params.movingAverage} · {text.neighbors} {params.neighbors} · {text.dataPoints} {params.dataPoints} · {text.priceLength} {params.priceLength} · {text.predictionLength} {params.predictionLength}</p>}
+            {overlayParams?.ema && <p><strong>EMA</strong> · {text.length} {overlayParams.ema.periods.join(' / ')}</p>}
+            {(overlayParams?.bollinger || layers.bollinger) && <p>{text.bandMethod(overlayParams?.bollinger?.period ?? 20, overlayParams?.bollinger?.stddevMultiplier ?? 2)}</p>}
+            {overlayParams?.volumeSma && <p><strong>{text.volumeAverage}</strong> · SMA {overlayParams.volumeSma.period}</p>}
+            {(overlayParams?.macd || layers.macd) && <p>{text.macdMethod(overlayParams?.macd?.fastPeriod ?? 12, overlayParams?.macd?.slowPeriod ?? 26, overlayParams?.macd?.signalPeriod ?? 9)}</p>}
             {groupParams && (
               <>
                 <p><strong>{text.squeeze}</strong> · BB {groupParams.squeeze.bbLength} × {groupParams.squeeze.bbStddevMultiplier} · KC {groupParams.squeeze.kcLength} × {groupParams.squeeze.kcTrueRangeMultiplier} · {text.momentum} {groupParams.momentum.length}</p>

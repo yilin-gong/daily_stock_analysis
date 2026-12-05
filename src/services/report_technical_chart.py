@@ -47,6 +47,11 @@ _SUPERTREND = {
     "price_length": 20, "prediction_length": 100, "moving_average": "WMA",
 }
 _FIELDS = ("date", "open", "high", "low", "close", "volume")
+_OVERLAY_FIELDS = (
+    "ema20", "ema50", "bb_upper", "bb_middle", "bb_lower",
+    "macd", "macd_signal", "macd_histogram", "volume_sma20",
+)
+_OVERLAY_PARAMETERS = ("ema", "bollinger", "macd", "volume_sma")
 
 
 @dataclass(frozen=True)
@@ -554,11 +559,35 @@ def _indicators(bars: list[dict[str, Any]], sessions: tuple[date, ...], limit: i
     from src.services.report_momentum_indicators import build_momentum_indicators
     from src.services.volume_supertrend import calculate_volume_supertrend
 
-    points = calculate_volume_supertrend(bars, expected_dates=sessions, **_SUPERTREND)
+    trend_points = calculate_volume_supertrend(bars, expected_dates=sessions, **_SUPERTREND)
     momentum = build_momentum_indicators(bars, expected_dates=sessions)
+    parameters = dict(momentum["parameters"])
+    indicators = {"supertrend": _SUPERTREND}
+    for name in _OVERLAY_PARAMETERS:
+        if name in parameters:
+            indicators[name] = parameters.pop(name)
+
+    session_indices = {day.isoformat(): index for index, day in enumerate(sessions)}
+    chart_bars = []
+    previous_index = None
+    for bar, trend, point in zip(bars, trend_points, momentum["points"], strict=True):
+        index = session_indices[bar["date"]]
+        chart_bars.append({
+            **bar, **trend, **{name: point.get(name) for name in _OVERLAY_FIELDS},
+            "session_break": previous_index is not None and index > previous_index + 1,
+        })
+        previous_index = index
+
     return {
-        "bars": [{**bar, **point} for bar, point in zip(bars[-limit:], points[-limit:])],
-        "momentum_indicators": {**momentum, "points": momentum["points"][-limit:]},
+        "bars": chart_bars[-limit:],
+        "indicators": indicators,
+        "momentum_indicators": {
+            "parameters": parameters,
+            "points": [
+                {name: value for name, value in point.items() if name not in _OVERLAY_FIELDS}
+                for point in momentum["points"][-limit:]
+            ],
+        },
     }
 
 

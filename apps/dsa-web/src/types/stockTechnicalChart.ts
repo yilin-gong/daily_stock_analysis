@@ -9,6 +9,16 @@ export interface StockTechnicalBar {
   low: number;
   close: number;
   volume: number | null;
+  sessionBreak?: boolean | null;
+  ema20?: number | null;
+  ema50?: number | null;
+  bbUpper?: number | null;
+  bbMiddle?: number | null;
+  bbLower?: number | null;
+  macd?: number | null;
+  macdSignal?: number | null;
+  macdHistogram?: number | null;
+  volumeSma20?: number | null;
   supertrend: number | null;
   direction: TrendDirection | null;
   directionChange: TrendDirection | null;
@@ -54,6 +64,16 @@ export interface StockTechnicalChartData {
   bars: StockTechnicalBar[];
   indicators: {
     supertrend: { length: number; factor: number; neighbors: number; dataPoints: number; priceLength: number; predictionLength: number; movingAverage: 'WMA' };
+    ema?: { periods: number[]; average: 'ema_sma_seed' };
+    bollinger?: { period: number; stddevMultiplier: number; middleAverage: 'sma'; stddev: 'population' };
+    macd?: {
+      fastPeriod: number;
+      slowPeriod: number;
+      signalPeriod: number;
+      average: 'ema_sma_seed';
+      histogram?: 'dif_minus_dea';
+    };
+    volumeSma?: { period: number; average: 'sma' };
   };
   momentumIndicators?: StockTechnicalMomentumIndicators | null;
 }

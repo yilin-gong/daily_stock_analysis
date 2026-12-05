@@ -11877,12 +11877,7 @@
             "title": "Bars"
           },
           "indicators": {
-            "additionalProperties": {
-              "additionalProperties": true,
-              "type": "object"
-            },
-            "type": "object",
-            "title": "Indicators"
+            "$ref": "#/components/schemas/ReportTechnicalChartIndicators"
           },
           "momentum_indicators": {
             "anyOf": [
@@ -11936,6 +11931,116 @@
               }
             ],
             "title": "Volume"
+          },
+          "session_break": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Session Break"
+          },
+          "ema20": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ema20"
+          },
+          "ema50": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ema50"
+          },
+          "bb_upper": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Bb Upper"
+          },
+          "bb_middle": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Bb Middle"
+          },
+          "bb_lower": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Bb Lower"
+          },
+          "macd": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Macd"
+          },
+          "macd_signal": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Macd Signal"
+          },
+          "macd_histogram": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Macd Histogram"
+          },
+          "volume_sma20": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Volume Sma20"
           },
           "supertrend": {
             "anyOf": [
@@ -12173,6 +12278,139 @@
           "date"
         ],
         "title": "ReportTechnicalChartMomentumPoint"
+      },
+      "ReportTechnicalChartIndicators": {
+        "properties": {
+          "supertrend": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Supertrend"
+          },
+          "ema": {
+            "$ref": "#/components/schemas/ReportTechnicalEmaParameters"
+          },
+          "bollinger": {
+            "$ref": "#/components/schemas/ReportTechnicalBollingerParameters"
+          },
+          "macd": {
+            "$ref": "#/components/schemas/ReportTechnicalMacdParameters"
+          },
+          "volume_sma": {
+            "$ref": "#/components/schemas/ReportTechnicalVolumeSmaParameters"
+          }
+        },
+        "additionalProperties": true,
+        "type": "object",
+        "title": "ReportTechnicalChartIndicators"
+      },
+      "ReportTechnicalVolumeSmaParameters": {
+        "properties": {
+          "period": {
+            "type": "integer",
+            "title": "Period"
+          },
+          "average": {
+            "type": "string",
+            "const": "sma",
+            "title": "Average"
+          }
+        },
+        "additionalProperties": true,
+        "type": "object",
+        "required": [
+          "period",
+          "average"
+        ],
+        "title": "ReportTechnicalVolumeSmaParameters"
+      },
+      "ReportTechnicalMacdParameters": {
+        "properties": {
+          "fast_period": {
+            "type": "integer",
+            "title": "Fast Period"
+          },
+          "slow_period": {
+            "type": "integer",
+            "title": "Slow Period"
+          },
+          "signal_period": {
+            "type": "integer",
+            "title": "Signal Period"
+          },
+          "average": {
+            "type": "string",
+            "const": "ema_sma_seed",
+            "title": "Average"
+          },
+          "histogram": {
+            "type": "string",
+            "const": "dif_minus_dea",
+            "title": "Histogram"
+          }
+        },
+        "additionalProperties": true,
+        "type": "object",
+        "required": [
+          "fast_period",
+          "slow_period",
+          "signal_period",
+          "average"
+        ],
+        "title": "ReportTechnicalMacdParameters"
+      },
+      "ReportTechnicalBollingerParameters": {
+        "properties": {
+          "period": {
+            "type": "integer",
+            "title": "Period"
+          },
+          "stddev_multiplier": {
+            "type": "number",
+            "title": "Stddev Multiplier"
+          },
+          "middle_average": {
+            "type": "string",
+            "const": "sma",
+            "title": "Middle Average"
+          },
+          "stddev": {
+            "type": "string",
+            "const": "population",
+            "title": "Stddev"
+          }
+        },
+        "additionalProperties": true,
+        "type": "object",
+        "required": [
+          "period",
+          "stddev_multiplier",
+          "middle_average",
+          "stddev"
+        ],
+        "title": "ReportTechnicalBollingerParameters"
+      },
+      "ReportTechnicalEmaParameters": {
+        "properties": {
+          "periods": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array",
+            "title": "Periods"
+          },
+          "average": {
+            "type": "string",
+            "const": "ema_sma_seed",
+            "title": "Average"
+          }
+        },
+        "additionalProperties": true,
+        "type": "object",
+        "required": [
+          "periods",
+          "average"
+        ],
+        "title": "ReportTechnicalEmaParameters"
       }
     },
     "securitySchemes": {

@@ -1,8 +1,18 @@
 import { useEffect, useRef, useState, type PointerEvent } from 'react';
 import type { StockTechnicalBar, StockTechnicalMomentumPoint } from '../../types/stockTechnicalChart';
 import styles from './StockTechnicalPanel.module.css';
+import layersCss from './StockTechnicalLayers.module.css';
 
-export type TechnicalChartGroup = 'trend' | 'squeeze' | 'strength';
+export interface StockTechnicalChartLayers {
+  trend: boolean;
+  ema: boolean;
+  bollinger: boolean;
+  volume: boolean;
+  volumeAverage: boolean;
+  squeeze: boolean;
+  macd: boolean;
+  strength: boolean;
+}
 
 function useChartWidth() {
   const container = useRef<HTMLDivElement>(null);
@@ -27,58 +37,204 @@ function scaleFrom(low: number, high: number, top: number, bottom: number) {
   return (value: number) => bottom - (value - low) / range * (bottom - top);
 }
 
-function lineSegments(values: (number | null | undefined)[], x: (i: number) => number, y: (value: number) => number) {
-  const segments: { index: number; path: string; length: number }[] = [];
-  let current: typeof segments[number] | undefined;
+function finite(value: number | null | undefined): value is number {
+  return typeof value === 'number' && Number.isFinite(value);
+}
+
+function contiguous<T>(values: readonly (T | null | undefined)[], breaks: readonly boolean[]) {
+  const segments: { start: number; values: T[] }[] = [];
+  let current: (typeof segments)[number] | undefined;
   values.forEach((value, index) => {
-    if (typeof value !== 'number' || !Number.isFinite(value)) {
+    if (breaks[index]) current = undefined;
+    if (value == null) {
       current = undefined;
-    } else if (current) {
-      current.path += `L${x(index)},${y(value)}`;
-      current.length += 1;
-    } else {
-      current = { index, path: `M${x(index)},${y(value)}`, length: 1 };
+      return;
+    }
+    if (!current) {
+      current = { start: index, values: [] };
       segments.push(current);
     }
+    current.values.push(value);
   });
   return segments;
+}
+
+type AxisFormat = (value: number) => string;
+type NumberSeries = (number | null | undefined)[];
+
+type OverlayName = 'ema20' | 'ema50' | 'bbUpper' | 'bbMiddle' | 'bbLower'
+  | 'volumeSma20' | 'macd' | 'macdSignal' | 'macdHistogram';
+
+interface PlotGeometry {
+  width: number;
+  left: number;
+  right: number;
+  index: number;
+  slot: number;
+  x: (index: number) => number;
+  breaks: readonly boolean[];
+}
+
+function PlotLine({ values, plot, y, overlay, label, direction, comparison }: {
+  values: NumberSeries;
+  plot: PlotGeometry;
+  y: (value: number) => number;
+  overlay?: OverlayName;
+  label?: string;
+  direction?: 'bullish' | 'bearish';
+  comparison?: boolean;
+}) {
+  const segments = contiguous(values.map((value) => finite(value) ? value : null), plot.breaks);
+  if (!segments.length) return null;
+  const line = overlay ? layersCss.line : direction ? styles.trendLine : styles.oscillator;
+  const dot = overlay ? layersCss.dot : direction ? styles.trendDot : styles.oscillatorDot;
+  return (
+    <g className={overlay ? layersCss.overlay : undefined} data-overlay={overlay} data-direction={direction} aria-label={label}>
+      {segments.map(({ start, values: segment }) => segment.length > 1 ? (
+        <path key={start} className={line} data-comparison={comparison} d={segment.map((value, i) => (
+          `${i === 0 ? 'M' : 'L'}${plot.x(start + i)},${y(value)}`
+        )).join('')} />
+      ) : <circle key={start} className={dot} data-comparison={comparison} cx={plot.x(start)} cy={y(segment[0])} r={direction ? 2 : 1.9} />)}
+    </g>
+  );
+}
+
+function BollingerBand({ upper, lower, plot, y }: {
+  upper: NumberSeries;
+  lower: NumberSeries;
+  plot: PlotGeometry;
+  y: (value: number) => number;
+}) {
+  const bounds = upper.map((value, i) => {
+    const low = lower[i];
+    return finite(value) && finite(low) && low <= value ? { upper: value, lower: low } : null;
+  });
+  return contiguous(bounds, plot.breaks).filter(({ values }) => values.length > 1).map(({ start, values }) => {
+    const ceiling = values.map((value, i) => `${i === 0 ? 'M' : 'L'}${plot.x(start + i)},${y(value.upper)}`);
+    const floor = values.map((value, i) => `L${plot.x(start + i)},${y(value.lower)}`).reverse();
+    return <path key={start} data-band="bollinger" className={layersCss.band} d={`${ceiling.join('')}${floor.join('')}Z`} />;
+  });
+}
+
+function TimeProjection({ plot, top, bottom }: { plot: PlotGeometry; top: number; bottom: number }) {
+  return (
+    <>
+      {plot.breaks.map((hasGap, i) => hasGap && i > 0 ? (
+        <line key={i} className={layersCss.gap} data-session-gap="true" x1={plot.x(i) - plot.slot / 2} x2={plot.x(i) - plot.slot / 2} y1={top} y2={bottom} />
+      ) : null)}
+      <line className={styles.cursor} data-chart-cursor="true" x1={plot.x(plot.index)} x2={plot.x(plot.index)} y1={top} y2={bottom} />
+    </>
+  );
+}
+
+function ScaleGuides({ ticks, y, plot, format }: { ticks: number[]; y: (value: number) => number; plot: PlotGeometry; format: AxisFormat }) {
+  return ticks.map((value) => (
+    <g key={value}>
+      <line className={styles.gridLine} x1={plot.left} x2={plot.right} y1={y(value)} y2={y(value)} />
+      <text className={styles.axis} data-axis-value={value} x={plot.right + 4} y={y(value) + 3}>{format(value)}</text>
+    </g>
+  ));
+}
+
+function TrendMarkers({ bars, plot, y, top, bottom }: {
+  bars: StockTechnicalBar[];
+  plot: PlotGeometry;
+  y: (value: number) => number;
+  top: number;
+  bottom: number;
+}) {
+  const halfWidth = Math.min(4, plot.slot * .34);
+  const radius = Math.min(2.7, plot.slot * .23);
+  const padding = Math.max(halfWidth + 2, 4);
+  return bars.map((bar, i) => {
+    const flip = bar.aiSignal ?? bar.directionChange;
+    const aiStart = bar.aiTrendStart;
+    if (!flip && !aiStart) return null;
+    const center = plot.x(i);
+    const directionY = (side: 'bullish' | 'bearish', offset: number) => side === 'bullish'
+      ? Math.min(bottom + 11, y(bar.low) + offset) : Math.max(top - 8, y(bar.high) - offset);
+    const flipY = flip ? directionY(flip, padding) : 0;
+    const flipSize = flip === 'bullish' ? -halfWidth : halfWidth;
+    return (
+      <g key={bar.date}>
+        {flip && <path className={styles.flip} data-direction={flip} data-signal={bar.aiSignal ? 'confirmed' : 'flip'} d={`M${center},${flipY + flipSize}l-${halfWidth},${-flipSize * 2}h${halfWidth * 2}Z`} />}
+        {aiStart && <circle className={styles.aiStart} data-direction={aiStart} data-signal="knn-start" cx={center} cy={directionY(aiStart, padding + (flip === aiStart ? halfWidth + radius + 2 : 0))} r={radius} />}
+      </g>
+    );
+  });
+}
+
+interface ChartLabels {
+  price: string;
+  volume: string;
+  squeeze: string;
+  tsi: string;
+  rsi: string;
+  ema20: string;
+  ema50: string;
+  bollinger: string;
+  volumeAverage: string;
+  macd: string;
+  macdSignal: string;
+  macdHistogram: string;
 }
 
 interface StockTechnicalChartProps {
   bars: StockTechnicalBar[];
   index: number;
   chooseBar: (index: number) => void;
-  group: TechnicalChartGroup;
-  showVolume: boolean;
+  layers: Readonly<StockTechnicalChartLayers>;
   momentum: (StockTechnicalMomentumPoint | undefined)[];
-  priceAxis: (value: number) => string;
+  priceAxis: AxisFormat;
   dateAxis: (date: string) => string;
-  labels: { price: string; volume: string; squeeze: string; tsi: string; rsi: string };
+  labels: ChartLabels;
 }
 
-export function StockTechnicalChart({ bars, index, chooseBar, group, showVolume, momentum, priceAxis, dateAxis, labels }: StockTechnicalChartProps) {
+export function StockTechnicalChart({ bars, index, chooseBar, layers, momentum, priceAxis, dateAxis, labels }: StockTechnicalChartProps) {
   const { container, width } = useChartWidth();
+  if (!bars.length) return null;
+
   const left = 9;
-  const right = width - 49;
+  const right = width - 55;
   const slot = (right - left) / bars.length;
-  const x = (i: number) => left + slot * (i + 0.5);
-  const bodyWidth = Math.min(15, Math.max(1.25, slot * 0.65));
-  const chartBottom = showVolume ? 248 : 203;
-  const priceTop = 14;
-  const priceBottom = 185;
-  const volumeTop = priceBottom + 17;
-  const volumeBottom = chartBottom - 16;
-  const showTrend = group === 'trend';
-  const prices = bars.flatMap((bar) => [bar.low, bar.high, ...(showTrend && Number.isFinite(bar.supertrend) && bar.supertrend !== null ? [bar.supertrend] : [])]);
+  const x = (i: number) => left + slot * (i + .5);
+  const plot: PlotGeometry = { width, left, right, index, slot, x, breaks: bars.map((bar) => bar.sessionBreak === true) };
+  const visibleMomentum = bars.map((bar, i) => momentum[i]?.date === bar.date ? momentum[i] : undefined);
+  const overlayValues = (field: OverlayName) => bars.map((bar) => bar[field]);
+  const ema20 = layers.ema ? overlayValues('ema20') : [];
+  const ema50 = layers.ema ? overlayValues('ema50') : [];
+  const bbUpper = layers.bollinger ? overlayValues('bbUpper') : [];
+  const bbMiddle = layers.bollinger ? overlayValues('bbMiddle') : [];
+  const bbLower = layers.bollinger ? overlayValues('bbLower') : [];
+  const volumeSma20 = layers.volumeAverage ? overlayValues('volumeSma20') : [];
+  const macd = layers.macd ? overlayValues('macd') : [];
+  const macdSignal = layers.macd ? overlayValues('macdSignal') : [];
+  const macdHistogram = layers.macd ? overlayValues('macdHistogram') : [];
+  const hasVolume = layers.volume || volumeSma20.some(finite);
+  const bodyWidth = Math.min(15, slot * .65);
+  const chartBottom = hasVolume ? 260 : 210;
+  const priceTop = 15;
+  const priceBottom = 186;
+  const volumeTop = priceBottom + 26;
+  const volumeBottom = chartBottom - 17;
+  const prices = [
+    ...bars.flatMap((bar) => [bar.low, bar.high, ...(layers.trend ? [bar.supertrend] : [])]),
+    ...ema20, ...ema50, ...bbUpper, ...bbMiddle, ...bbLower,
+  ].filter(finite);
   const min = Math.min(...prices);
   const max = Math.max(...prices);
-  const padding = (max - min) * 0.12 || Math.max(0.01, max * 0.02);
-  const minAxis = Math.max(0, min - padding);
+  const padding = (max - min) * .12 || Math.max(.01, max * .02);
+  const minAxis = min - padding;
   const maxAxis = max + padding;
   const y = scaleFrom(minAxis, maxAxis, priceTop, priceBottom);
   const priceTicks = Array.from({ length: 5 }, (_, i) => maxAxis - (maxAxis - minAxis) * i / 4);
-  const biggestVolume = Math.max(1, ...bars.map((bar) => bar.volume ?? 0));
-  const dateTicks = [...new Set([0, Math.floor((bars.length - 1) / 2), bars.length - 1])];
+  const volumeValues = layers.volume ? bars.map((bar) => bar.volume) : [];
+  const biggestVolume = Math.max(1, ...[...volumeValues, ...volumeSma20].filter(finite));
+  const volumeY = scaleFrom(0, biggestVolume, volumeTop, volumeBottom);
+  const dateTicks = [...new Set(width < 320 ? [0, bars.length - 1] : [0, Math.floor((bars.length - 1) / 2), bars.length - 1])];
+  const tsi = visibleMomentum.map((point) => point?.tsi);
+  const tsiSignal = visibleMomentum.map((point) => point?.tsiSignal);
+  const rsi = visibleMomentum.map((point) => point?.rsi);
 
   const selectAtPointer = (event: PointerEvent<SVGSVGElement>) => {
     const bounds = event.currentTarget.getBoundingClientRect();
@@ -90,126 +246,117 @@ export function StockTechnicalChart({ bars, index, chooseBar, group, showVolume,
 
   return (
     <div ref={container} className={styles.plot}>
-      <svg
-        data-testid="stock-technical-chart" role="img" aria-label={labels.price}
-        width="100%" height={chartBottom + 4} viewBox={`0 0 ${width} ${chartBottom + 4}`}
-        onPointerDown={selectAtPointer}
-      >
-        {priceTicks.map((price, i) => (
-          <g key={i}>
-            <line className={styles.gridLine} x1={left} x2={right} y1={y(price)} y2={y(price)} />
-            <text className={styles.axis} textAnchor="start" x={right + 4} y={y(price) + 3}>{priceAxis(price)}</text>
-          </g>
-        ))}
-        <line className={styles.cursor} x1={x(index)} x2={x(index)} y1={priceTop} y2={chartBottom - 16} />
+      <svg data-testid="stock-technical-chart" role="img" aria-label={labels.price}
+        width="100%" height={chartBottom + 4} viewBox={`0 0 ${width} ${chartBottom + 4}`} onPointerDown={selectAtPointer}>
+        <ScaleGuides ticks={priceTicks} y={y} plot={plot} format={priceAxis} />
+        <BollingerBand upper={bbUpper} lower={bbLower} plot={plot} y={y} />
         {bars.map((bar, i) => {
-          const falling = bar.close < bar.open;
           const top = y(Math.max(bar.open, bar.close));
           const bodyHeight = Math.max(1, Math.abs(y(bar.open) - y(bar.close)));
-          const volumeHeight = bar.volume === null ? 0 : Math.max(0, bar.volume) / biggestVolume * (volumeBottom - volumeTop);
+          const volumeHeight = finite(bar.volume) ? volumeBottom - volumeY(Math.max(0, bar.volume)) : 0;
           return (
-            <g key={bar.date} data-candle-date={bar.date} data-direction={falling ? 'bearish' : bar.close > bar.open ? 'bullish' : 'neutral'}>
+            <g key={bar.date} data-candle-date={bar.date} data-direction={bar.close < bar.open ? 'bearish' : bar.close > bar.open ? 'bullish' : 'neutral'}>
               <line className={styles.wick} x1={x(i)} x2={x(i)} y1={y(bar.high)} y2={y(bar.low)} />
               <rect className={styles.candle} x={x(i) - bodyWidth / 2} y={top} width={bodyWidth} height={bodyHeight} />
-              {showVolume && volumeHeight > 0 && <rect className={styles.volume} data-volume-bar="true" x={x(i) - bodyWidth / 2} y={volumeBottom - volumeHeight} width={bodyWidth} height={volumeHeight} />}
+              {layers.volume && volumeHeight > 0 && <rect className={styles.volume} data-volume-bar="true" x={x(i) - bodyWidth / 2} y={volumeBottom - volumeHeight} width={bodyWidth} height={volumeHeight} />}
             </g>
           );
         })}
-        {showTrend && (['bullish', 'bearish'] as const).map((direction) => {
-          const values = bars.map((bar) => bar.direction === direction ? bar.supertrend : null);
-          return lineSegments(values, x, y).map((segment) => (
-            segment.length > 1
-              ? <path key={`${direction}-${segment.index}`} className={styles.trendLine} data-direction={direction} d={segment.path} />
-              : <circle key={`${direction}-${segment.index}`} className={styles.trendDot} data-direction={direction} cx={x(segment.index)} cy={y(values[segment.index]!)} r={2} />
-          ));
-        })}
-        {showTrend && bars.map((bar, i) => {
-          const flip = bar.aiSignal ?? bar.directionChange;
-          const aiStart = bar.aiTrendStart;
-          if (!flip && !aiStart) return null;
-          const center = x(i);
-          const point = (side: 'bullish' | 'bearish') => side === 'bullish' ? Math.min(priceBottom - 3, y(bar.low) + 9) : Math.max(priceTop + 3, y(bar.high) - 9);
-          const flipY = flip ? point(flip) : 0;
-          const flipSize = flip === 'bullish' ? -4.5 : 4.5;
-          return (
-            <g key={bar.date}>
-              {flip && <path className={styles.flip} data-direction={flip} data-signal={bar.aiSignal ? 'confirmed' : 'flip'} d={`M${center},${flipY + flipSize}l-4,${-flipSize * 2}h8Z`} />}
-              {aiStart && <circle className={styles.aiStart} data-direction={aiStart} data-signal="knn-start" cx={center + (flip ? 6 : 0)} cy={point(aiStart)} r={2.7} />}
-            </g>
-          );
-        })}
-        {showVolume && <text className={styles.axis} x={left + 2} y={volumeTop - 2}>{labels.volume}</text>}
+        <PlotLine values={ema20} overlay="ema20" label={labels.ema20} plot={plot} y={y} />
+        <PlotLine values={ema50} overlay="ema50" label={labels.ema50} plot={plot} y={y} />
+        <PlotLine values={bbUpper} overlay="bbUpper" label={labels.bollinger} plot={plot} y={y} />
+        <PlotLine values={bbMiddle} overlay="bbMiddle" label={labels.bollinger} plot={plot} y={y} />
+        <PlotLine values={bbLower} overlay="bbLower" label={labels.bollinger} plot={plot} y={y} />
+        {layers.trend && (['bullish', 'bearish'] as const).map((direction) => (
+          <PlotLine key={direction} values={bars.map((bar) => bar.direction === direction ? bar.supertrend : null)} direction={direction} plot={plot} y={y} />
+        ))}
+        {hasVolume && <text className={styles.axis} x={left + 2} y={volumeTop - 2}>{labels.volume}</text>}
+        <PlotLine values={volumeSma20} overlay="volumeSma20" label={labels.volumeAverage} plot={plot} y={volumeY} />
+        <TimeProjection plot={plot} top={priceTop} bottom={chartBottom - 17} />
+        {layers.trend && <TrendMarkers bars={bars} plot={plot} y={y} top={priceTop} bottom={priceBottom} />}
         {dateTicks.map((i) => (
           <text key={i} className={styles.axis} textAnchor={i === 0 ? 'start' : i === bars.length - 1 ? 'end' : 'middle'} x={i === 0 ? left : i === bars.length - 1 ? right : x(i)} y={chartBottom - 3}>
             {dateAxis(bars[i].date)}
           </text>
         ))}
       </svg>
-      {group === 'squeeze' && momentum.some((point) => point && (point.momentum !== null || point.squeezeState !== null)) && (
-        <MomentumPlot points={momentum} index={index} width={width} left={left} right={right} slot={slot} x={x} label={labels.squeeze} />
+      {layers.macd && [...macd, ...macdSignal, ...macdHistogram].some(finite) && (
+        <OscillatorPlot kind="macd" primary={macd} comparison={macdSignal} histogram={macdHistogram} plot={plot} format={priceAxis} labels={labels} />
       )}
-      {group === 'strength' && (
-        <>
-          {momentum.some((point) => point && (point.tsi !== null || point.tsiSignal !== null)) && (
-            <StrengthPlot primary={momentum.map((point) => point?.tsi)} comparison={momentum.map((point) => point?.tsiSignal)} index={index} width={width} left={left} right={right} x={x} label={labels.tsi} />
-          )}
-          {momentum.some((point) => point && point.rsi !== null) && (
-            <StrengthPlot primary={momentum.map((point) => point?.rsi)} isRsi index={index} width={width} left={left} right={right} x={x} label={labels.rsi} />
-          )}
-        </>
+      {layers.squeeze && visibleMomentum.some((point) => point && (finite(point.momentum) || point.squeezeState !== null)) && (
+        <MomentumPlot points={visibleMomentum} plot={plot} label={labels.squeeze} format={priceAxis} />
+      )}
+      {layers.strength && [...tsi, ...tsiSignal].some(finite) && (
+        <OscillatorPlot kind="tsi" primary={tsi} comparison={tsiSignal} plot={plot} format={priceAxis} labels={labels} />
+      )}
+      {layers.strength && rsi.some(finite) && (
+        <OscillatorPlot kind="rsi" primary={rsi} plot={plot} format={String} labels={labels} />
       )}
     </div>
   );
 }
 
-type PlotPosition = { index: number; width: number; left: number; right: number; label: string; x: (i: number) => number };
+function extentOf(values: NumberSeries) {
+  return Math.max(.01, ...values.filter(finite).map(Math.abs)) * 1.12;
+}
 
-function MomentumPlot({ points, index, width, left, right, slot, x, label }: PlotPosition & { points: (StockTechnicalMomentumPoint | undefined)[]; slot: number }) {
-  const values = points.map((point) => point?.momentum ?? 0);
-  const max = Math.max(0, ...values);
-  const min = Math.min(0, ...values);
-  const y = scaleFrom(min * 1.05 || (max ? 0 : -1), max * 1.05 || (min ? 0 : 1), 21, 81);
+function MomentumPlot({ points, plot, label, format }: {
+  points: (StockTechnicalMomentumPoint | undefined)[];
+  plot: PlotGeometry;
+  label: string;
+  format: AxisFormat;
+}) {
+  const values = points.map((point) => point?.momentum);
+  const edge = extentOf(values);
+  const y = scaleFrom(-edge, edge, 23, 80);
   const zero = y(0);
   return (
-    <svg className={styles.subplot} data-testid="stock-technical-squeeze" role="img" aria-label={label} width="100%" height={100} viewBox={`0 0 ${width} 100`}>
-      <text className={styles.axis} x={left + 2} y={14}>{label}</text>
-      <line className={styles.gridLine} x1={left} x2={right} y1={zero} y2={zero} />
-      <line className={styles.cursor} x1={x(index)} x2={x(index)} y1={19} y2={94} />
+    <svg className={styles.subplot} data-testid="stock-technical-squeeze" role="img" aria-label={label} width="100%" height={102} viewBox={`0 0 ${plot.width} 102`}>
+      <text className={styles.axis} x={plot.left + 2} y={14}>{label}</text>
+      {values.some(finite) && <ScaleGuides ticks={[edge, 0, -edge]} y={y} plot={plot} format={format} />}
       {points.map((point, i) => point && (
         <g key={point.date}>
-          {point.momentum !== null && <rect className={styles.histogram} data-histogram={point.momentumHistogram ?? 'neutral'} x={x(i) - slot * .32} y={Math.min(zero, y(point.momentum))} width={Math.max(1, slot * .64)} height={Math.abs(zero - y(point.momentum))} />}
-          {point.squeezeState && <circle className={styles.squeezeDot} data-squeeze={point.squeezeState} data-release={point.squeezeReleased ? 'true' : undefined} cx={x(i)} cy={90} r={point.squeezeReleased ? 3.2 : 1.9} />}
+          {finite(point.momentum) && <rect className={styles.histogram} data-histogram={point.momentumHistogram ?? 'neutral'} x={plot.x(i) - plot.slot * .32} y={Math.min(zero, y(point.momentum))} width={plot.slot * .64} height={Math.abs(zero - y(point.momentum))} />}
+          {point.squeezeState && <circle className={styles.squeezeDot} data-squeeze={point.squeezeState} data-release={point.squeezeReleased ? 'true' : undefined} cx={plot.x(i)} cy={92} r={Math.min(point.squeezeReleased ? 3.2 : 1.9, plot.slot * .41)} />}
         </g>
       ))}
+      <TimeProjection plot={plot} top={21} bottom={97} />
     </svg>
   );
 }
 
-function StrengthPlot({ primary, comparison = [], isRsi = false, index, width, left, right, x, label }: PlotPosition & {
-  primary: (number | null | undefined)[];
-  comparison?: (number | null | undefined)[];
-  isRsi?: boolean;
+function OscillatorPlot({ kind, primary, comparison = [], histogram = [], plot, format, labels }: {
+  kind: 'macd' | 'tsi' | 'rsi';
+  primary: NumberSeries;
+  comparison?: NumberSeries;
+  histogram?: NumberSeries;
+  plot: PlotGeometry;
+  format: AxisFormat;
+  labels: ChartLabels;
 }) {
-  const values = [...primary, ...comparison].filter((value): value is number => typeof value === 'number' && Number.isFinite(value));
-  const top = 20;
-  const bottom = 81;
-  const y = isRsi ? scaleFrom(0, 100, top, bottom) : scaleFrom(Math.min(-1, ...values) * 1.12, Math.max(1, ...values) * 1.12, top, bottom);
-  const guides = isRsi ? [70, 30] : [0];
+  const extent = extentOf([...primary, ...comparison, ...histogram]);
+  const top = 23;
+  const bottom = 88;
+  const y = kind === 'rsi' ? scaleFrom(0, 100, top, bottom) : scaleFrom(-extent, extent, top, bottom);
+  const ticks = kind === 'rsi' ? [100, 70, 30, 0] : [extent, 0, -extent];
+  const zero = y(0);
+  const label = labels[kind];
+  const isMacd = kind === 'macd';
   return (
-    <svg className={styles.subplot} data-testid={isRsi ? 'stock-technical-rsi' : 'stock-technical-tsi'} role="img" aria-label={label} width="100%" height={92} viewBox={`0 0 ${width} 92`}>
-      <text className={styles.axis} x={left + 2} y={13}>{label}</text>
-      {guides.map((value) => (
-        <g key={value}>
-          <line className={styles.gridLine} x1={left} x2={right} y1={y(value)} y2={y(value)} />
-          <text className={styles.axis} x={right + 4} y={y(value) + 3}>{value}</text>
+    <svg className={styles.subplot} data-testid={`stock-technical-${kind}`} role="img" aria-label={label} width="100%" height={99} viewBox={`0 0 ${plot.width} 99`}>
+      <text className={styles.axis} x={plot.left + 2} y={14}>{label}</text>
+      <ScaleGuides ticks={ticks} y={y} plot={plot} format={format} />
+      {histogram.some(finite) && (
+        <g data-overlay="macdHistogram" aria-label={labels.macdHistogram}>
+          {histogram.map((value, i) => finite(value) && value !== 0 ? (
+            <rect key={i} className={layersCss.macdHistogram} data-direction={value > 0 ? 'bullish' : 'bearish'}
+              x={plot.x(i) - plot.slot * .32} y={Math.min(zero, y(value))} width={plot.slot * .64} height={Math.abs(zero - y(value))} />
+          ) : null)}
         </g>
-      ))}
-      <line className={styles.cursor} x1={x(index)} x2={x(index)} y1={top} y2={bottom} />
-      {[primary, comparison].map((series, i) => lineSegments(series, x, y).map((segment) => (
-        segment.length > 1
-          ? <path key={`${i}-${segment.index}`} className={styles.oscillator} data-comparison={i === 1} d={segment.path} />
-          : <circle key={`${i}-${segment.index}`} className={styles.oscillatorDot} data-comparison={i === 1} cx={x(segment.index)} cy={y(series[segment.index]!)} r={2} />
-      )))}
+      )}
+      <PlotLine values={primary} plot={plot} y={y} overlay={isMacd ? 'macd' : undefined} comparison={false} />
+      <PlotLine values={comparison} plot={plot} y={y} overlay={isMacd ? 'macdSignal' : undefined} label={isMacd ? labels.macdSignal : undefined} comparison />
+      <TimeProjection plot={plot} top={top} bottom={bottom} />
     </svg>
   );
 }

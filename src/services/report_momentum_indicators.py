@@ -1,7 +1,8 @@
-"""Causal daily BB/KC squeeze, regression momentum, TSI, and Wilder RSI."""
+"""Causal daily price overlays, momentum, and volume context for report charts."""
 
 from __future__ import annotations
 
+from collections import deque
 from collections.abc import Mapping, Sequence
 from datetime import date, datetime
 from math import fsum, isclose, isfinite
@@ -18,12 +19,19 @@ _TSI_LONG = 25
 _TSI_SHORT = 5
 _TSI_SIGNAL = 14
 _RSI_LENGTH = 14
+_EMA_SHORT = 20
+_EMA_LONG = 50
+_MACD_FAST = 12
+_MACD_SLOW = 26
+_MACD_SIGNAL = 9
+_VOLUME_SMA_LENGTH = 20
 
 
 class _Prices(NamedTuple):
     high: float
     low: float
     close: float
+    volume: float | None
 
 
 def _date_key(value: object) -> str | None:
@@ -48,7 +56,17 @@ def _valid_prices(bar: Mapping[str, object]) -> _Prices | None:
         return None
     if not (all(isfinite(value) for value in (high, low, close)) and 0 < low <= close <= high):
         return None
-    return _Prices(high, low, close)
+    return _Prices(high, low, close, _valid_volume(bar.get("volume")))
+
+
+def _valid_volume(value: object) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, Real):
+        return None
+    try:
+        volume = float(value)
+    except (OverflowError, ValueError):
+        return None
+    return volume if isfinite(volume) and volume >= 0 else None
 
 
 def _sma_seeded_average(values: Sequence[float | None], length: int, alpha: float) -> list[float | None]:
@@ -72,6 +90,16 @@ def _sma_seeded_average(values: Sequence[float | None], length: int, alpha: floa
 
 def _ema(values: Sequence[float | None], length: int) -> list[float | None]:
     return _sma_seeded_average(values, length, 2.0 / (length + 1))
+
+
+def _difference(left: Sequence[float | None], right: Sequence[float | None]) -> list[float | None]:
+    return [None if a is None or b is None else a - b for a, b in zip(left, right)]
+
+
+def _macd(closes: Sequence[float]) -> tuple[list[float | None], list[float | None], list[float | None]]:
+    line = _difference(_ema(closes, _MACD_FAST), _ema(closes, _MACD_SLOW))
+    signal = _ema(line, _MACD_SIGNAL)
+    return line, signal, _difference(line, signal)
 
 
 def _tsi(deltas: Sequence[float | None]) -> tuple[list[float | None], list[float | None]]:
@@ -104,10 +132,9 @@ def _true_ranges(bars: Sequence[_Prices]) -> list[float]:
     return ranges
 
 
-def _squeeze_state(closes: Sequence[float], true_ranges: Sequence[float]) -> str:
+def _squeeze_state(bb_width: float, true_ranges: Sequence[float]) -> str:
     # Both envelopes use the same SMA of closes. Comparing their half-widths
     # is equivalent to checking both bands against both channel boundaries.
-    bb_width = _BB_MULTIPLIER * pstdev(closes)
     kc_width = _KC_MULTIPLIER * fmean(true_ranges)
     if isclose(bb_width, kc_width, rel_tol=1e-12, abs_tol=1e-12):
         return "neutral"
@@ -143,17 +170,36 @@ def _apply_segment(bars: Sequence[_Prices], points: Sequence[dict]) -> None:
     deltas = [None, *(current - previous for previous, current in zip(closes, closes[1:]))]
     tsi, tsi_signal = _tsi(deltas)
     rsi = _rsi(deltas)
+    ema_short, ema_long = _ema(closes, _EMA_SHORT), _ema(closes, _EMA_LONG)
+    macd, macd_signal, macd_histogram = _macd(closes)
     true_ranges = _true_ranges(bars)
     distances: list[float] = []
+    volumes: deque[float] = deque(maxlen=_VOLUME_SMA_LENGTH)
     previous_squeeze = None
     previous_momentum = None
 
     for index, point in enumerate(points):
-        point.update(tsi=tsi[index], tsi_signal=tsi_signal[index], rsi=rsi[index])
+        point.update(
+            tsi=tsi[index], tsi_signal=tsi_signal[index], rsi=rsi[index],
+            ema20=ema_short[index], ema50=ema_long[index],
+            macd=macd[index], macd_signal=macd_signal[index], macd_histogram=macd_histogram[index],
+        )
+        volume = bars[index].volume
+        if volume is None:
+            volumes.clear()
+        else:
+            volumes.append(volume)
+            if len(volumes) == _VOLUME_SMA_LENGTH:
+                point["volume_sma20"] = fmean(volumes)
+
         stop = index + 1
         if stop >= _SQUEEZE_LENGTH:
             start = stop - _SQUEEZE_LENGTH
-            squeeze = _squeeze_state(closes[start:stop], true_ranges[start:stop])
+            close_window = closes[start:stop]
+            middle = fmean(close_window)
+            width = _BB_MULTIPLIER * pstdev(close_window)
+            point.update(bb_upper=middle + width, bb_middle=middle, bb_lower=middle - width)
+            squeeze = _squeeze_state(width, true_ranges[start:stop])
             point.update(squeeze_state=squeeze, squeeze_released=previous_squeeze == "on" and squeeze == "off")
             previous_squeeze = squeeze
 
@@ -194,8 +240,12 @@ def build_momentum_indicators(
             _apply_segment(segment_bars, segment_points)
             segment_bars.clear()
             segment_points.clear()
-        point = dict(date=day, squeeze_state=None, squeeze_released=None, momentum=None, momentum_histogram=None,
-                     tsi=None, tsi_signal=None, rsi=None)
+        point = dict(
+            date=day, squeeze_state=None, squeeze_released=None, momentum=None, momentum_histogram=None,
+            tsi=None, tsi_signal=None, rsi=None, ema20=None, ema50=None,
+            bb_upper=None, bb_middle=None, bb_lower=None, macd=None, macd_signal=None, macd_histogram=None,
+            volume_sma20=None,
+        )
         points.append(point)
         if price is not None and (expected is None or day in expected):
             segment_bars.append(price)
@@ -213,6 +263,12 @@ def build_momentum_indicators(
             "tsi": {"long_period": _TSI_LONG, "short_period": _TSI_SHORT, "signal_period": _TSI_SIGNAL,
                     "average": "ema_sma_seed"},
             "rsi": {"period": _RSI_LENGTH, "average": "wilder_sma_seed"},
+            "ema": {"periods": [_EMA_SHORT, _EMA_LONG], "average": "ema_sma_seed"},
+            "bollinger": {"period": _SQUEEZE_LENGTH, "stddev_multiplier": _BB_MULTIPLIER,
+                          "middle_average": "sma", "stddev": "population"},
+            "macd": {"fast_period": _MACD_FAST, "slow_period": _MACD_SLOW, "signal_period": _MACD_SIGNAL,
+                     "average": "ema_sma_seed", "histogram": "dif_minus_dea"},
+            "volume_sma": {"period": _VOLUME_SMA_LENGTH, "average": "sma"},
         },
         "points": points,
     }

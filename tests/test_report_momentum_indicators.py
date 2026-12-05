@@ -2,6 +2,7 @@
 
 from datetime import date, timedelta
 from itertools import accumulate
+from math import sqrt
 
 import pytest
 
@@ -107,6 +108,85 @@ def test_missing_or_invalid_prices_do_not_turn_into_observations_or_repaint_hist
     points = build_momentum_indicators(bars)["points"]
     assert points[:52] == raw_before
     assert all(value is None for point in points[52:] for key, value in point.items() if key != "date")
+
+
+def test_price_overlays_use_independent_ema_seeds_and_population_bollinger_bands():
+    result = build_momentum_indicators(_daily_bars(list(range(100, 160))))
+    points = result["points"]
+    assert result["parameters"]["ema"] == {"periods": [20, 50], "average": "ema_sma_seed"}
+    assert result["parameters"]["bollinger"] == {
+        "period": 20, "stddev_multiplier": 2, "middle_average": "sma", "stddev": "population",
+    }
+    assert points[18]["ema20"] is None and points[18]["bb_upper"] is None
+    assert points[19]["ema20"] == points[19]["bb_middle"] == 109.5
+    # Population variance for twenty consecutive unit-spaced values is (20² - 1) / 12.
+    radius = 2 * sqrt(33.25)
+    assert points[19]["bb_upper"] == pytest.approx(109.5 + radius)
+    assert points[19]["bb_lower"] == pytest.approx(109.5 - radius)
+    assert points[20]["ema20"] == pytest.approx(110.5)
+    assert points[48]["ema50"] is None
+    assert points[49]["ema50"] == 124.5
+    assert points[50]["ema50"] == pytest.approx(125.5)
+
+
+def test_macd_difference_signal_seed_and_histogram_have_their_own_warmups():
+    result = build_momentum_indicators(_daily_bars([*range(100, 133), 143]))
+    points = result["points"]
+    assert result["parameters"]["macd"] == {
+        "fast_period": 12, "slow_period": 26, "signal_period": 9, "average": "ema_sma_seed",
+        "histogram": "dif_minus_dea",
+    }
+    assert points[24]["macd"] is None
+    assert points[25]["macd"] == pytest.approx(7)
+    assert points[32]["macd_signal"] is None and points[32]["macd_histogram"] is None
+
+    # The line stays seven during the unit-spaced run. The ninth line value
+    # receives the extra ten-dollar jump at the fast and slow EMA rates.
+    extra = 10 * (2 / 13 - 2 / 27)
+    assert points[33]["macd"] == pytest.approx(7 + extra)
+    assert points[33]["macd_signal"] == pytest.approx(7 + extra / 9)
+    assert points[33]["macd_histogram"] == pytest.approx(extra * 8 / 9)
+
+
+def test_missing_volume_restarts_only_its_average_and_zero_is_valid():
+    bars = _daily_bars(list(range(100, 155)))
+    for index, bar in enumerate(bars):
+        bar["volume"] = index + 1
+    reference = build_momentum_indicators(bars)["points"]
+    bars[25].pop("volume")
+    bars[45]["volume"] = 0
+    bars[46]["volume"] = float("inf")
+    result = build_momentum_indicators(bars)
+    points = result["points"]
+
+    assert result["parameters"]["volume_sma"] == {"period": 20, "average": "sma"}
+    assert points[18]["volume_sma20"] is None and points[19]["volume_sma20"] == 10.5
+    assert all(point["volume_sma20"] is None for point in points[25:45])
+    assert points[45]["volume_sma20"] == pytest.approx(sum(range(27, 46)) / 20)
+    assert points[46]["volume_sma20"] is None
+    for actual, original in zip(points, reference):
+        assert {key: value for key, value in actual.items() if key != "volume_sma20"} == {
+            key: value for key, value in original.items() if key != "volume_sma20"
+        }
+
+
+def test_price_and_volume_additions_rewarm_on_missing_session_without_future_values():
+    bars = _daily_bars(list(range(100, 212)))
+    for bar in bars:
+        bar["volume"] = 100
+    expected = [bar["date"] for bar in bars]
+    observed = bars[:54] + bars[55:]
+    points = build_momentum_indicators(observed, expected_dates=expected)["points"]
+    assert points[:54] == build_momentum_indicators(bars[:54], expected_dates=expected)["points"]
+    assert points[53]["ema50"] is not None and points[53]["volume_sma20"] == 100
+
+    after_gap = points[54:]
+    assert after_gap[18]["ema20"] is None and after_gap[18]["volume_sma20"] is None
+    assert after_gap[19]["ema20"] == after_gap[19]["bb_middle"] == 164.5
+    assert after_gap[19]["volume_sma20"] == 100
+    assert after_gap[24]["macd"] is None and after_gap[25]["macd"] == pytest.approx(7)
+    assert after_gap[32]["macd_signal"] is None and after_gap[33]["macd_histogram"] == pytest.approx(0)
+    assert after_gap[48]["ema50"] is None and after_gap[49]["ema50"] == 179.5
 
 
 def test_rejects_unsorted_and_duplicate_session_labels():

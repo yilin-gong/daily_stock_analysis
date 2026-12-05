@@ -215,4 +215,52 @@ describe('StockTechnicalPanel', () => {
     expect(screen.queryByTestId('stock-technical-playback')).not.toBeInTheDocument();
     expect(screen.queryByRole('slider')).not.toBeInTheDocument();
   });
+
+  it('combines selected price overlays and synchronized panels, then restores the sparse default', () => {
+    const upgraded: StockTechnicalChartData = {
+      ...chart,
+      bars: chart.bars.map((bar) => bar.date === '2026-12-04' ? {
+        ...bar, ema20: 105.27, ema50: 101.33, bbUpper: 122.05, bbMiddle: 106.21, bbLower: 90.37,
+        volumeSma20: 78, macd: 1.81, macdSignal: 1.55, macdHistogram: 0.26,
+      } : bar),
+    };
+    render(<StockTechnicalPanel stockCode="AAPL" data={upgraded} phase="ready" onRetry={vi.fn()} />);
+    const price = screen.getByTestId('stock-technical-chart');
+    expect(price.querySelector('[data-overlay="ema20"]')).toBeInTheDocument();
+    expect(price.querySelector('[data-overlay="ema50"]')).toBeInTheDocument();
+    expect(price.querySelector('[data-overlay="bbUpper"]')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('stock-technical-macd')).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByText('组合指标', { selector: 'summary' }));
+    const options = within(screen.getByTestId('stock-technical-combination'));
+    for (const name of ['布林带 (20, 2)', '20 日均量', '挤压动量', 'MACD', 'TSI / RSI']) {
+      fireEvent.click(options.getByRole('checkbox', { name }));
+    }
+    expect(price.querySelector('[data-signal="confirmed"]')).toBeInTheDocument();
+    for (const series of ['bbUpper', 'bbMiddle', 'bbLower', 'volumeSma20']) {
+      expect(price.querySelector(`[data-overlay="${series}"]`)).toBeInTheDocument();
+    }
+    for (const panel of ['squeeze', 'macd', 'tsi', 'rsi']) {
+      expect(screen.getByTestId(`stock-technical-${panel}`)).toBeVisible();
+    }
+    const readout = within(screen.getByRole('group', { name: '所选交易日行情' }));
+    for (const value of ['105.27', '101.33', '122.05', '78', '1.81', '1.55', '0.26', '3.06']) {
+      expect(readout.getByText(value)).toBeVisible();
+    }
+
+    fireEvent.change(screen.getByRole('slider'), { target: { value: '1' } });
+    for (const value of ['105.27', '122.05', '78', '1.81', '0.26', '3.06']) {
+      expect(readout.queryByText(value)).not.toBeInTheDocument();
+    }
+    expect(readout.getByText('布林上轨').nextElementSibling).toHaveTextContent('—');
+    expect(readout.getByText('DIF 主线').nextElementSibling).toHaveTextContent('—');
+    expect(price.querySelector('[data-candle-date="2026-12-04"]')).not.toBeInTheDocument();
+
+    fireEvent.click(options.getByRole('button', { name: '恢复默认组合' }));
+    expect(options.getByRole('checkbox', { name: 'EMA 20 / 50' })).toBeChecked();
+    expect(options.getByRole('checkbox', { name: 'MACD' })).not.toBeChecked();
+    expect(options.getByRole('checkbox', { name: '布林带 (20, 2)' })).not.toBeChecked();
+    expect(screen.getByRole('button', { name: '量能趋势' })).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByRole('slider')).toHaveValue('1');
+  });
 });

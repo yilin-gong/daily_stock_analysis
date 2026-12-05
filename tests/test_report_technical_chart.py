@@ -3,6 +3,7 @@
 import json
 from concurrent.futures import Future
 from datetime import date, datetime, timedelta, timezone
+from math import sqrt
 from threading import Event
 from types import SimpleNamespace
 
@@ -103,10 +104,53 @@ def test_freezes_regular_bars_and_all_indicator_groups_to_report(db, monkeypatch
     assert loaded.bars[-1].close == original_close
     assert loaded.bars[-1].supertrend is not None
     assert loaded.bars[-1].ai_score is not None
+    latest = loaded.bars[-1]
+    assert latest.ema20 == pytest.approx(original_close - 0.475)
+    assert latest.ema50 == pytest.approx(original_close - 1.225)
+    eod_stddev = 0.05 * sqrt((20**2 - 1) / 12)
+    assert latest.bb_middle == pytest.approx(original_close - 0.475)
+    assert latest.bb_upper == pytest.approx(latest.bb_middle + 2 * eod_stddev)
+    assert latest.bb_lower == pytest.approx(latest.bb_middle - 2 * eod_stddev)
+    assert latest.macd == pytest.approx(0.35)
+    assert latest.macd_signal == pytest.approx(0.35)
+    assert latest.macd_histogram == pytest.approx(0.0)
+    assert latest.volume_sma20 == pytest.approx(1045)
+    assert latest.session_break is False
     point = loaded.momentum_indicators.points[-1]
     assert point.date == PREVIOUS_CLOSE
     assert point.squeeze_state in {"on", "off", "neutral"}
     assert all(value is not None for value in (point.momentum, point.tsi, point.rsi))
+
+
+def test_session_break_survives_visible_slice_and_ignores_exchange_holidays():
+    calendar = tuple(
+        label.date() for label in get_trading_dates("us", date(2026, 11, 23), date(2026, 11, 27))
+    )
+    assert calendar == (date(2026, 11, 23), date(2026, 11, 24), PREVIOUS_CLOSE, EARLY_CLOSE)
+    bars = [
+        {"date": day.isoformat(), "open": 10, "high": 12, "low": 9, "close": 11, "volume": 100}
+        for day in (calendar[0], PREVIOUS_CLOSE, EARLY_CLOSE)
+    ]
+    result = charts._indicators(bars, calendar, limit=2)
+    actual = result["bars"]
+    assert [(bar["date"], bar["session_break"]) for bar in actual] == [
+        (PREVIOUS_CLOSE.isoformat(), True), (EARLY_CLOSE.isoformat(), False),
+    ]
+    assert actual[0]["ema20"] is None
+    assert actual[1]["macd_histogram"] is None
+
+
+def test_technical_chart_dto_accepts_saved_clients_without_overlay_fields():
+    report = ReportTechnicalChart.model_validate({
+        "report_id": 2,
+        "stock_code": "AAPL",
+        "status": "available",
+        "bars": [{"date": "2026-11-25", "open": 10, "high": 12, "low": 9, "close": 11}],
+        "indicators": {"supertrend": {"length": 10}, "older_vendor_settings": {"version": 1}},
+    })
+    assert report.bars[0].ema20 is None
+    assert report.bars[0].session_break is None
+    assert report.indicators["older_vendor_settings"] == {"version": 1}
 
 
 def test_provider_reconstruction_keeps_only_chosen_report_sessions(db, monkeypatch):
@@ -210,7 +254,19 @@ def test_detail_keeps_compact_candles_in_storage_and_off_general_api(db, monkeyp
         assert "technical_chart_snapshot" not in raw.json()["details"]["context_snapshot"]
         chart = client.get(f"/api/v1/history/{record_id}/technical-chart")
         assert chart.status_code == 200
-        assert chart.json()["data_mode"] == "report_snapshot"
+        payload = chart.json()
+        assert payload["data_mode"] == "report_snapshot"
+        assert payload["indicators"]["ema"] == {"periods": [20, 50], "average": "ema_sma_seed"}
+        assert payload["indicators"]["bollinger"] == {
+            "period": 20, "stddev_multiplier": 2.0, "middle_average": "sma", "stddev": "population",
+        }
+        assert payload["indicators"]["macd"] == {
+            "fast_period": 12, "slow_period": 26, "signal_period": 9, "average": "ema_sma_seed",
+            "histogram": "dif_minus_dea",
+        }
+        assert payload["indicators"]["volume_sma"] == {"period": 20, "average": "sma"}
+        assert payload["bars"][-1]["ema20"] is not None
+        assert "ema20" not in payload["momentum_indicators"]["points"][-1]
     assert json.loads(db.get_analysis_history_by_id(record_id).context_snapshot)[charts.SNAPSHOT_KEY] == snapshot
 
 
@@ -284,7 +340,10 @@ def test_saved_prices_survive_restart_and_reuse_across_aliases_and_limits(db, mo
         assert session.query(StockDaily).count() == 0
         saved_window = session.query(ReportChartPriceWindow).one()
         assert saved_window.expires_at is None
-        assert len(json.loads(saved_window.payload)["bars"]) == charts._MAX_STORED_BARS
+        stored_payload = json.loads(saved_window.payload)
+        assert set(stored_payload) == {"key", "source", "price_basis", "bars"}
+        assert len(stored_payload["bars"]) == charts._MAX_STORED_BARS
+        assert all(len(price) == 6 for price in stored_payload["bars"])
 
     DatabaseManager.reset_instance()
     monkeypatch.setattr(charts, "_FETCHES", {})
@@ -295,6 +354,10 @@ def test_saved_prices_survive_restart_and_reuse_across_aliases_and_limits(db, mo
     assert same_view["price_cache"] == first_view["price_cache"] == "reused"
     assert len(same_view["bars"]) == 120 and len(first_view["bars"]) == 60
     assert same_view["bars"][-20:] == saved["bars"]
+    assert same_view["bars"][-1]["ema50"] == pytest.approx(101)
+    assert same_view["bars"][-1]["bb_upper"] == pytest.approx(101)
+    assert same_view["bars"][-1]["macd_histogram"] == pytest.approx(0)
+    assert same_view["bars"][-1]["volume_sma20"] == pytest.approx(1000)
     assert calls == [("AAPL", EARLY_CLOSE)]
 
     prior_view = charts.load_report_technical_chart(reopened, other_day)

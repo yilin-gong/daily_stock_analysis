@@ -1,6 +1,13 @@
 export const STOCK_TECHNICAL_TEXT = {
   zh: {
     title: '技术走势', trend: '量能趋势', squeeze: '挤压动量', strength: 'TSI / RSI', indicators: '技术指标',
+    combination: '组合指标', priceLayers: '主图叠加', subplots: '同步副图', resetLayers: '恢复默认组合',
+    ema: 'EMA 20 / 50', ema20: 'EMA 20', ema50: 'EMA 50', bollinger: '布林带 (20, 2)',
+    bbUpper: '布林上轨', bbMiddle: '布林中轨', bbLower: '布林下轨', volumeAverage: '20 日均量',
+    macd: 'MACD', macdLine: 'DIF 主线', macdSignal: 'DEA 信号线', macdHistogram: 'MACD 柱',
+    bandMethod: (period: number, multiplier: number) => `布林带以收盘价 SMA ${period} 为中轨，上下轨各相距 ${multiplier} 个总体标准差。`,
+    macdMethod: (fast: number, slow: number, signal: number) => `MACD (${fast}, ${slow}, ${signal}) 的柱值等于 DIF − DEA（一倍）。`,
+    missingValue: '该日暂无数值',
     loading: '正在加载技术走势…', error: '暂时无法加载技术走势。', retry: '重试', empty: '暂无可用的已收盘日线。',
     reasons: {
       report_failed: '本次分析失败，技术图不可用。',
@@ -31,6 +38,13 @@ export const STOCK_TECHNICAL_TEXT = {
   },
   en: {
     title: 'Technical chart', trend: 'Volume trend', squeeze: 'Squeeze momentum', strength: 'TSI / RSI', indicators: 'Technical indicators',
+    combination: 'Combine indicators', priceLayers: 'Price overlays', subplots: 'Linked panels', resetLayers: 'Restore default layers',
+    ema: 'EMA 20 / 50', ema20: 'EMA 20', ema50: 'EMA 50', bollinger: 'Bollinger Bands (20, 2)',
+    bbUpper: 'Upper band', bbMiddle: 'Middle band', bbLower: 'Lower band', volumeAverage: '20-session average volume',
+    macd: 'MACD', macdLine: 'DIF line', macdSignal: 'DEA signal line', macdHistogram: 'MACD histogram',
+    bandMethod: (period: number, multiplier: number) => `Bollinger Bands use the ${period}-session SMA of closing prices plus and minus ${multiplier} population standard deviations.`,
+    macdMethod: (fast: number, slow: number, signal: number) => `The MACD (${fast}, ${slow}, ${signal}) histogram equals DIF − DEA (1×).`,
+    missingValue: 'No value for this session',
     loading: 'Loading the technical chart…', error: 'Unable to load the technical chart.', retry: 'Retry', empty: 'No completed daily candles are available.',
     reasons: {
       report_failed: 'The analysis for this report failed. The technical chart is unavailable.',
@@ -61,6 +75,13 @@ export const STOCK_TECHNICAL_TEXT = {
   },
   ko: {
     title: '기술 차트', trend: '거래량 추세', squeeze: '스퀴즈 모멘텀', strength: 'TSI / RSI', indicators: '기술 지표',
+    combination: '지표 조합', priceLayers: '가격 지표', subplots: '동기화 보조 차트', resetLayers: '기본 조합으로 복원',
+    ema: 'EMA 20 / 50', ema20: 'EMA 20', ema50: 'EMA 50', bollinger: '볼린저 밴드 (20, 2)',
+    bbUpper: '밴드 상단', bbMiddle: '밴드 중심선', bbLower: '밴드 하단', volumeAverage: '20거래일 평균 거래량',
+    macd: 'MACD', macdLine: 'DIF 주선', macdSignal: 'DEA 신호선', macdHistogram: 'MACD 히스토그램',
+    bandMethod: (period: number, multiplier: number) => `볼린저 밴드는 종가의 ${period}거래일 단순이동평균에 모집단 표준편차의 ${multiplier}배를 더하고 뺀 값입니다.`,
+    macdMethod: (fast: number, slow: number, signal: number) => `MACD (${fast}, ${slow}, ${signal}) 히스토그램은 DIF에서 DEA를 뺀 값입니다(1배).`,
+    missingValue: '해당 거래일의 값 없음',
     loading: '기술 차트를 불러오는 중…', error: '기술 차트를 불러올 수 없습니다.', retry: '다시 시도', empty: '사용 가능한 일봉이 없습니다.',
     reasons: {
       report_failed: '이 리포트의 분석에 실패하여 기술 차트를 사용할 수 없습니다.',

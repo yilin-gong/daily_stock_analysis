@@ -1571,6 +1571,10 @@ The application stores retrieved daily prices and volume in its database. Report
 
 Use **Play** to advance one trading session at a time. Candles, volume, indicator readings and signal markers update together. Pause or scrub the date to examine a session, or switch indicator groups during playback.
 
+Open the indicator options to select price overlays and the panels below them. The default shows volume SuperTrend, 20- and 50-session exponential moving averages (EMA), and trading volume. You can add Bollinger Bands to the same price chart or restore the default combination at any time. The middle band is the 20-session mean closing price. The outer bands sit two population standard deviations above and below it. Overlay a 20-session volume average on the volume bars to compare each session with its recent trading activity.
+
+MACD, squeeze momentum, and TSI/RSI can appear together below the price chart. Their time axes align with the selected session and their vertical scales are independent. The MACD line is the difference between the 12- and 26-session EMAs. Its signal line is a 9-session EMA, and the histogram shows the unscaled difference between the two lines. All overlays use the report's daily prices and volume. Lines with insufficient history remain blank.
+
 - **Volume SuperTrend AI (Expo)** uses Zeiierman’s volume-weighted price baseline, a 10-session ATR and a 2.5 multiplier. Its weighted nearest-neighbor classifier uses three neighbors and ten samples. The chart distinguishes band-direction changes, classifier states and confirmed turns. The classifier needs at least 118 consecutive valid candles.
 - **Squeeze and momentum** compares 20-session Bollinger Bands (2 standard deviations) and Keltner Channels (1.5 times the mean true range) alongside 20-session linear regression momentum. A release can be followed by a move in either direction.
 - **TSI and RSI** uses double smoothing over 25 and 5 sessions, a 14-session TSI signal line, and 14-session Wilder RSI. TSI is centered on zero and RSI runs from 0 to 100.
