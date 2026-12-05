@@ -3614,6 +3614,110 @@
           }
         }
       }
+    },
+    "/api/v1/screening/runs/{run_id}/promote-watchlist": {
+      "post": {
+        "tags": [
+          "Screening"
+        ],
+        "summary": "Promote Screening Selection",
+        "operationId": "promote_screening_selection_api_v1_screening_runs__run_id__promote_watchlist_post",
+        "parameters": [
+          {
+            "name": "run_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Run Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ScreeningSelectionRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScreeningSelectionResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/screening/runs/{run_id}/analyze-selected": {
+      "post": {
+        "tags": [
+          "Screening"
+        ],
+        "summary": "Analyze Screening Selection",
+        "operationId": "analyze_screening_selection_api_v1_screening_runs__run_id__analyze_selected_post",
+        "parameters": [
+          {
+            "name": "run_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Run Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ScreeningSelectionRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScreeningSelectionResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -3890,6 +3994,36 @@
             ],
             "nullable": true,
             "description": "请求的分析阶段；无持久化字段的历史 DB fallback 可能为空"
+          },
+          "message": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Message",
+            "description": "状态消息"
+          },
+          "market_review_stage": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "fetch",
+                  "generate",
+                  "save",
+                  "notify"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Market Review Stage",
+            "description": "正在执行的大盘复盘阶段"
           }
         },
         "required": [
@@ -3970,6 +4104,24 @@
             ],
             "default": "auto",
             "description": "请求的分析阶段"
+          },
+          "market_review_stage": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "fetch",
+                  "generate",
+                  "save",
+                  "notify"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Market Review Stage",
+            "description": "正在执行的大盘复盘阶段"
           }
         },
         "required": [
@@ -15468,6 +15620,86 @@
           "quotes"
         ],
         "title": "WatchlistQuotesResponse"
+      },
+      "ScreeningSelectionItem": {
+        "properties": {
+          "code": {
+            "type": "string",
+            "title": "Code"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "added",
+              "already_present",
+              "queued",
+              "already_running",
+              "unsupported_symbol",
+              "not_in_run",
+              "duplicate_selection",
+              "not_submitted"
+            ],
+            "title": "Status"
+          },
+          "task_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Task Id"
+          }
+        },
+        "type": "object",
+        "required": [
+          "code",
+          "status"
+        ],
+        "title": "ScreeningSelectionItem"
+      },
+      "ScreeningSelectionRequest": {
+        "properties": {
+          "stock_codes": {
+            "items": {
+              "type": "string",
+              "maxLength": 32,
+              "minLength": 1
+            },
+            "type": "array",
+            "maxItems": 100,
+            "minItems": 1,
+            "title": "Stock Codes"
+          }
+        },
+        "type": "object",
+        "required": [
+          "stock_codes"
+        ],
+        "title": "ScreeningSelectionRequest"
+      },
+      "ScreeningSelectionResponse": {
+        "properties": {
+          "run_id": {
+            "type": "string",
+            "title": "Run Id"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/ScreeningSelectionItem"
+            },
+            "type": "array",
+            "title": "Items"
+          }
+        },
+        "type": "object",
+        "required": [
+          "run_id",
+          "items"
+        ],
+        "title": "ScreeningSelectionResponse"
       }
     },
     "securitySchemes": {

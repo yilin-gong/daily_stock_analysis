@@ -228,16 +228,6 @@ class PortfolioService:
                     dedup_hash=dedup_hash_norm,
                     session=session,
                     )
-                if side_norm == "sell":
-                    self._validate_sell_quantity(
-                        account_id=account_id,
-                        symbol=symbol,
-                        market=market_norm,
-                        currency=currency_norm,
-                        trade_date=trade_date,
-                        quantity=float(quantity),
-                        session=session,
-                    )
                 row = self.repo.add_trade_in_session(
                     session=session,
                     account_id=account_id,
@@ -254,6 +244,8 @@ class PortfolioService:
                     note=(note or "").strip() or None,
                     dedup_hash=dedup_hash_norm,
                 )
+                if side_norm == "sell":
+                    self._validate_position_timeline(session=session, event=row)
                 return {"id": int(row.id)}
         except (DuplicateTradeUidError, DuplicateTradeDedupHashError) as exc:
             raise PortfolioConflictError(str(exc)) from exc
@@ -308,7 +300,7 @@ class PortfolioService:
             if cash_dividend_per_share is None or cash_dividend_per_share < 0:
                 raise ValueError("cash_dividend_per_share must be >= 0 for cash_dividend")
         if action_type_norm == "split_adjustment":
-            if split_ratio is None or split_ratio <= 0:
+            if split_ratio is None or not isfinite(split_ratio) or split_ratio <= 0:
                 raise ValueError("split_ratio must be > 0 for split_adjustment")
         with self.repo.portfolio_write_session() as session:
             account = self._require_active_account_in_session(session=session, account_id=account_id)
@@ -329,11 +321,19 @@ class PortfolioService:
                 split_ratio=split_ratio,
                 note=(note or "").strip() or None,
             )
+            if action_type_norm == "split_adjustment" and 1.0 - split_ratio > EPS:
+                self._validate_position_timeline(session=session, event=row)
             return {"id": int(row.id)}
 
     def delete_trade_event(self, trade_id: int) -> bool:
         with self.repo.portfolio_write_session() as session:
-            return self.repo.delete_trade_in_session(session=session, trade_id=trade_id)
+            row = self.repo.get_trade_in_session(session=session, trade_id=trade_id)
+            if row is None:
+                return False
+            deleted = self.repo.delete_trade_in_session(session=session, trade_id=trade_id)
+            if deleted and (row.side or "").strip().lower() == "buy":
+                self._validate_position_timeline(session=session, event=row)
+            return deleted
 
     def delete_cash_ledger_event(self, entry_id: int) -> bool:
         with self.repo.portfolio_write_session() as session:
@@ -341,7 +341,16 @@ class PortfolioService:
 
     def delete_corporate_action_event(self, action_id: int) -> bool:
         with self.repo.portfolio_write_session() as session:
-            return self.repo.delete_corporate_action_in_session(session=session, action_id=action_id)
+            row = self.repo.get_corporate_action_in_session(session=session, action_id=action_id)
+            if row is None:
+                return False
+            deleted = self.repo.delete_corporate_action_in_session(session=session, action_id=action_id)
+            if (
+                deleted and (row.action_type or "").strip().lower() == "split_adjustment"
+                and (row.split_ratio or 0.0) - 1.0 > EPS
+            ):
+                self._validate_position_timeline(session=session, event=row)
+            return deleted
 
     def list_trade_events(
         self,
@@ -689,35 +698,14 @@ class PortfolioService:
         if dedup_hash and self._has_trade_dedup_hash(account_id=account_id, dedup_hash=dedup_hash, session=session):
             raise PortfolioConflictError(f"Duplicate dedup_hash for account_id={account_id}: {dedup_hash}")
 
-    def _validate_sell_quantity(
-        self,
-        *,
-        account_id: int,
-        symbol: str,
-        market: str,
-        currency: str,
-        trade_date: date,
-        quantity: float,
-        session: Optional[Any] = None,
-    ) -> None:
+    def _validate_position_timeline(self, *, session: Any, event: Any) -> None:
+        """Reject quantity-reducing writes that would invalidate any later sale."""
         key = (
-            self._normalize_symbol_for_position(symbol),
-            self._normalize_market(market),
-            self._normalize_currency(currency),
+            self._normalize_symbol_for_position(event.symbol),
+            self._normalize_market(event.market),
+            self._normalize_currency(event.currency),
         )
-        available_quantity = self._calculate_available_quantity(
-            account_id=account_id,
-            key=key,
-            as_of_date=trade_date,
-            session=session,
-        )
-        if available_quantity + EPS < quantity:
-            raise PortfolioOversellError(
-                symbol=key[0],
-                trade_date=trade_date,
-                requested_quantity=quantity,
-                available_quantity=available_quantity,
-            )
+        self._calculate_available_quantity(account_id=event.account_id, key=key, as_of_date=date.max, session=session)
 
     def _calculate_available_quantity(
         self,

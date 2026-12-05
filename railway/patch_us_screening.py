@@ -192,7 +192,8 @@ def patch_service(source: str) -> str:
 
 
 def main() -> None:
-    root, output = (Path(argument) for argument in sys.argv[1:])
+    root, output = map(Path, sys.argv[1:3])
+    service_source = Path(sys.argv[3]) if len(sys.argv) > 3 else root / "src/services/screening_service.py"
     output.mkdir(parents=True, exist_ok=True)
     for filename, transform in (
         ("src/services/screening/snapshot.py", patch_snapshot),
@@ -200,7 +201,7 @@ def main() -> None:
         ("src/services/screening/models.py", patch_models),
         ("src/services/screening_service.py", patch_service),
     ):
-        source_path = root / filename
+        source_path = service_source if transform is patch_service else root / filename
         patched = transform(source_path.read_text(encoding="utf-8"))
         compile(patched, filename, "exec")
         (output / source_path.name).write_text(patched, encoding="utf-8")

@@ -120,6 +120,8 @@ def _make_pipeline(*, agent_mode: bool = False, save_context_snapshot: bool = Tr
 
 class PipelineMarketPhaseContextTestCase(unittest.TestCase):
     def test_jp_kr_analysis_context_uses_daily_fetcher_when_db_context_missing(self):
+        from src.services.history_loader import reset_frozen_target_date, set_frozen_target_date
+
         pipeline = _make_pipeline()
         pipeline.db.get_analysis_context.side_effect = [None, None]
         pipeline.db.save_daily_data.return_value = 2
@@ -160,7 +162,11 @@ class PipelineMarketPhaseContextTestCase(unittest.TestCase):
         )
         pipeline.fetcher_manager.get_daily_data.return_value = (daily_df, "YfinanceFetcher")
 
-        context = pipeline._get_analysis_context_with_market_fallback("7203.T")
+        token = set_frozen_target_date(date(2026, 6, 18))
+        try:
+            context = pipeline._get_analysis_context_with_market_fallback("7203.T")
+        finally:
+            reset_frozen_target_date(token)
 
         self.assertIsNotNone(context)
         self.assertNotIn("data_missing", context)
@@ -170,8 +176,33 @@ class PipelineMarketPhaseContextTestCase(unittest.TestCase):
         self.assertEqual(context["yesterday"]["close"], 2810.0)
         self.assertEqual(context["price_change_ratio"], -0.59)
         self.assertEqual(context["ma_status"], "短期向好")
-        pipeline.fetcher_manager.get_daily_data.assert_called_once_with("7203.T", days=60)
-        pipeline.db.save_daily_data.assert_called_once_with(daily_df, "7203.T", "YfinanceFetcher")
+        pipeline.fetcher_manager.get_daily_data.assert_called_once_with("7203.T", days=60, end_date="2026-06-18")
+        saved_frame, saved_code, source = pipeline.db.save_daily_data.call_args.args
+        self.assertEqual((saved_code, source), ("7203.T", "YfinanceFetcher"))
+        pd.testing.assert_frame_equal(saved_frame, daily_df)
+
+    def test_hong_kong_pipeline_only_saves_daily_bars_through_its_completed_session(self):
+        pipeline = _make_pipeline()
+        pipeline.db.has_today_data.return_value = False
+        daily = pd.DataFrame({
+            "date": ["2026-12-03", "2026-12-04", "2026-12-07", "unknown"],
+            "close": [100, 105, 500, 800],
+        })
+        pipeline.fetcher_manager.get_daily_data.return_value = (daily, "YfinanceFetcher")
+
+        for at, end_date, closes in (
+            ("2026-12-04T07:59:00+00:00", "2026-12-03", [100]),
+            ("2026-12-04T08:01:00+00:00", "2026-12-04", [100, 105]),
+        ):
+            with self.subTest(at=at):
+                success, error = pipeline.fetch_and_save_stock_data("HK00700", current_time=datetime.fromisoformat(at))
+                self.assertTrue(success, error)
+                self.assertEqual(
+                    pipeline.fetcher_manager.get_daily_data.call_args.kwargs, {"days": 30, "end_date": end_date},
+                )
+                saved_frame, code, source = pipeline.db.save_daily_data.call_args.args
+                self.assertEqual((code, source), ("HK00700", "YfinanceFetcher"))
+                self.assertEqual(saved_frame["close"].tolist(), closes)
 
     def test_process_single_stock_propagates_current_time_to_analyze_stock(self):
         pipeline = StockAnalysisPipeline.__new__(StockAnalysisPipeline)

@@ -417,7 +417,17 @@ class StockAnalysisPipeline:
             return self.fetcher_manager.get_daily_data(
                 code, days=days, end_date=target.isoformat(), required_us_session=target,
             )
-        return self.fetcher_manager.get_daily_data(code, days=days)
+        frame, source = self.fetcher_manager.get_daily_data(code, days=days, end_date=target.isoformat())
+        if frame is None or frame.empty:
+            return frame, source
+
+        dates = frame.get("date")
+        if dates is None and isinstance(frame.index, pd.DatetimeIndex):
+            dates = frame.index
+        if dates is not None:
+            sessions = map(self._coerce_daily_market_context_date, dates)
+            frame = frame.loc[[pd.notna(session) and session <= target for session in sessions]]
+        return frame, source
 
     def fetch_and_save_stock_data(
         self, 
@@ -2138,7 +2148,10 @@ class StockAnalysisPipeline:
             return context
 
         try:
-            df, source_name = self.fetcher_manager.get_daily_data(code, days=60)
+            from src.services.history_loader import get_frozen_target_date
+
+            target = get_frozen_target_date() or self._resolve_resume_target_date(code, analysis_target=analysis_target)
+            df, source_name = self._fetch_analysis_daily_bars(code, target, days=60)
         except Exception as exc:
             logger.warning("[%s] JP/KR daily fallback fetch failed: %s", code, exc)
             return context

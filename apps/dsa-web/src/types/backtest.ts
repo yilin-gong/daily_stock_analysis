@@ -121,5 +121,7 @@ export interface PerformanceMetrics {
   avgDaysToFirstHit?: number;
 
   adviceBreakdown: Record<string, unknown>;
-  diagnostics: Record<string, unknown>;
+  diagnostics: Record<string, unknown> & {
+    sampleRisk?: { sampleCount: number; maxDrawdownPct: number | null; sharpePerSample: number | null };
+  };
 }

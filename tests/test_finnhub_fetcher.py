@@ -90,6 +90,24 @@ class TestFinnhubFetcherFetchRaw(unittest.TestCase):
         self.assertIn('c', df.columns)
 
     @patch('data_provider.finnhub_fetcher.requests.get')
+    def test_daily_candle_range_includes_whole_end_date_in_utc(self, mock_get):
+        cases = [('2026-12-04', '2026-12-04'), ('2026-03-06', '2026-03-09')]
+        for first_day, last_day in cases:
+            with self.subTest(first_day=first_day, last_day=last_day), patch.object(self.fetcher, 'random_sleep'):
+                end_candle = datetime.fromisoformat(f'{last_day}T00:00:00+00:00')
+                mock_get.return_value = _make_mock_response({
+                    's': 'ok', 't': [int(end_candle.timestamp())], 'o': [150],
+                    'h': [151], 'l': [149], 'c': [150], 'v': [1000],
+                })
+                bars = self.fetcher._fetch_raw_data('AAPL', first_day, last_day)
+                params = mock_get.call_args.kwargs['params']
+                start = datetime.fromtimestamp(params['from'], timezone.utc)
+                end = datetime.fromtimestamp(params['to'], timezone.utc)
+                self.assertEqual(start.isoformat(), f'{first_day}T00:00:00+00:00')
+                self.assertEqual(end.isoformat(), f'{last_day}T23:59:59+00:00')
+                self.assertLess(bars.iloc[0]['t'], params['to'])
+
+    @patch('data_provider.finnhub_fetcher.requests.get')
     def test_fetch_raw_empty_response(self, mock_get):
         from data_provider.base import DataFetchError
         mock_get.return_value = _make_mock_response({

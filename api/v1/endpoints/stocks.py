@@ -48,11 +48,11 @@ from src.services.import_parser import (
 from src.services.stock_service import StockService
 from src.services.stock_profile_service import InvalidStockProfileCode, StockProfileService
 from src.services.run_diagnostics import sanitize_diagnostic_text
-from src.services.stock_list_parser import split_stock_list
-from src.services.system_config_service import SystemConfigService
+from src.services.system_config_service import ConfigConflictError, SystemConfigService
 from src.services.us_analyst_price_targets import get_us_analyst_price_targets
 from src.services.us_earnings_calendar import earnings_symbol, get_tracked_us_earnings, summarize_tracked_earnings
 from src.services.watchlist_quotes import WatchlistQuotesResponse, read_watchlist_quotes
+from src.services.watchlist_service import edit_watchlist, watchlist_match_key
 from data_provider.base import normalize_stock_code
 from data_provider.us_index_mapping import is_us_stock_code
 
@@ -64,27 +64,9 @@ router = APIRouter()
 ALLOWED_MIME_STR = ", ".join(ALLOWED_MIME)
 
 
-def _read_watchlist_codes(service: SystemConfigService) -> list:
-    """Read STOCK_LIST codes as-is (no normalization)."""
-    config_data = service.get_config(include_schema=False)
-    stock_list_str = ""
-    for item in config_data.get("items", []):
-        if item.get("key") == "STOCK_LIST":
-            stock_list_str = str(item.get("value", ""))
-            break
-    return split_stock_list(stock_list_str)
-
-
-def _write_watchlist_codes(service: SystemConfigService, codes: list) -> None:
-    """Persist stock codes to STOCK_LIST as-is (no normalization)."""
-    config_data = service.get_config(include_schema=False)
-    config_version = config_data.get("config_version", "")
-    service.update(
-        config_version=config_version,
-        items=[{"key": "STOCK_LIST", "value": ",".join(codes)}],
-        mask_token="******",
-        reload_now=True,
-    )
+def _read_watchlist_codes(service: SystemConfigService) -> list[str]:
+    codes, _ = service.get_watchlist_snapshot()
+    return codes
 
 
 # Stock code validation patterns (aligned with frontend validateStockCode)
@@ -98,7 +80,7 @@ _STOCK_CODE_RE = re.compile(
     r"|\d{4,5}\.T"                            # Japan Yahoo suffix format
     r"|\d{6}\.(?:KS|KQ)"                     # Korea Yahoo suffix format
     r"|\d{4,6}\.(?:TW|TWO)"                  # Taiwan Yahoo suffix format
-    r"|[A-Z]{1,5}(?:\.(?:US|[A-Z]))?"         # US ticker
+    r"|[A-Z]{1,5}(?:\.US|[.-][A-Z])?"         # US ticker
     r")$",
     re.IGNORECASE,
 )
@@ -124,14 +106,6 @@ def _validate_and_normalize_stock_code(code: str) -> str:
             },
         )
     return normalize_stock_code(stripped)
-
-
-def _watchlist_match_key(code: str) -> str:
-    """Return the equivalence key used for watchlist add/remove matching."""
-    normalized = normalize_stock_code(code.strip())
-    if re.fullmatch(r"\d{5}", normalized):
-        return f"HK{normalized}"
-    return normalized.upper()
 
 
 @router.post(
@@ -412,13 +386,18 @@ def add_to_watchlist(
     service: SystemConfigService = Depends(get_system_config_service),
 ) -> WatchlistResponse:
     try:
-        validated = _validate_and_normalize_stock_code(request.stock_code)
-        codes = _read_watchlist_codes(service)
-        existing_keys = [_watchlist_match_key(c) for c in codes]
-        if _watchlist_match_key(validated) not in existing_keys:
-            codes.append(request.stock_code.strip())
-            _write_watchlist_codes(service, codes)
-        return WatchlistResponse(stock_codes=codes, message=f"已加入 {request.stock_code.strip()}")
+        code = request.stock_code.strip()
+        _validate_and_normalize_stock_code(code)
+        key = watchlist_match_key(code)
+
+        def add(codes: list[str]) -> None:
+            if key not in {watchlist_match_key(item) for item in codes}:
+                codes.append(code)
+
+        codes, _ = edit_watchlist(service, add)
+        return WatchlistResponse(stock_codes=codes, message=f"已加入 {code}")
+    except ConfigConflictError as exc:
+        raise HTTPException(409, detail={"error": "config_version_conflict", "message": "自选列表已更新，请重试。"}) from exc
     except HTTPException:
         raise
     except Exception as e:
@@ -445,15 +424,19 @@ def remove_from_watchlist(
     service: SystemConfigService = Depends(get_system_config_service),
 ) -> WatchlistResponse:
     try:
-        validated = _validate_and_normalize_stock_code(request.stock_code)
-        codes = _read_watchlist_codes(service)
-        existing_keys = [_watchlist_match_key(c) for c in codes]
-        requested_key = _watchlist_match_key(validated)
-        if requested_key in existing_keys:
-            idx = existing_keys.index(requested_key)
-            codes.pop(idx)
-            _write_watchlist_codes(service, codes)
-        return WatchlistResponse(stock_codes=codes, message=f"已移除 {request.stock_code.strip()}")
+        code = request.stock_code.strip()
+        _validate_and_normalize_stock_code(code)
+        key = watchlist_match_key(code)
+
+        def remove(codes: list[str]) -> None:
+            keys = [watchlist_match_key(item) for item in codes]
+            if key in keys:
+                codes.pop(keys.index(key))
+
+        codes, _ = edit_watchlist(service, remove)
+        return WatchlistResponse(stock_codes=codes, message=f"已移除 {code}")
+    except ConfigConflictError as exc:
+        raise HTTPException(409, detail={"error": "config_version_conflict", "message": "自选列表已更新，请重试。"}) from exc
     except HTTPException:
         raise
     except Exception as e:

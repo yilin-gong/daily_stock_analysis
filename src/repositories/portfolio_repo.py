@@ -425,10 +425,11 @@ class PortfolioRepository:
         session.refresh(row)
         return row
 
+    def get_trade_in_session(self, *, session: Any, trade_id: int) -> Optional[PortfolioTrade]:
+        return session.get(PortfolioTrade, trade_id)
+
     def delete_trade_in_session(self, *, session: Any, trade_id: int) -> bool:
-        row = session.execute(
-            select(PortfolioTrade).where(PortfolioTrade.id == trade_id).limit(1)
-        ).scalar_one_or_none()
+        row = self.get_trade_in_session(session=session, trade_id=trade_id)
         if row is None:
             return False
         self._invalidate_account_cache_in_session(
@@ -455,10 +456,11 @@ class PortfolioRepository:
         session.flush()
         return True
 
+    def get_corporate_action_in_session(self, *, session: Any, action_id: int) -> Optional[PortfolioCorporateAction]:
+        return session.get(PortfolioCorporateAction, action_id)
+
     def delete_corporate_action_in_session(self, *, session: Any, action_id: int) -> bool:
-        row = session.execute(
-            select(PortfolioCorporateAction).where(PortfolioCorporateAction.id == action_id).limit(1)
-        ).scalar_one_or_none()
+        row = self.get_corporate_action_in_session(session=session, action_id=action_id)
         if row is None:
             return False
         self._invalidate_account_cache_in_session(

@@ -149,6 +149,17 @@ describe('BacktestPage', () => {
     expect(mockGetResults).toHaveBeenCalledWith({ page: 1, limit: 20 });
   });
 
+  it('shows risk from usable simulated samples and the compounding assumption', async () => {
+    mockGetOverallPerformance.mockResolvedValueOnce({
+      ...basePerformance, diagnostics: { sampleRisk: { sampleCount: 2, maxDrawdownPct: 19, sharpePerSample: 0 } },
+    });
+    render(<BacktestPage />);
+    fireEvent.click(await screen.findByText('信号样本风险'));
+    expect(screen.getByText('19.0%')).toBeVisible();
+    expect(screen.getByText('0.00')).toBeVisible();
+    expect(screen.getByText(/信号持有期可能重叠/)).toBeVisible();
+  });
+
   it('loads existing results and retries the summary when the performance endpoint fails', async () => {
     mockGetOverallPerformance.mockRejectedValueOnce(new Error('Summary unavailable'));
 

@@ -284,6 +284,53 @@ class BacktestEngineTestCase(unittest.TestCase):
         self.assertEqual(res["first_hit"], "ambiguous")
         self.assertEqual(res["simulated_exit_reason"], "ambiguous_stop_loss")
 
+    def test_invalid_bounds_withhold_a_later_hit_but_keep_the_close_return(self):
+        start = date(2024, 1, 1)
+        result = BacktestEngine.evaluate_single(
+            operation_advice="买入", analysis_date=start, start_price=100,
+            forward_bars=[Bar(start + timedelta(days=1), math.inf, -math.inf, 102),
+                          Bar(start + timedelta(days=2), 103, 91, 103)],
+            stop_loss=95, take_profit=110, config=EvaluationConfig(eval_window_days=2),
+        )
+        self.assertEqual(result["eval_status"], "completed")
+        self.assertEqual(result["stock_return_pct"], 3.0)
+        self.assertIsNone(result["max_high"])
+        self.assertIsNone(result["min_low"])
+        self.assertIsNone(result["hit_stop_loss"])
+        self.assertIsNone(result["hit_take_profit"])
+        self.assertIsNone(result["simulated_return_pct"])
+        self.assertEqual(result["simulated_exit_reason"], "unverified_target_price_data")
+
+    def test_verified_earlier_hit_remains_when_a_later_bar_is_invalid(self):
+        start = date(2024, 1, 1)
+        result = BacktestEngine.evaluate_single(
+            operation_advice="buy", analysis_date=start, start_price=100,
+            forward_bars=[Bar(start + timedelta(days=1), 111, 98, 102),
+                          Bar(start + timedelta(days=2), math.nan, 0, 100)],
+            stop_loss=95, take_profit=110, config=EvaluationConfig(eval_window_days=2),
+        )
+        self.assertEqual(result["stock_return_pct"], 0.0)
+        self.assertTrue(result["hit_take_profit"])
+        self.assertFalse(result["hit_stop_loss"])
+        self.assertEqual(result["simulated_return_pct"], 10.0)
+
+    def test_invalid_targets_and_overflow_are_never_persisted_as_prices(self):
+        start = date(2024, 1, 1)
+        result = BacktestEngine.evaluate_single(
+            operation_advice="buy", analysis_date=start, start_price=100,
+            forward_bars=[Bar(start + timedelta(days=1), 110, 90, 100)],
+            stop_loss=-math.inf, take_profit=110, config=EvaluationConfig(eval_window_days=1),
+        )
+        self.assertIsNone(result["stop_loss"])
+        self.assertIsNone(result["simulated_return_pct"])
+        self.assertEqual(result["simulated_exit_reason"], "invalid_targets")
+        overflow = BacktestEngine.evaluate_single(
+            operation_advice="buy", analysis_date=start, start_price=1e-300,
+            forward_bars=[Bar(start + timedelta(days=1), 1e300, 1e300, 1e300)],
+            stop_loss=None, take_profit=None, config=EvaluationConfig(eval_window_days=1),
+        )
+        self.assertEqual(overflow["eval_status"], "insufficient_data")
+
     def test_opening_gap_determines_target_order_and_fill(self):
         args = dict(operation_advice="买入", analysis_date=date(2024, 1, 2), start_price=100,
                     stop_loss=95, take_profit=110, config=EvaluationConfig(1))

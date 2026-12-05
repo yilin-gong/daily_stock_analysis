@@ -89,6 +89,8 @@ class _FakeRiskService:
                 "near_alert": True,
                 "triggered_count": 1,
                 "near_count": 2,
+                "evaluated_count": 2,
+                "unavailable_count": 1,
                 "items": [{"symbol": "600519", "loss_pct": 9.8}],
             },
         }
@@ -103,6 +105,8 @@ class TestGetPortfolioSnapshotTool(unittest.TestCase):
         self.assertIn("snapshot", result)
         self.assertIn("risk", result)
         self.assertEqual(result["risk"]["status"], "ok")
+        self.assertEqual(result["risk"]["stop_loss"]["evaluated_count"], 2)
+        self.assertEqual(result["risk"]["stop_loss"]["unavailable_count"], 1)
 
         account = result["snapshot"]["accounts"][0]
         self.assertIn("top_positions", account)

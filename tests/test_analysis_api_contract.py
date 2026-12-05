@@ -163,6 +163,77 @@ def _market_phase_summary() -> dict:
 
 
 class AnalysisApiContractTestCase(unittest.TestCase):
+    def test_manual_market_review_publishes_actual_stage_to_status_and_sse(self) -> None:
+        from src.market_analyzer import MarketAnalyzer, MarketOverview
+
+        class CapturingExecutor:
+            def submit(self, fn, *args, **kwargs):
+                self.run = lambda: fn(*args, **kwargs)
+                return Future()
+
+        original_queue_instance = AnalysisTaskQueue._instance
+        AnalysisTaskQueue._instance = None
+        self.addCleanup(setattr, AnalysisTaskQueue, "_instance", original_queue_instance)
+        queue = AnalysisTaskQueue(max_workers=1)
+        executor = CapturingExecutor()
+        queue._executor = executor
+        events = []
+        queue._broadcast_event = lambda event_type, data: events.append((event_type, data))
+        observed = []
+        notifier = MagicMock()
+
+        def check_stage(expected):
+            status = get_analysis_status(accepted.task_id)
+            self.assertEqual(status.status, "processing")
+            self.assertEqual(status.market_review_stage, expected)
+            self.assertEqual(get_task_list(status=None, limit=1).tasks[0].market_review_stage, expected)
+            observed.append((status.market_review_stage, status.progress, status.message))
+
+        def fetch():
+            check_stage("fetch")
+            return MarketOverview(date="2026-12-04")
+
+        def generate(*args):
+            check_stage("generate")
+            return "## Market review\n\nFixture market observations."
+
+        def persist(**kwargs):
+            check_stage("save")
+
+        with patch.object(analysis_endpoint_module, "_try_acquire_market_review_lock", return_value=object()), \
+             patch.object(analysis_endpoint_module, "_release_market_review_lock"), \
+             patch.object(analysis_endpoint_module, "get_task_queue", return_value=queue), \
+             patch.object(analysis_endpoint_module, "_build_market_review_runtime", return_value=(notifier, None, None)), \
+             patch("src.market_analyzer.DataFetcherManager"), \
+             patch.object(MarketAnalyzer, "get_market_overview", side_effect=fetch), \
+             patch.object(MarketAnalyzer, "_merge_persisted_market_intelligence", return_value=[]), \
+             patch.object(MarketAnalyzer, "generate_market_review", side_effect=generate), \
+             patch("src.core.market_review._persist_market_review_history", side_effect=persist):
+            accepted = trigger_market_review(
+                request=analysis_endpoint_module.MarketReviewRequest(region="cn", send_notification=False),
+                config=Config(market_review_region="cn", report_language="en"),
+            )
+            self.assertIsNone(get_analysis_status(accepted.task_id).market_review_stage)
+            executor.run()
+            terminal = get_analysis_status(accepted.task_id)
+
+        self.assertEqual(observed, [
+            ("fetch", 20, "Fetching market prices and news"),
+            ("generate", 65, "Building the market review"),
+            ("save", 90, "Saving the market review"),
+        ])
+        # Diagnostic events may repeat the active stage alongside a new flow event.
+        self.assertEqual([
+            (data["market_review_stage"], data["progress"], data["message"])
+            for name, data in events
+            if name == "task_progress" and "market_review_stage" in data and "flow_event" not in data
+        ], observed)
+        self.assertEqual((terminal.status, terminal.progress, terminal.market_review_stage), ("completed", 100, None))
+        self.assertIn("Fixture market observations", terminal.market_review_report)
+        self.assertNotIn("market_review_stage", events[-1][1])
+        self.assertIsNone(queue.update_task_progress(accepted.task_id, 95, market_review_stage="notify"))
+        notifier.send.assert_not_called()
+
     def test_market_review_region_is_authoritative_across_active_task_lifecycle(self) -> None:
         if (
             trigger_market_review is None

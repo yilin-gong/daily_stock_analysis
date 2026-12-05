@@ -13,9 +13,10 @@ import threading
 import time
 import unittest
 from datetime import datetime, timedelta
+from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock, call, patch
 
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
@@ -109,8 +110,20 @@ def _successful_spawn_runner(result_queue, stock_codes, schedule_args_overrides)
     result_queue.put({"success": True, "error": None})
 
 
-def _large_failure_spawn_runner(result_queue, stock_codes, schedule_args_overrides):
-    result_queue.put({"success": False, "error": "x" * (1024 * 1024)})
+def _report_result_spawn_runner(
+    result_queue, stock_codes, schedule_args_overrides, *, error=None, exit_delay=0, cleanup_marker=None,
+):
+    worker = SimpleNamespace(
+        _run_analysis_locked=lambda *args, **kwargs: error is None,
+        _last_error=error,
+        _last_skip_reason=None,
+    )
+    with patch("src.services.runtime_scheduler.RuntimeSchedulerService", return_value=worker):
+        _run_scheduled_analysis_process(result_queue, stock_codes, schedule_args_overrides)
+    if exit_delay:
+        time.sleep(exit_delay)
+    if cleanup_marker:
+        Path(cleanup_marker).touch()
 
 
 def _exit_with_live_descendant_spawn_runner(result_queue, stock_codes, schedule_args_overrides):
@@ -166,7 +179,29 @@ class RuntimeSchedulerServiceTestCase(unittest.TestCase):
             _run_scheduled_analysis_process(queue, None, {"_scheduled_for": due.isoformat(), "no_notify": True})
         service_type.assert_called_once_with(schedule_args_overrides={"no_notify": True})
         worker._run_analysis_locked.assert_called_once_with(None, scheduled_for=due)
-        self.assertEqual(queue.put.call_args.args[0]["skipped"], "scheduled_occurrence_already_claimed")
+        self.assertEqual(queue.mock_calls, [
+            call.put({"success": True, "error": None, "skipped": "scheduled_occurrence_already_claimed"}),
+            call.close(),
+            call.join_thread(),
+        ])
+
+    def test_us_child_keeps_its_runner_and_exact_scheduled_time(self) -> None:
+        from src.services.us_session_scheduler import run_us_session_occurrence
+
+        due = datetime.fromisoformat("2026-12-04T16:16:00-05:00")
+        queue = MagicMock()
+        worker = MagicMock(_last_error=None, _last_skip_reason=None)
+        worker._run_analysis_locked.return_value = True
+        with patch("src.services.runtime_scheduler.os.setsid"), patch(
+            "src.services.runtime_scheduler.RuntimeSchedulerService", return_value=worker,
+        ) as service_type:
+            _run_scheduled_analysis_process(queue, None, {
+                "_scheduled_for": due.isoformat(), "_us_session_automation": True,
+            })
+
+        service_type.assert_called_once_with(task_runner=run_us_session_occurrence, schedule_args_overrides={})
+        worker._run_analysis_locked.assert_called_once_with(None, scheduled_for=due)
+        queue.put.assert_called_once_with({"success": True, "error": None, "skipped": None})
 
     def test_analysis_timeout_reads_current_environment_with_safe_bounds(self) -> None:
         service = RuntimeSchedulerService()
@@ -453,15 +488,51 @@ class RuntimeSchedulerServiceTestCase(unittest.TestCase):
             schedule_times=["18:00"],
         )
         service = RuntimeSchedulerService(config_provider=lambda: config)
-        service._analysis_process_target = _large_failure_spawn_runner
-        service._analysis_timeout_seconds = lambda: 2
+        error = "x" * (1024 * 1024)
+        service._analysis_process_target = partial(_report_result_spawn_runner, error=error)
+        service._analysis_timeout_seconds = lambda: 5
+        self.addCleanup(service.stop)
 
         self.assertTrue(service.run_now()["accepted"])
-        deadline = time.monotonic() + 5
-        while service.status()["last_error"] is None and time.monotonic() < deadline:
-            time.sleep(0.05)
+        self.assertTrue(service._run_lock.acquire(timeout=12))
+        service._run_lock.release()
 
-        self.assertTrue(service.status()["last_error"].startswith("x"))
+        self.assertEqual(service.status()["last_error"], error)
+
+    def test_slow_worker_can_finish_cleanup_after_sending_success(self) -> None:
+        service = RuntimeSchedulerService(config_provider=SimpleNamespace)
+        service._analysis_timeout_seconds = lambda: 5
+        self.addCleanup(service.stop)
+        with tempfile.TemporaryDirectory() as directory:
+            marker = Path(directory) / "cleanup-finished"
+            service._analysis_process_target = partial(
+                _report_result_spawn_runner, exit_delay=2.5, cleanup_marker=marker,
+            )
+            self.assertTrue(service.run_now()["accepted"])
+            self.assertTrue(service._run_lock.acquire(timeout=12))
+            service._run_lock.release()
+            self.assertTrue(marker.is_file(), "worker was killed before it finished its exit cleanup")
+
+        status = service.status()
+        self.assertIsNotNone(status["last_success_at"])
+        self.assertIsNone(status["last_error"])
+
+    def test_keeps_real_success_receipt_after_terminating_lingering_worker(self) -> None:
+        service = RuntimeSchedulerService(config_provider=SimpleNamespace)
+        service._analysis_timeout_seconds = lambda: 5
+        service._analysis_process_target = partial(_report_result_spawn_runner, exit_delay=30)
+        self.addCleanup(service.stop)
+        with patch("src.services.runtime_scheduler.WORKER_EXIT_GRACE_SECONDS", 0.1), self.assertLogs(
+            "src.services.runtime_scheduler", level="WARNING",
+        ) as logs:
+            self.assertTrue(service.run_now()["accepted"])
+            self.assertTrue(service._run_lock.acquire(timeout=12))
+            service._run_lock.release()
+
+        self.assertTrue(any("terminating process tree" in message for message in logs.output))
+        status = service.status()
+        self.assertIsNotNone(status["last_success_at"])
+        self.assertIsNone(status["last_error"])
 
     @unittest.skipUnless(os.name == "posix", "POSIX process-group regression")
     def test_worker_exit_without_result_terminates_remaining_process_group(self) -> None:

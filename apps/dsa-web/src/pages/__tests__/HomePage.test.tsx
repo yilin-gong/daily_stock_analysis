@@ -3001,7 +3001,13 @@ describe('HomePage', () => {
       region: 'cn',
       taskId: 'task-1',
     });
-    vi.mocked(analysisApi.getStatus).mockResolvedValue({
+    vi.mocked(analysisApi.getStatus).mockResolvedValueOnce({
+      taskId: 'task-1',
+      status: 'processing',
+      marketReviewStage: 'fetch',
+      progress: 20,
+      message: 'Fetching market prices and news',
+    }).mockResolvedValue({
       taskId: 'task-1',
       status: 'completed',
       marketReviewReport: '市场复盘报告示例文本',
@@ -3027,7 +3033,9 @@ describe('HomePage', () => {
         regions: undefined,
       });
     });
-    expect(await screen.findByText('大盘复盘已完成')).toBeInTheDocument();
+    expect(await screen.findByText(/正在读取市场行情和资讯/)).toBeVisible();
+    expect(await screen.findByText('大盘复盘已完成', {}, { timeout: 4000 })).toBeInTheDocument();
+    expect(screen.queryByText(/正在读取市场行情和资讯/)).not.toBeInTheDocument();
     expect(await screen.findByText('市场复盘报告示例文本')).toBeInTheDocument();
     expect(analysisApi.getStatus).toHaveBeenCalledWith('task-1', {
       signal: expect.any(AbortSignal),

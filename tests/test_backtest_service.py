@@ -2858,6 +2858,19 @@ class BacktestServiceTestCase(unittest.TestCase):
         self.assertEqual(summary["scope"], "overall")
         self.assertEqual(summary["win_count"], 1)
 
+    def test_legacy_summary_returns_same_sample_risk_without_rerunning_reports(self) -> None:
+        service = BacktestService(self.db)
+        service.run_backtest(code="600519", force=False, eval_window_days=3, min_age_days=0, limit=10)
+        original = service.get_summary(scope="stock", code="600519", eval_window_days=3)
+        risk = original["diagnostics"]["sample_risk"]
+        self.assertEqual(risk["sample_count"], 1)
+        with self.db.get_session() as session:
+            session.query(BacktestSummary).update({"diagnostics_json": "{}"})
+            session.commit()
+        legacy = service.get_summary(scope="stock", code="600519", eval_window_days=3)
+        self.assertEqual(legacy["diagnostics"]["sample_risk"], risk)
+        self.assertEqual(legacy["win_count"], original["win_count"])
+
     def test_agent_learning_summary_helpers_keep_skill_rollups_neutral_until_supported(self) -> None:
         service = BacktestService(self.db)
         service.run_backtest(code="600519", force=False, eval_window_days=3, min_age_days=0, limit=10)

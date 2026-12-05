@@ -16,6 +16,10 @@ DSA 将选股能力作为主项目的一部分维护。实现参考 [AlphaSift](
 
 ## 配置
 
+已保存的美股选股批次可勾选候选标的并执行「加入自选」或「分析所选」。加入自选会保留原有名单。提交分析会创建个股报告任务，按当前模型及数据源配置运行。两个操作分别返回每只股票的处理结果，包括已经存在、正在分析和未提交的情况。服务端按保存的批次核对代码与别名。
+
+对应接口为 `POST /api/v1/screening/runs/{run_id}/promote-watchlist` 和 `POST /api/v1/screening/runs/{run_id}/analyze-selected`，请求体为 `{"stock_codes":["AAPL","MSFT"]}`，每次最多 100 个代码。
+
 默认关闭：
 
 ```dotenv

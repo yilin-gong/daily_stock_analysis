@@ -123,6 +123,10 @@ const toTaskInfo = (data: Record<string, unknown>): TaskInfo => {
   if (typeof data.region === 'string' && data.region.trim()) {
     task.region = data.region;
   }
+  const reviewStage = data.market_review_stage;
+  if (reviewStage === 'fetch' || reviewStage === 'generate' || reviewStage === 'save' || reviewStage === 'notify') {
+    task.marketReviewStage = reviewStage;
+  }
 
   return task;
 };

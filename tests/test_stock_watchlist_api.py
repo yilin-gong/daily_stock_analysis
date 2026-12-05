@@ -11,6 +11,7 @@ from api.v1.endpoints.stocks import add_to_watchlist, get_watchlist, remove_from
 from api.v1.schemas.history import WatchlistRequest
 from src.config import Config, setup_env
 from src.core.config_manager import ConfigManager
+from src.services.stock_list_parser import split_stock_list
 from src.services.system_config_service import SystemConfigService
 
 
@@ -20,11 +21,8 @@ class FakeSystemConfigService:
         self.config_version = "cfg-v1"
         self.update_calls: list[str] = []
 
-    def get_config(self, include_schema: bool = False) -> dict:
-        return {
-            "config_version": self.config_version,
-            "items": [{"key": "STOCK_LIST", "value": self.stock_list}],
-        }
+    def get_watchlist_snapshot(self) -> tuple[list[str], str]:
+        return split_stock_list(self.stock_list), self.config_version
 
     def update(self, **kwargs) -> None:
         items = kwargs["items"]
@@ -237,5 +235,7 @@ def test_watchlist_clear_takes_effect_despite_container_override(tmp_path):
             assert cleared.stock_codes == []
             assert runtime_config.stock_list == []
             assert get_watchlist(service=service).stock_codes == []
+            with patch.dict(os.environ, {"STOCK_LIST": "600519"}):
+                assert get_watchlist(service=service).stock_codes == []
         finally:
             Config.reset_instance()

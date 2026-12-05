@@ -278,6 +278,32 @@ export interface MarketReviewBreadth {
   turnoverUnit?: string;
 }
 
+export interface UsSectorReviewMove {
+  symbol: string;
+  changePct: number;
+}
+
+export interface UsSectorReview {
+  version: 1;
+  sessionDate: string;
+  previousSessionDate: string;
+  nextSessionDate: string | null;
+  coverage: { priced: number; total: number; attributed: number; contextOnly: number; withoutNews: number };
+  breadth: { up: number; down: number; flat: number };
+  spreadPp: number | null;
+  strongest: UsSectorReviewMove[];
+  weakest: UsSectorReviewMove[];
+  missingSymbols: string[];
+  catalysts: {
+    symbol: string;
+    relationship: 'reported_explanation' | 'context';
+    title: string;
+    url: string;
+    publisher: string;
+    publishedAt: string;
+  }[];
+}
+
 export interface MarketReviewPayload {
   version?: number;
   kind?: 'market_review' | string;
@@ -294,6 +320,7 @@ export interface MarketReviewPayload {
   sectors?: SectorRankings;
   concepts?: SectorRankings;
   usSectorSnapshot?: UsMarketSectorSnapshot;
+  usSectorReview?: UsSectorReview;
   news?: Array<Record<string, unknown>>;
   sections?: MarketReviewPayloadSection[];
   markets?: Record<string, MarketReviewPayload>;
@@ -509,12 +536,16 @@ export type AnalyzeAsyncResponse = TaskAccepted | BatchTaskAcceptedResponse;
 
 export type AnalyzeResponse = AnalysisResult | AnalyzeAsyncResponse;
 
+export type MarketReviewStage = 'fetch' | 'generate' | 'save' | 'notify';
+
 /** Task status */
 export interface TaskStatus {
   taskId: string;
   traceId?: string;
   status: 'pending' | 'processing' | 'completed' | 'failed' | 'cancel_requested' | 'cancelled';
   progress?: number;
+  message?: string | null;
+  marketReviewStage?: MarketReviewStage | null;
   result?: AnalysisResult;
   marketReviewReport?: string;
   marketReviewPayload?: MarketReviewPayload;
@@ -536,6 +567,7 @@ export interface TaskInfo {
   status: 'pending' | 'processing' | 'completed' | 'failed' | 'cancel_requested' | 'cancelled';
   progress: number;
   message?: string;
+  marketReviewStage?: MarketReviewStage | null;
   reportType: string;
   createdAt: string;
   startedAt?: string;

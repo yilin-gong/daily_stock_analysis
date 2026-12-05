@@ -38,12 +38,14 @@ import {
   type ScreeningRunSummary,
   type ScreeningScreenResponse,
   type ScreeningScreenTaskStatus,
+  type ScreeningSelectionAction,
+  type ScreeningSelectionItem,
   type ScreeningStrategy,
 } from '../api/screening';
 import { getParsedApiError, toApiErrorMessage, type ParsedApiError } from '../api/error';
 import { useUiLanguage } from '../contexts/UiLanguageContext';
 import type { UiLanguage } from '../i18n/uiText';
-import { SCREENING_TEXT, screeningText, type ScreeningTextKey } from '../locales/screening';
+import { SCREENING_SELECTION_STATUS, SCREENING_TEXT, screeningText, type ScreeningTextKey } from '../locales/screening';
 import { AppPage, Button, InlineAlert, Select } from '../components/common';
 import { ScreeningRunScorecard } from '../components/screening/ScreeningRunScorecard';
 
@@ -52,6 +54,13 @@ const DEFAULT_STRATEGIES: Record<string, string> = { us: 'us_momentum_liquidity'
 const SCREEN_TASK_STORAGE_KEY = 'dsa.screening.activeScreenTask.v1';
 const SCREEN_TASK_POLL_INTERVAL_MS = 2000;
 const CUSTOM_STRATEGY_OPTION_VALUE = '__custom_strategy__';
+const US_INDEX_CODES = new Set(['SPX', 'GSPC', 'DJI', 'DJIA', 'IXIC', 'NASDAQ', 'NDX', 'VIX', 'RUT']);
+
+const selectionSymbol = (value: string): string | null => {
+  if (typeof value !== 'string') return null;
+  const code = value.trim().toUpperCase().replace(/\.US$/, '').replace(/-([A-Z])$/, '.$1');
+  return /^[A-Z]{1,5}(?:\.[A-Z])?$/.test(code) && !US_INDEX_CODES.has(code) ? code : null;
+};
 const STRATEGY_CATEGORY_LABELS: Record<string, ScreeningTextKey> = {
   framework: 'framework',
   income: 'income',
@@ -977,6 +986,11 @@ const StockScreeningPage: React.FC = () => {
   const [loadingHotspots, setLoadingHotspots] = useState(false);
   const [hotspotError, setHotspotError] = useScreeningMessage(language);
   const [screenMeta, setScreenMeta] = useState<ScreeningScreenResponse | null>(null);
+  const [selectedCandidateCodes, setSelectedCandidateCodes] = useState<string[]>([]);
+  const [pendingSelectionAction, setPendingSelectionAction] = useState<ScreeningSelectionAction | null>(null);
+  const [selectionReceipt, setSelectionReceipt] = useState<ScreeningSelectionItem[]>([]);
+  const [selectionError, setSelectionError] = useState<ScreeningTextKey | null>(null);
+  const selectionRequestRef = useRef<symbol | null>(null);
   const [expandedCode, setExpandedCode] = useState<string | null>(null);
   const [loading, setLoading] = useState(Boolean(restoredTask?.taskId));
   const [enabling, setEnabling] = useState(false);
@@ -1005,6 +1019,13 @@ const StockScreeningPage: React.FC = () => {
     selectedStrategy?.category || selectedStrategy?.tag || selectedStrategy?.tags?.[0],
   );
   const displayedStrategy = selectedStrategy ? selectedStrategyTitle : screeningText(language, 'customStrategyValue', { strategy });
+  const selectionRunId = !loading && screenMeta?.market === 'us' ? screenMeta.runId?.trim() : undefined;
+  const selectableCodes = useMemo(() => [...new Set(candidates.flatMap(({ code }) => selectionSymbol(code) ?? []))], [candidates]);
+  const showSelection = Boolean(selectionRunId && selectableCodes.length);
+  const allCandidatesSelected = selectedCandidateCodes.length === selectableCodes.length;
+  const selectionCounts = new Map<ScreeningSelectionItem['status'], number>();
+  for (const item of selectionReceipt) selectionCounts.set(item.status, (selectionCounts.get(item.status) || 0) + 1);
+  const selectionLabels = SCREENING_SELECTION_STATUS[language];
   const screenMessages = useMemo(() => getScreenMessages(language, screenMeta), [language, screenMeta]);
   const selectedHotspot = useMemo(
     () => hotspots.find((item) => item.topic === selectedHotspotTopic),
@@ -1028,12 +1049,51 @@ const StockScreeningPage: React.FC = () => {
         ? copy.disabled
         : available ? copy.enabled : copy.screeningUnavailable;
 
+  const resetSelection = useCallback(() => {
+    selectionRequestRef.current = null;
+    setSelectedCandidateCodes([]);
+    setPendingSelectionAction(null);
+    setSelectionReceipt([]);
+    setSelectionError(null);
+  }, []);
+
+  useEffect(() => () => { selectionRequestRef.current = null; }, []);
+
   const applyScreenResult = useCallback((result: ScreeningScreenResponse) => {
     const nextCandidates = result.candidates || [];
+    resetSelection();
     setScreenMeta(result);
     setCandidates(nextCandidates);
     setExpandedCode(nextCandidates[0]?.code ?? null);
-  }, []);
+  }, [resetSelection]);
+
+  const updateSelection = (codes: string[]) => {
+    setSelectedCandidateCodes(codes);
+    setSelectionReceipt([]);
+    setSelectionError((current) => current === 'selectionStale' ? current : null);
+  };
+
+  const submitSelection = async (action: ScreeningSelectionAction) => {
+    if (!selectionRunId || !selectedCandidateCodes.length || selectionRequestRef.current || selectionError === 'selectionStale') return;
+    const request = Symbol();
+    selectionRequestRef.current = request;
+    setPendingSelectionAction(action);
+    setSelectionReceipt([]);
+    setSelectionError(null);
+    try {
+      const response = await screeningApi.actOnSelection(selectionRunId, action, selectedCandidateCodes);
+      if (selectionRequestRef.current === request) setSelectionReceipt(response.items);
+    } catch (error) {
+      if (selectionRequestRef.current !== request) return;
+      const { status } = getParsedApiError(error);
+      setSelectionError(status === 404 ? 'selectionStale' : status === 409 ? 'selectionConflict' : 'selectionFailed');
+    } finally {
+      if (selectionRequestRef.current === request) {
+        selectionRequestRef.current = null;
+        setPendingSelectionAction(null);
+      }
+    }
+  };
 
   const loadHistory = useCallback(async () => {
     setHistoryLoading(true);
@@ -1053,6 +1113,7 @@ const StockScreeningPage: React.FC = () => {
     const requestId = historyRunRequestIdRef.current + 1;
     historyRunRequestIdRef.current = requestId;
     const isCurrentRequest = () => historyRunRequestIdRef.current === requestId;
+    resetSelection();
     // 与运行中的选股任务互斥：手动选择历史记录后，暂停/取消后台任务轮询，
     // 避免任务完成后把当前任务的候选结果回写到历史上下文中。
     setActiveTaskId(null);
@@ -1100,9 +1161,10 @@ const StockScreeningPage: React.FC = () => {
         setLoading(false);
       }
     }
-  }, [setError, setHistoryError, setTaskMessage, applyScreenResult, market, maxResults, strategy]);
+  }, [setError, setHistoryError, setTaskMessage, applyScreenResult, resetSelection, market, maxResults, strategy]);
 
   const clearScreeningResults = () => {
+    resetSelection();
     setCandidates([]);
     setScreenMeta(null);
     setExpandedCode(null);
@@ -1561,6 +1623,7 @@ const StockScreeningPage: React.FC = () => {
     // 递增请求代号作废飞行中的历史详情与自动恢复响应；
     // 解除自动恢复门闩，保证刚提交的任务轮询立即可启动。
     historyRunRequestIdRef.current += 1;
+    resetSelection();
     setRestoreResolved(true);
     setLoading(true);
     setError(null);
@@ -2072,6 +2135,54 @@ const StockScreeningPage: React.FC = () => {
           <ScreeningRunScorecard runId={screenMeta.runId} language={language} />
         ) : null}
 
+        {showSelection ? (
+          <div role="group" aria-label={copy.selectionGroup} className="mb-3 space-y-2 rounded-xl border border-border bg-surface/70 p-3">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="mr-auto text-xs font-semibold text-foreground">
+                {screeningText(language, 'selectionCount', { count: selectedCandidateCodes.length })}
+              </span>
+              <Button
+                size="sm" variant="ghost" className="min-h-11 text-xs" disabled={Boolean(pendingSelectionAction)}
+                onClick={() => updateSelection(allCandidatesSelected ? [] : selectableCodes)}
+              >
+                {allCandidatesSelected ? copy.selectionClear : copy.selectionSelectAll}
+              </Button>
+              <Button
+                size="sm" variant="secondary" className="min-h-11 whitespace-normal text-xs"
+                disabled={!selectedCandidateCodes.length || Boolean(pendingSelectionAction) || selectionError === 'selectionStale'}
+                isLoading={pendingSelectionAction === 'promote-watchlist'}
+                onClick={() => void submitSelection('promote-watchlist')}
+              >
+                <Bookmark className="h-4 w-4 shrink-0" aria-hidden="true" />{copy.selectionPromote}
+              </Button>
+              <Button
+                size="sm" variant="home-action-ai" className="min-h-11 whitespace-normal text-xs"
+                disabled={!selectedCandidateCodes.length || Boolean(pendingSelectionAction) || selectionError === 'selectionStale'}
+                isLoading={pendingSelectionAction === 'analyze-selected'}
+                onClick={() => void submitSelection('analyze-selected')}
+              >
+                <Play className="h-4 w-4 shrink-0" aria-hidden="true" />{copy.selectionQueue}
+              </Button>
+            </div>
+            <p className="text-xs leading-5 text-secondary-text">{copy.selectionCost}</p>
+            <div role="status" className={selectionReceipt.length || selectionError ? 'text-xs text-foreground' : 'sr-only'}>
+              {selectionError ? copy[selectionError] : [...selectionCounts].map(([status, count]) => `${selectionLabels[status]} ${count}`).join(' · ')}
+            </div>
+            {selectionReceipt.length > 0 ? (
+              <details className="text-xs text-secondary-text">
+                <summary className="min-h-11 cursor-pointer py-3 font-medium">{copy.selectionReceipt}</summary>
+                <ul className="grid gap-x-4 gap-y-1 sm:grid-cols-2">
+                  {selectionReceipt.map((item, index) => (
+                    <li key={`${item.code}-${index}`} className="break-words">
+                      <strong className="font-mono">{item.code}</strong> · {selectionLabels[item.status]}
+                    </li>
+                  ))}
+                </ul>
+              </details>
+            ) : null}
+          </div>
+        ) : null}
+
         {candidates.length === 0 ? (
           <div className="rounded-xl border border-dashed border-border bg-surface/70 px-5 py-10 text-center">
             <p className="text-sm font-medium text-foreground">{copy.emptyCandidates}</p>
@@ -2081,16 +2192,17 @@ const StockScreeningPage: React.FC = () => {
             <table aria-labelledby="screening-results-title" className="w-full table-fixed border-collapse text-sm xl:table-auto">
               <thead className="bg-surface text-left text-xs text-secondary-text">
                 <tr>
+                  {showSelection ? <th scope="col" className="w-8 sm:w-11"><span className="sr-only">{copy.selectionGroup}</span></th> : null}
                   <th scope="col" className="hidden w-14 px-3 py-3 font-semibold xl:table-cell">#</th>
-                  <th scope="col" className="w-[28%] px-1.5 py-3 font-semibold sm:px-3 xl:w-auto">{copy.code}</th>
+                  <th scope="col" className={`${showSelection ? 'w-[24%] sm:w-[28%]' : 'w-[28%]'} px-1.5 py-3 font-semibold sm:px-3 xl:w-auto`}>{copy.code}</th>
                   <th scope="col" className="hidden px-3 py-3 font-semibold xl:table-cell">{copy.industry}</th>
-                  <th scope="col" className="w-[28%] px-1.5 py-3 font-semibold sm:px-3 xl:w-auto">
+                  <th scope="col" className={`${showSelection ? 'w-[22%] sm:w-[23%]' : 'w-[28%]'} px-1.5 py-3 font-semibold sm:px-3 xl:w-auto`}>
                     {isUsDailyResult ? copy.usAdjustedClose : market === 'us' ? copy.usPrice : copy.price}
                   </th>
-                  <th scope="col" className="w-[19%] whitespace-nowrap px-1.5 py-3 font-semibold sm:px-3 xl:w-auto">{copy.score}</th>
+                  <th scope="col" className={`${showSelection ? 'w-[16%] sm:w-[19%]' : 'w-[19%]'} whitespace-nowrap px-1.5 py-3 font-semibold sm:px-3 xl:w-auto`}>{copy.score}</th>
                   <th scope="col" className="hidden px-3 py-3 font-semibold xl:table-cell">{copy.rankingBasis}</th>
                   <th scope="col" className="hidden px-3 py-3 font-semibold xl:table-cell">{copy.risk}</th>
-                  <th scope="col" className="w-[25%] px-1.5 py-3 font-semibold sm:px-3 xl:w-auto">{copy.details}</th>
+                  <th scope="col" className={`${showSelection ? 'w-[52px] sm:w-auto' : 'w-[25%]'} px-1.5 py-3 font-semibold sm:px-3 xl:w-auto`}>{copy.details}</th>
                 </tr>
               </thead>
               <tbody>
@@ -2112,9 +2224,27 @@ const StockScreeningPage: React.FC = () => {
                   const riskFlags = [...(item.riskFlags || []), ...(item.llmRisks || [])];
                   const detailId = `screening-detail-${item.rank}`;
                   const codeId = `${detailId}-stock`;
+                  const ticker = showSelection ? selectionSymbol(item.code) : null;
                   return (
                     <Fragment key={`${item.rank}-${item.code}`}>
                       <tr className="border-t border-border align-top transition-colors hover:bg-hover/50">
+                        {showSelection ? (
+                          <td className="p-0">
+                            {ticker ? (
+                              <label className="grid min-h-11 w-full cursor-pointer place-items-center">
+                                <input
+                                  type="checkbox" checked={selectedCandidateCodes.includes(ticker)}
+                                  disabled={Boolean(pendingSelectionAction)}
+                                  aria-label={screeningText(language, 'selectionCheck', { code: item.code })}
+                                  className="h-4 w-4 accent-cyan"
+                                  onChange={(event) => updateSelection(event.target.checked
+                                    ? [...selectedCandidateCodes, ticker]
+                                    : selectedCandidateCodes.filter((code) => code !== ticker))}
+                                />
+                              </label>
+                            ) : <span className="sr-only">{selectionLabels.unsupported_symbol}</span>}
+                          </td>
+                        ) : null}
                         <td className="hidden px-3 py-3 text-secondary-text xl:table-cell">{item.rank}</td>
                         <th scope="row" className="px-1.5 py-3 text-left text-foreground [overflow-wrap:anywhere] sm:px-3">
                           <span id={codeId} className="block font-mono font-semibold">{item.code}</span>
@@ -2153,7 +2283,7 @@ const StockScreeningPage: React.FC = () => {
                       </tr>
                       <tr id={detailId} hidden={!expanded} className="border-t border-border bg-surface/45">
                         {expanded ? (
-                          <td colSpan={8} className="px-3 py-4 sm:px-4">
+                          <td colSpan={showSelection ? 9 : 8} className="px-3 py-4 sm:px-4">
                             <div className="grid gap-4 lg:grid-cols-[1.1fr_1fr]">
                               <div className="space-y-3">
                                 <div className="grid gap-3 md:grid-cols-2">

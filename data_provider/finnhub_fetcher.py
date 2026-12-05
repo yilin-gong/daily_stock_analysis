@@ -9,7 +9,7 @@ Markets: US only
 
 import logging
 import os
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Optional
 from zoneinfo import ZoneInfo
 
@@ -70,14 +70,15 @@ class FinnhubFetcher(BaseFetcher):
             raise DataFetchError(f"[Finnhub] {stock_code} is not a US stock")
 
         symbol = stock_code.strip().upper()
-        start_ts = int(datetime.strptime(start_date, '%Y-%m-%d').timestamp())
-        end_ts = int(datetime.strptime(end_date, '%Y-%m-%d').timestamp())
+        # Daily candle labels are UTC dates, and Finnhub's end bound is inclusive.
+        start = datetime.strptime(start_date, '%Y-%m-%d').replace(tzinfo=timezone.utc)
+        end = datetime.strptime(end_date, '%Y-%m-%d').replace(tzinfo=timezone.utc) + timedelta(days=1)
 
         params = {
             'symbol': symbol,
             'resolution': 'D',
-            'from': start_ts,
-            'to': end_ts,
+            'from': int(start.timestamp()),
+            'to': int(end.timestamp()) - 1,
         }
 
         try:

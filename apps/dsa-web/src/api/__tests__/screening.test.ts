@@ -49,6 +49,16 @@ describe('screeningApi', () => {
     expect(post).not.toHaveBeenCalled();
   });
 
+  it('posts explicit selected codes and rejects a receipt from a different run', async () => {
+    post.mockResolvedValueOnce({ data: { run_id: 'run/id', items: [{ code: 'AAPL', status: 'queued', task_id: 'task' }] } });
+    expect(await screeningApi.actOnSelection('run/id', 'analyze-selected', ['AAPL'])).toEqual({
+      runId: 'run/id', items: [{ code: 'AAPL', status: 'queued', taskId: 'task' }],
+    });
+    expect(post).toHaveBeenCalledExactlyOnceWith('/api/v1/screening/runs/run%2Fid/analyze-selected', { stock_codes: ['AAPL'] });
+    post.mockResolvedValueOnce({ data: { run_id: 'different', items: [{ code: 'AAPL', status: 'added' }] } });
+    await expect(screeningApi.actOnSelection('run/id', 'promote-watchlist', ['AAPL'])).rejects.toThrow('Invalid screening selection receipt');
+  });
+
   it.each(['screen', 'task', 'history'])('preserves item provenance through the %s response mapping', async (entry) => {
     const items = [
       { code: 'llm_thesis', text: '模型论点', source: 'llm', quality: 'inferred' },

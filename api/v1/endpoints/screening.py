@@ -4,19 +4,26 @@
 from __future__ import annotations
 
 import uuid
-from typing import Any, Dict, List, Literal, Optional
+from typing import Annotated, Any, Callable, Dict, List, Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field, field_validator
 
-from api.deps import get_config_dep, get_database_manager
+from api.deps import get_config_dep, get_database_manager, get_system_config_service
 from api.v1.errors import api_error
 from api.v1.schemas.screening_scorecard import ScreeningRunScorecardResponse
 from src.config import Config
 from src.services.screening.config import Config as ScreeningRuntimeConfig
 from src.services.screening.filter import check_hard_filters, validate_check_snapshot
 from src.services.screening.strategy import load_all_strategies
+from src.services.screening_funnel_service import (
+    MAX_SELECTION_CODES,
+    promote_selected_stocks,
+    queue_selected_stocks,
+    resolve_screening_selection,
+)
 from src.services.screening_service import ScreeningService, _ensure_screening_enabled
+from src.services.system_config_service import ConfigConflictError, SystemConfigService
 from src.services.task_queue import TaskStatus as QueueTaskStatus
 from src.services.task_queue import get_task_queue
 from src.storage import DatabaseManager
@@ -96,6 +103,24 @@ class ScreeningScreenTaskStatus(BaseModel):
     message: Optional[str] = None
     error: Optional[str] = None
     result: Optional[Dict[str, Any]] = None
+
+
+class ScreeningSelectionRequest(BaseModel):
+    stock_codes: list[Annotated[str, Field(min_length=1, max_length=32)]] = Field(min_length=1, max_length=MAX_SELECTION_CODES)
+
+
+class ScreeningSelectionItem(BaseModel):
+    code: str
+    status: Literal[
+        "added", "already_present", "queued", "already_running", "unsupported_symbol",
+        "not_in_run", "duplicate_selection", "not_submitted",
+    ]
+    task_id: str | None = None
+
+
+class ScreeningSelectionResponse(BaseModel):
+    run_id: str
+    items: list[ScreeningSelectionItem]
 
 
 def _service(config: Config, db_manager: Any = None) -> ScreeningService:
@@ -317,6 +342,51 @@ def screening_history_scorecard(
     if scorecard is None:
         raise api_error(404, "screening_run_not_found", f"选股运行 {run_id} 不存在。")
     return ScreeningRunScorecardResponse.model_validate(scorecard)
+
+
+def _act_on_screening_selection(
+    run_id: str,
+    request: ScreeningSelectionRequest,
+    config: Config,
+    db_manager: DatabaseManager,
+    act: Callable[[list[str]], dict[str, dict[str, str]]],
+) -> ScreeningSelectionResponse:
+    run = _service(config, db_manager).history_detail(run_id)
+    if run.get("market") != "us":
+        raise api_error(400, "screening_selection_unsupported_market", "批量操作仅支持已保存的美股选股结果。")
+    selection = resolve_screening_selection(run, request.stock_codes)
+    codes = [code for code, error in selection if error is None]
+    outcomes = act(codes) if codes else {}
+    return ScreeningSelectionResponse(
+        run_id=run_id,
+        items=[ScreeningSelectionItem.model_validate({
+            "code": code, **({"status": error} if error else outcomes[code]),
+        }) for code, error in selection],
+    )
+
+
+@router.post("/runs/{run_id}/promote-watchlist", response_model=ScreeningSelectionResponse)
+def promote_screening_selection(
+    run_id: str,
+    request: ScreeningSelectionRequest,
+    config: Config = Depends(get_config_dep),
+    db_manager: DatabaseManager = Depends(get_database_manager),
+    service: SystemConfigService = Depends(get_system_config_service),
+) -> ScreeningSelectionResponse:
+    try:
+        return _act_on_screening_selection(run_id, request, config, db_manager, lambda codes: promote_selected_stocks(codes, service))
+    except ConfigConflictError as exc:
+        raise api_error(409, "config_version_conflict", "自选列表已更新，请重试。") from exc
+
+
+@router.post("/runs/{run_id}/analyze-selected", response_model=ScreeningSelectionResponse)
+def analyze_screening_selection(
+    run_id: str,
+    request: ScreeningSelectionRequest,
+    config: Config = Depends(get_config_dep),
+    db_manager: DatabaseManager = Depends(get_database_manager),
+) -> ScreeningSelectionResponse:
+    return _act_on_screening_selection(run_id, request, config, db_manager, lambda codes: queue_selected_stocks(codes, get_task_queue()))
 
 
 @router.get("/source-history")

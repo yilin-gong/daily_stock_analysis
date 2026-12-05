@@ -314,6 +314,17 @@ export type ScreeningRunDetail = ScreeningRunSummary & {
   result: ScreeningScreenResponse;
 };
 
+export type ScreeningSelectionAction = 'promote-watchlist' | 'analyze-selected';
+
+export type ScreeningSelectionItem = {
+  code: string;
+  status: 'added' | 'already_present' | 'queued' | 'already_running' | 'unsupported_symbol'
+    | 'not_in_run' | 'duplicate_selection' | 'not_submitted';
+  taskId?: string | null;
+};
+
+export type ScreeningSelectionResponse = { runId: string; items: ScreeningSelectionItem[] };
+
 export type ScreeningRunChange = {
   code: string;
   name: string | null;
@@ -432,6 +443,20 @@ async function setScreeningEnabled(value: 'true' | 'false'): Promise<void> {
 }
 
 export const screeningApi = {
+  async actOnSelection(runId: string, action: ScreeningSelectionAction, stockCodes: string[]): Promise<ScreeningSelectionResponse> {
+    const response = await apiClient.post<Record<string, unknown>>(
+      `/api/v1/screening/runs/${encodeURIComponent(runId)}/${action}`, { stock_codes: stockCodes },
+    );
+    const result = toCamelCase<ScreeningSelectionResponse>(response.data);
+    if (result.runId !== runId || !Array.isArray(result.items) || result.items.length !== stockCodes.length) {
+      throw new Error('Invalid screening selection receipt');
+    }
+    if (action === 'promote-watchlist' && result.items.some((item) => item.status === 'added')) {
+      notifySystemConfigChanged();
+    }
+    return result;
+  },
+
   async getStatus(): Promise<ScreeningStatus> {
     const response = await apiClient.get<Record<string, unknown>>('/api/v1/screening/status');
     return toCamelCase<ScreeningStatus>(response.data);

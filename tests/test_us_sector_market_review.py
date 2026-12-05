@@ -283,8 +283,51 @@ def test_holiday_is_rejected_and_verified_partial_close_archives_without_news_bu
         assert archived["as_of_date"] == "2026-11-27" and archived["status"] == "partial"
         assert archived["coverage"]["priced_sectors"] == 1 and len(archived["sectors"]) == 11
         assert "行情覆盖 1/11" in result.report
+        sector_review = result.market_review_payload["us_sector_review"]
+        assert sector_review["coverage"]["priced"] == 1 and sector_review["spread_pp"] is None
+        assert sector_review["next_session_date"] == "2026-11-30"
+        assert "美股板块分化与下一交易日" in result.report
+        assert persist.call_args.kwargs["market_review_payload"]["us_sector_review"] == sector_review
         persist.assert_called_once()
         notifier.save_report_to_file.assert_called_once()
+
+
+def test_us_sector_review_uses_paired_closes_and_only_dated_publisher_links():
+    captured_at = datetime.fromisoformat("2026-11-27T13:16:00-05:00")
+    snapshot = us_sector_snapshot.unavailable_us_sector_snapshot(captured_at)
+    rows = {row["symbol"]: row for row in snapshot["sectors"]}
+    for symbol, close, change in [("XLK", 102.5, 2.5), ("XLE", 98.25, -1.75), ("XLF", 100, 0), ("XLY", 100, 7)]:
+        rows[symbol].update(status="available", provider="yfinance", previous_close=100, close=close, change_pct=change)
+    rows["XLK"]["news_evidence"] = [
+        {"url": "https://www.reuters.com/markets/synthetic-tech/", "title": "Technology stocks rose on earnings",
+         "relationship": "reported_explanation", "published_at": "2026-11-27T13:05:00-05:00"},
+        {"url": "https://www.reuters.com/markets/late-recap/", "title": "This was filed after review",
+         "relationship": "reported_explanation", "published_at": "2026-11-27T13:17:00-05:00"},
+    ]
+    rows["XLE"]["news_evidence"] = [
+        {"url": "https://www.cnbc.com/markets/synthetic-energy/", "title": "Energy-sector coverage",
+         "relationship": "context", "published_at": "2026-11-27T12:25:00-05:00"},
+    ]
+    rows["XLF"]["news_evidence"] = [
+        {"url": "https://example.org/unverified-publisher/", "title": "Unknown publisher",
+         "relationship": "context", "published_at": "2026-11-27T12:25:00-05:00"},
+    ]
+    review = us_sector_news.build_us_sector_review(snapshot, review_time=captured_at)
+    assert review["session_date"] == "2026-11-27"
+    assert review["previous_session_date"] == "2026-11-25"
+    assert review["next_session_date"] == "2026-11-30"
+    assert review["coverage"] == {"priced": 3, "total": 11, "attributed": 1, "context_only": 1, "without_news": 1}
+    assert review["breadth"] == {"up": 1, "down": 1, "flat": 1}
+    assert review["spread_pp"] == 4.25
+    assert review["strongest"] == [{"symbol": "XLK", "change_pct": 2.5}]
+    assert review["weakest"] == [{"symbol": "XLE", "change_pct": -1.75}]
+    assert "XLY" in review["missing_symbols"]
+    assert [(story["symbol"], story["relationship"], story["publisher"]) for story in review["catalysts"]] == [
+        ("XLK", "reported_explanation", "Reuters"), ("XLE", "context", "CNBC"),
+    ]
+    assert "2026-11-30" in us_sector_news.format_us_sector_review(review, "en")
+    assert "4.25 percentage points" in us_sector_news.format_us_sector_review(review, "en")
+    assert us_sector_news.build_us_sector_review({**snapshot, "as_of_date": "2026-11-30"}) is None
 
 
 def test_late_evidence_is_filtered_even_when_news_cache_has_already_seen_it(monkeypatch):

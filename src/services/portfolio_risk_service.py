@@ -899,8 +899,12 @@ class PortfolioRiskService:
         unavailable_count = 0
         for account in snapshot.get("accounts", []):
             for pos in account.get("positions", []):
-                avg_cost = float(pos.get("avg_cost", 0.0) or 0.0)
-                last_price = float(pos.get("last_price", 0.0) or 0.0)
+                try:
+                    avg_cost = float(pos.get("avg_cost") or 0.0)
+                    last_price = float(pos.get("last_price") or 0.0)
+                except (TypeError, ValueError, OverflowError):
+                    unavailable_count += 1
+                    continue
                 price_currency = pos.get("price_currency") or pos.get("currency")
                 if (
                     pos.get("price_available") is False or pos.get("price_stale") is True

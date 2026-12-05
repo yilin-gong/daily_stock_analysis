@@ -23,11 +23,11 @@ from lxml import etree, html
 from requests.utils import get_environ_proxies
 from sqlalchemy import select
 
-from src.core.trading_calendar import get_trading_session_close
+from src.core.trading_calendar import get_next_trading_date, get_trading_session_close
 from src.services.intelligence_service import IntelligenceService, IntelligenceServiceError
 from src.services.news_article_metadata import _page_article, _schema_articles
 from src.services.report_news_evidence import normalize_report_news_url, public_report_news_url
-from src.services.us_sector_snapshot import _SECTORS, _SSGA_URL
+from src.services.us_sector_snapshot import _SECTORS, _SSGA_URL, _close_price, _completed_window
 from src.storage import DatabaseManager, IntelligenceItem, IntelligenceSource
 
 logger = logging.getLogger(__name__)
@@ -611,6 +611,129 @@ def complete_us_sector_review_snapshot(snapshot: dict) -> dict:
     }
     status = "ready" if not missing else "unavailable" if len(missing) == len(rows) else "partial"
     return {**snapshot, "status": status, "missing_symbols": missing_symbols, "sectors": rows, "coverage": coverage}
+
+
+def build_us_sector_review(snapshot: dict, *, review_time: datetime | None = None) -> dict | None:
+    """Summarize comparable closes and source links frozen in a U.S. review."""
+    day, previous = _review_dates(snapshot)
+    captured_close = _evidence_timestamp(snapshot, "as_of")
+    if snapshot.get("market") != "us" or day is None or previous is None or captured_close is None:
+        return None
+    window = _completed_window(captured_close)
+    if window is None or (window.latest, window.previous, window.latest_close) != (day, previous, captured_close):
+        return None
+    since = get_trading_session_close("us", previous)
+    through = captured_close + timedelta(hours=4)
+    if review_time is not None and review_time.utcoffset() is not None:
+        through = min(through, review_time)
+
+    session_date = day.isoformat()
+    rows = {(row["sector_id"], row["symbol"]): row for row in complete_us_sector_review_snapshot(snapshot)["sectors"]}
+    comparable = []
+    stories = []
+    missing = []
+    for sector_id, _, symbol, _, _ in _SECTORS:
+        row = rows[sector_id, symbol]
+        change = _priced_change(row, session_date)
+        close, previous_close = _close_price(row.get("close")), _close_price(row.get("previous_close"))
+        if (change is None or close is None or previous_close is None or not row.get("provider")
+                or abs(change - (close / previous_close - 1) * 100) > 0.001):
+            missing.append(symbol)
+            continue
+        comparable.append({"symbol": symbol, "change_pct": change})
+        if since is None:
+            continue
+        for source in row["news_evidence"]:
+            published = _evidence_timestamp(source, "published_at")
+            updated = _evidence_timestamp(source, "updated_at") or published
+            if published is None or not since < published <= updated <= through:
+                continue
+            url = public_report_news_url(source["url"])
+            domain = (urlsplit(url).hostname or "").lower().removeprefix("www.")
+            if domain not in _VERIFIED_PUBLISHERS:
+                continue
+            stories.append({
+                "symbol": symbol, "relationship": source["relationship"],
+                "title": _clean(source["title"], 280), "url": url,
+                "publisher": _VERIFIED_PUBLISHERS[domain], "published_at": published.isoformat(),
+            })
+
+    changes = [row["change_pct"] for row in comparable]
+    up = sum(change > 0 for change in changes)
+    down = sum(change < 0 for change in changes)
+    flat = len(changes) - up - down
+    high, low = max(changes, default=0), min(changes, default=0)
+    spread = round(high - low, 6) if len(changes) >= 2 else None
+    strongest = [row for row in comparable if row["change_pct"] == high] if spread else []
+    weakest = [row for row in comparable if row["change_pct"] == low] if spread else []
+    news_symbols = {item["symbol"] for item in stories}
+    attributed_symbols = {item["symbol"] for item in stories if item["relationship"] == "reported_explanation"}
+    stories.sort(key=lambda item: item["relationship"] != "reported_explanation")
+    next_session = get_next_trading_date("us", day)
+    return {
+        "version": 1, "session_date": session_date, "previous_session_date": previous.isoformat(),
+        "next_session_date": next_session.isoformat() if next_session else None,
+        "coverage": {
+            "priced": len(changes), "total": len(_SECTORS), "attributed": len(attributed_symbols),
+            "context_only": len(news_symbols - attributed_symbols), "without_news": len(changes) - len(news_symbols),
+        },
+        "breadth": {"up": up, "down": down, "flat": flat}, "spread_pp": spread,
+        "strongest": strongest, "weakest": weakest, "missing_symbols": missing, "catalysts": stories,
+    }
+
+
+def us_sector_review_heading(language: str) -> str:
+    return {
+        "en": "U.S. sector divergence and next session",
+        "ko": "미국 섹터 차별화와 다음 거래일",
+    }.get(language, "美股板块分化与下一交易日")
+
+
+def format_us_sector_review(review: dict, language: str) -> str:
+    """Render fixed observations and conditional checks for text/notifications."""
+    coverage, breadth = review["coverage"], review["breadth"]
+    priced, total = coverage["priced"], coverage["total"]
+    up, down, flat = breadth["up"], breadth["down"], breadth["flat"]
+    strongest = ", ".join(row["symbol"] for row in review["strongest"])
+    weakest = ", ".join(row["symbol"] for row in review["weakest"])
+    spread = review["spread_pp"]
+    next_session = review["next_session_date"]
+    gaps = ", ".join(review["missing_symbols"])
+    attributed, context, missing_news = coverage["attributed"], coverage["context_only"], coverage["without_news"]
+    if language == "en":
+        summary = f"Price coverage: {priced}/{total} sector ETFs."
+        if priced:
+            summary += f" {up} up, {down} down, {flat} flat."
+        dispersion = f"Strongest {strongest}; weakest {weakest}. Spread: {spread:.2f} percentage points." if spread else (
+            "All observed changes were equal." if spread == 0 else "Too few confirmed closes to compare sector returns.")
+        sources = f"Publisher attribution: {attributed}; context only: {context}; no verified story saved: {missing_news}."
+        watch = f"Next trading session: {next_session}." if next_session else ""
+        if next_session and spread:
+            watch += f" Check whether {strongest} continues to outperform {weakest}."
+        pending = f"Recheck missing closes for {gaps} before judging the full sector universe." if gaps else ""
+    elif language == "ko":
+        summary = f"섹터 ETF {priced}/{total}개의 종가를 비교했습니다."
+        if priced:
+            summary += f" 상승 {up}, 하락 {down}, 보합 {flat}."
+        dispersion = f"상위 {strongest}, 하위 {weakest}. 수익률 격차 {spread:.2f}%p." if spread else (
+            "관측된 등락률이 모두 같았습니다." if spread == 0 else "섹터 수익률 비교에 필요한 종가가 부족합니다.")
+        sources = f"매체가 원인을 명시한 섹터 {attributed}개, 관련 기사만 확인된 섹터 {context}개, 기사 미확인 {missing_news}개."
+        watch = f"다음 거래일은 {next_session}입니다." if next_session else ""
+        if next_session and spread:
+            watch += f" {strongest}가 {weakest}보다 계속 강한지 확인합니다."
+        pending = f"누락된 {gaps} 종가를 확인한 후 전체 섹터를 비교합니다." if gaps else ""
+    else:
+        summary = f"{priced}/{total} 只板块 ETF 有可比收盘价。"
+        if priced:
+            summary += f"上涨 {up}、下跌 {down}、持平 {flat}。"
+        dispersion = f"最强 {strongest}，最弱 {weakest}，涨跌幅相差 {spread:.2f} 个百分点。" if spread else (
+            "已取得行情的板块涨跌幅相同。" if spread == 0 else "可比收盘价不足，暂无法衡量分化。")
+        sources = f"媒体明确归因 {attributed} 个板块，仅有相关报道 {context} 个，未保存核实报道 {missing_news} 个。"
+        watch = f"下一交易日为 {next_session}。" if next_session else ""
+        if next_session and spread:
+            watch += f"观察 {strongest} 相对 {weakest} 的强势是否延续。"
+        pending = f"补齐 {gaps} 的收盘价后再判断全板块表现。" if gaps else ""
+    return "\n\n".join(line for line in (f"### {us_sector_review_heading(language)}", summary, dispersion, sources, watch, pending) if line)
 
 
 def format_us_sector_snapshot(snapshot: dict, language: str = "zh") -> str:

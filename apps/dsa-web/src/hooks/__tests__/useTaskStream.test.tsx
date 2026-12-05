@@ -209,6 +209,23 @@ describe('useTaskStream', () => {
     expect(eventSourceInstance.close).toHaveBeenCalledTimes(1);
   });
 
+  it('passes a manual market review stage through the shared SSE reader', async () => {
+    const onTaskProgress = vi.fn();
+    renderHook(() => useTaskStream({ enabled: true, onTaskProgress }));
+    await waitFor(() => expect(eventSourceInstance.listeners.task_progress).toBeDefined());
+
+    eventSourceInstance.listeners.task_progress?.(new MessageEvent('task_progress', {
+      data: JSON.stringify({
+        task_id: 'review-task', stock_code: 'market_review', report_type: 'market_review',
+        status: 'processing', progress: 90, market_review_stage: 'save', created_at: '2026-12-05T18:00:00Z',
+      }),
+    }));
+
+    expect(onTaskProgress).toHaveBeenCalledWith(expect.objectContaining({
+      taskId: 'review-task', stockCode: 'market_review', status: 'processing', progress: 90, marketReviewStage: 'save',
+    }));
+  });
+
   it('reconnects the shared stream once after errors', async () => {
     vi.useFakeTimers();
     const firstError = vi.fn();

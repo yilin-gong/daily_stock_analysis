@@ -41,6 +41,7 @@ import type {
   HistoryItem,
   MarketReviewPayload,
   MarketReviewRegion,
+  MarketReviewStage,
   StockBarItem,
   TaskInfo,
 } from '../types/analysis';
@@ -53,6 +54,7 @@ type MarketReviewNotice = {
   variant: 'success' | 'warning' | 'danger';
   title: string;
   message: string;
+  stage?: MarketReviewStage | null;
 } | null;
 
 type RunFlowDrawerState =
@@ -1064,12 +1066,14 @@ const HomePage: React.FC = () => {
             const progress = typeof status.progress === 'number'
               ? `${status.progress}%`
               : t('home.progressActive');
+            const statusLabel = t(status.status === 'pending' ? 'taskPanel.pending' : 'taskPanel.processing');
             setMarketReviewNotice({
               variant: 'warning',
               title: t('home.marketReviewInProgress'),
               message: status.region
-                ? t('home.taskStatusWithRegion', { status: status.status, progress, region: status.region })
-                : t('home.taskStatus', { status: status.status, progress }),
+                ? t('home.taskStatusWithRegion', { status: statusLabel, progress, region: status.region })
+                : t('home.taskStatus', { status: statusLabel, progress }),
+              stage: status.marketReviewStage,
             });
             return true;
           }
@@ -1794,7 +1798,9 @@ const HomePage: React.FC = () => {
               <InlineAlert
                 variant={marketReviewNotice.variant}
                 title={marketReviewNotice.title}
-                message={marketReviewNotice.message}
+                message={marketReviewNotice.stage
+                  ? `${t(`marketReview.stage.${marketReviewNotice.stage}`)} · ${marketReviewNotice.message}`
+                  : marketReviewNotice.message}
                 className="rounded-xl px-3 py-2 text-xs shadow-none"
               />
             </div>

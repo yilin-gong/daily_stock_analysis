@@ -264,6 +264,8 @@ def _compact_portfolio_risk(risk: dict, top_n: int = 10) -> dict:
             "near_alert": stop_loss.get("near_alert", False),
             "triggered_count": stop_loss.get("triggered_count", 0),
             "near_count": stop_loss.get("near_count", 0),
+            "evaluated_count": stop_loss.get("evaluated_count"),
+            "unavailable_count": stop_loss.get("unavailable_count"),
             "items": stop_items,
         },
     }

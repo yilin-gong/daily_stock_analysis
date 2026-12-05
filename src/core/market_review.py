@@ -15,7 +15,7 @@ import inspect
 import re
 from dataclasses import dataclass, field
 from datetime import date, datetime
-from typing import Any, Dict, Optional
+from typing import Any, Callable, Dict, Optional
 import uuid
 
 from src.config import get_config
@@ -198,6 +198,7 @@ def run_market_review(
     trigger_source: str = "cli",
     expected_us_session: Optional[date] = None,
     review_time: Optional[datetime] = None,
+    progress_callback: Optional[Callable[[int, str], None]] = None,
 ) -> Optional[str] | Optional[MarketReviewRunResult]:
     """
     执行大盘复盘分析
@@ -216,6 +217,7 @@ def run_market_review(
         trigger_source: 触发来源，用于日志排障（cli/schedule/api/bot/service 等）
         expected_us_session: 美股收盘复盘必须对应的交易日
         review_time: 复盘观察时间，指定美股交易日时必须包含时区
+        progress_callback: 可选任务阶段观察回调，接收进度刻度及已进入的阶段
 
     Returns:
         复盘报告文本
@@ -236,6 +238,25 @@ def run_market_review(
             logger.warning("[MarketReview] Dated U.S. review requires a U.S. region and an aware review time")
             return None
         us_review_options.update(expected_us_session=expected_us_session, review_time=review_time)
+
+    def emit_progress(progress: int, stage: str) -> None:
+        if progress_callback is None:
+            return
+        try:
+            progress_callback(progress, stage)
+        except Exception as exc:
+            logger.debug("Market-review progress observer failed (%s)", type(exc).__name__)
+
+    def run_market(analyzer: MarketAnalyzer, market: str, index: int):
+        options = dict(us_review_options) if market == "us" else {}
+        if progress_callback is not None:
+            def market_progress(stage: str) -> None:
+                milestone = 10 if stage == "fetch" else 55
+                emit_progress(10 + (index * 75 + milestone) // len(run_markets), stage)
+
+            options["progress_callback"] = market_progress
+        return analyzer.run_daily_review_with_snapshot(**options)
+
     logger.info(
         "[MarketReview] component=market_review action=start trigger_source=%s query_id=%s region=%s",
         trigger_source,
@@ -275,7 +296,7 @@ def run_market_review(
                     region=mkt,
                     config=runtime_config,
                 )
-                review_result = mkt_analyzer.run_daily_review_with_snapshot(**(us_review_options if mkt == "us" else {}))
+                review_result = run_market(mkt_analyzer, mkt, len(market_review_payloads))
                 mkt_report = review_result.report
                 _collect_market_light_snapshot(
                     market_light_snapshots,
@@ -313,7 +334,7 @@ def run_market_review(
                 region=run_region,
                 config=runtime_config,
             )
-            review_result = market_analyzer.run_daily_review_with_snapshot(**(us_review_options if run_region == "us" else {}))
+            review_result = run_market(market_analyzer, run_region, 0)
             review_report = review_result.report
             market_light_snapshots = {}
             _collect_market_light_snapshot(
@@ -352,6 +373,8 @@ def run_market_review(
                 market_review_payload,
                 review_report=review_report,
             )
+            if save_report_file or persist_history:
+                emit_progress(90, "save")
             if save_report_file:
                 # 保存报告到文件
                 report_day = expected_us_session or datetime.now().date()
@@ -400,6 +423,7 @@ def run_market_review(
                     review_generated_at=review_generated_at,
                 )
             elif send_notification and notifier.is_available():
+                emit_progress(95, "notify")
                 # 添加标题
                 report_content = _render_market_review_payload_markdown(
                     market_review_payload,

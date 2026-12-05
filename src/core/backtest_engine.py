@@ -13,6 +13,8 @@ import math
 import re
 from typing import Any, Dict, Iterable, List, Optional, Protocol, Sequence
 
+from src.core.backtest_sample_risk import summarize_sample_risk
+
 
 OVERALL_SENTINEL_CODE = "__overall__"
 DEFAULT_BACKTEST_ENGINE_VERSION = "v3"
@@ -184,8 +186,8 @@ class BacktestEngine:
           records an ambiguous result and exits at the stop.
         """
 
-        start_price = cls._finite_optional_float(start_price)
-        if start_price is None or start_price <= 0:
+        start_price = cls._positive_price(start_price)
+        if start_price is None:
             return {
                 "analysis_date": analysis_date,
                 "operation_advice": operation_advice,
@@ -198,8 +200,9 @@ class BacktestEngine:
         if eval_days <= 0:
             raise ValueError("eval_window_days must be positive")
 
-        end_close = cls._finite_optional_float(forward_bars[eval_days - 1].close) if len(forward_bars) >= eval_days else None
-        if end_close is None or end_close <= 0:
+        end_close = cls._positive_price(forward_bars[eval_days - 1].close) if len(forward_bars) >= eval_days else None
+        stock_return_pct = cls._price_return(start_price, end_close)
+        if stock_return_pct is None:
             return {
                 "analysis_date": analysis_date,
                 "operation_advice": operation_advice,
@@ -210,12 +213,8 @@ class BacktestEngine:
             }
 
         window_bars = list(forward_bars[:eval_days])
-        highs = [b.high for b in window_bars if b.high is not None]
-        lows = [b.low for b in window_bars if b.low is not None]
-        max_high = max(highs) if highs else None
-        min_low = min(lows) if lows else None
-
-        stock_return_pct = (end_close - start_price) / start_price * 100
+        bounds = [cls._price_bounds(bar) for bar in window_bars]
+        max_high, min_low = cls._window_extremes(bounds)
 
         direction_expected = cls.infer_direction_expected(operation_advice)
         position = cls.infer_position_recommendation(operation_advice)
@@ -239,6 +238,7 @@ class BacktestEngine:
             stop_loss=stop_loss,
             take_profit=take_profit,
             window_bars=window_bars,
+            bounds=bounds,
             end_close=end_close,
         )
 
@@ -246,10 +246,8 @@ class BacktestEngine:
         simulated_return_pct: Optional[float]
         if position != "long":
             simulated_return_pct = 0.0
-        elif simulated_exit_price is None:
-            simulated_return_pct = None
         else:
-            simulated_return_pct = (simulated_exit_price - start_price) / start_price * 100
+            simulated_return_pct = cls._price_return(start_price, simulated_exit_price)
 
         return {
             "analysis_date": analysis_date,
@@ -266,8 +264,8 @@ class BacktestEngine:
             "direction_expected": direction_expected,
             "direction_correct": direction_correct,
             "outcome": outcome,
-            "stop_loss": stop_loss,
-            "take_profit": take_profit,
+            "stop_loss": cls._positive_price(stop_loss),
+            "take_profit": cls._positive_price(take_profit),
             "hit_stop_loss": hit_stop_loss,
             "hit_take_profit": hit_take_profit,
             "first_hit": first_hit,
@@ -291,8 +289,8 @@ class BacktestEngine:
     ) -> Dict[str, Any]:
         """Evaluate a structured DecisionSignal action without text inference."""
 
-        start_price_value = cls._finite_optional_float(start_price)
-        if start_price_value is None or start_price_value <= 0:
+        start_price_value = cls._positive_price(start_price)
+        if start_price_value is None:
             return {
                 "anchor_date": anchor_date,
                 "direction_expected": direction_expected,
@@ -316,24 +314,9 @@ class BacktestEngine:
 
         window_bars = list(forward_bars[:eval_days])
         raw_end_close = window_bars[-1].close
-        end_close = cls._finite_optional_float(raw_end_close)
-        highs: List[float] = []
-        lows: List[float] = []
-        for bar in window_bars:
-            high = cls._finite_optional_float(bar.high)
-            low = cls._finite_optional_float(bar.low)
-            if high is not None and high > 0:
-                highs.append(high)
-            if low is not None and low > 0:
-                lows.append(low)
-        max_high = max(highs) if len(highs) == eval_days else None
-        min_low = min(lows) if len(lows) == eval_days else None
-
-        stock_return_pct: Optional[float]
-        if end_close is None or end_close <= 0:
-            stock_return_pct = None
-        else:
-            stock_return_pct = (end_close - start_price_value) / start_price_value * 100
+        end_close = cls._positive_price(raw_end_close)
+        max_high, min_low = cls._window_extremes([cls._price_bounds(bar) for bar in window_bars])
+        stock_return_pct = cls._price_return(start_price_value, end_close)
 
         outcome, direction_correct = cls._classify_signal_outcome(
             stock_return_pct=stock_return_pct,
@@ -384,7 +367,7 @@ class BacktestEngine:
         results_list = list(results)
 
         total = len(results_list)
-        completed = [r for r in results_list if (r.eval_status or "") == "completed"]
+        completed = [row for row in results_list if cls.has_completed_price_result(row)]
         insufficient_count = sum(1 for r in results_list if (r.eval_status or "") == "insufficient_data")
 
         long_count = sum(1 for r in completed if (r.position_recommendation or "") == "long")
@@ -405,11 +388,12 @@ class BacktestEngine:
         neutral_rate_pct = round(neutral_count / len(completed) * 100, 2) if completed else None
 
         avg_stock_return_pct = cls._average([r.stock_return_pct for r in completed])
-        avg_simulated_return_pct = cls._average([r.simulated_return_pct for r in completed])
+        verified_simulations = [row for row in completed if not cls.has_invalid_saved_target_prices(row)]
+        avg_simulated_return_pct = cls._average([r.simulated_return_pct for r in verified_simulations])
 
         stop_applicable = [
             r
-            for r in completed
+            for r in verified_simulations
             if (r.position_recommendation or "") == "long" and r.hit_stop_loss is not None
         ]
         stop_loss_trigger_rate = (
@@ -420,7 +404,7 @@ class BacktestEngine:
 
         take_profit_applicable = [
             r
-            for r in completed
+            for r in verified_simulations
             if (r.position_recommendation or "") == "long" and r.hit_take_profit is not None
         ]
         take_profit_trigger_rate = (
@@ -434,7 +418,7 @@ class BacktestEngine:
 
         any_target_applicable = [
             r
-            for r in completed
+            for r in verified_simulations
             if (r.position_recommendation or "") == "long"
             and (r.hit_stop_loss is not None or r.hit_take_profit is not None)
         ]
@@ -450,7 +434,7 @@ class BacktestEngine:
         )
         avg_days_to_first_hit = cls._average(
             [
-                float(r.first_hit_trading_days)
+                r.first_hit_trading_days
                 for r in any_target_applicable
                 if r.first_hit_trading_days is not None and (r.first_hit or "") in ("stop_loss", "take_profit", "ambiguous")
             ]
@@ -458,6 +442,10 @@ class BacktestEngine:
 
         advice_breakdown = cls._compute_advice_breakdown(completed)
         diagnostics = cls._compute_diagnostics(results_list)
+        diagnostics["sample_risk"] = summarize_sample_risk(
+            (getattr(row, "analysis_date", None), getattr(row, "analysis_history_id", None), row.simulated_return_pct)
+            for row in verified_simulations
+        )
 
         return {
             "scope": scope,
@@ -684,13 +672,61 @@ class BacktestEngine:
 
     @staticmethod
     def _finite_optional_float(value: Any) -> Optional[float]:
-        if value is None:
+        if value is None or isinstance(value, bool):
             return None
         try:
             number = float(value)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             return None
         return number if math.isfinite(number) else None
+
+    @classmethod
+    def has_completed_price_result(cls, row: BacktestResultLike) -> bool:
+        """A successful direction evaluation has a finite close-to-close return."""
+        return row.eval_status == "completed" and cls._finite_optional_float(row.stock_return_pct) is not None
+
+    @classmethod
+    def has_invalid_saved_target_prices(cls, row: BacktestResultLike) -> bool:
+        """Reject simulations with corrupt price evidence already recorded by an older engine."""
+        if row.position_recommendation != "long":
+            return False
+        stop, target = getattr(row, "stop_loss", None), getattr(row, "take_profit", None)
+        if stop is None and target is None and row.hit_stop_loss is None and row.hit_take_profit is None:
+            return False
+        return any(
+            value is not None and cls._positive_price(value) is None
+            for value in (stop, target, getattr(row, "max_high", None), getattr(row, "min_low", None))
+        )
+
+    @classmethod
+    def _positive_price(cls, value: Any) -> Optional[float]:
+        number = cls._finite_optional_float(value)
+        return number if number is not None and number > 0 else None
+
+    @classmethod
+    def _price_return(cls, start: float, end: Optional[float]) -> Optional[float]:
+        return cls._finite_optional_float((end - start) / start * 100) if end is not None else None
+
+    @classmethod
+    def _price_bounds(cls, bar: DailyBarLike) -> tuple[Optional[float], Optional[float]]:
+        high, low, close = (cls._positive_price(price) for price in (bar.high, bar.low, bar.close))
+        if high is not None and low is not None and low > high:
+            return None, None
+        if close is not None:
+            if high is not None and high < close:
+                high = None
+            if low is not None and low > close:
+                low = None
+        return high, low
+
+    @staticmethod
+    def _window_extremes(bounds: Sequence[tuple[Optional[float], Optional[float]]]) -> tuple[Optional[float], Optional[float]]:
+        highs = [high for high, _ in bounds if high is not None]
+        lows = [low for _, low in bounds if low is not None]
+        return (
+            max(highs) if highs and len(highs) == len(bounds) else None,
+            min(lows) if lows and len(lows) == len(bounds) else None,
+        )
 
     @classmethod
     def _evaluate_targets(
@@ -700,11 +736,12 @@ class BacktestEngine:
         stop_loss: Optional[float],
         take_profit: Optional[float],
         window_bars: List[DailyBarLike],
+        bounds: Sequence[tuple[Optional[float], Optional[float]]],
         end_close: Optional[float],
     ) -> tuple[
         Optional[bool],
         Optional[bool],
-        str,
+        Optional[str],
         Optional[date],
         Optional[int],
         Optional[float],
@@ -721,8 +758,13 @@ class BacktestEngine:
                 "cash",
             )
 
-        has_any_target = stop_loss is not None or take_profit is not None
-        if not has_any_target:
+        stop, target = cls._positive_price(stop_loss), cls._positive_price(take_profit)
+        if (
+            (stop_loss is not None and stop is None) or (take_profit is not None and target is None)
+            or (stop is not None and target is not None and stop >= target)
+        ):
+            return None, None, None, None, None, None, "invalid_targets"
+        if stop is None and target is None:
             return (
                 None,
                 None,
@@ -733,30 +775,30 @@ class BacktestEngine:
                 "window_end",
             )
 
-        hit_sl: Optional[bool] = None if stop_loss is None else False
-        hit_tp: Optional[bool] = None if take_profit is None else False
+        hit_sl: Optional[bool] = None if stop is None else False
+        hit_tp: Optional[bool] = None if target is None else False
         first_hit = "neither"
         first_hit_date: Optional[date] = None
         first_hit_days: Optional[int] = None
         exit_price: Optional[float] = end_close
         exit_reason = "window_end"
 
-        for idx, bar in enumerate(window_bars, start=1):
-            low = bar.low
-            high = bar.high
-            opening_price = cls._finite_optional_float(getattr(bar, "open", None))
+        for idx, (bar, (high, low)) in enumerate(zip(window_bars, bounds), start=1):
+            opening_price = cls._positive_price(getattr(bar, "open", None))
             if (
                 opening_price is not None
-                and opening_price > 0
+                and (high is not None or low is not None)
                 and (low is None or low <= opening_price)
                 and (high is None or opening_price <= high)
             ):
-                if stop_loss is not None and opening_price <= stop_loss:
+                if stop is not None and opening_price <= stop:
                     return True, hit_tp, "stop_loss", bar.date, idx, opening_price, "stop_loss_at_open"
-                if take_profit is not None and opening_price >= take_profit:
+                if target is not None and opening_price >= target:
                     return hit_sl, True, "take_profit", bar.date, idx, opening_price, "take_profit_at_open"
-            stop_hit = stop_loss is not None and low is not None and low <= stop_loss
-            tp_hit = take_profit is not None and high is not None and high >= take_profit
+            if high is None or low is None:
+                return None, None, None, None, None, None, "unverified_target_price_data"
+            stop_hit = stop is not None and low <= stop
+            tp_hit = target is not None and high >= target
 
             if stop_hit:
                 hit_sl = True
@@ -771,7 +813,7 @@ class BacktestEngine:
 
             if stop_hit and tp_hit:
                 first_hit = "ambiguous"
-                exit_price = stop_loss
+                exit_price = stop
                 exit_reason = "ambiguous_stop_loss"
                 break
 
@@ -779,17 +821,17 @@ class BacktestEngine:
                 first_hit = "stop_loss"
                 # With no valid open and the entire bar below the stop, its
                 # fill price is unknown. Never invent a trade above the high.
-                if high is not None and high < stop_loss:
+                if stop is not None and high < stop:
                     exit_price = None
                     exit_reason = "stop_open_unavailable"
                 else:
-                    exit_price = stop_loss
+                    exit_price = stop
                     exit_reason = "stop_loss"
                 break
 
             first_hit = "take_profit"
-            exit_price = take_profit
-            exit_reason = "take_profit"
+            exit_price = target if target is not None and low <= target else None
+            exit_reason = "take_profit" if exit_price is not None else "unverified_target_price_data"
             break
 
         return (
@@ -802,12 +844,13 @@ class BacktestEngine:
             exit_reason,
         )
 
-    @staticmethod
-    def _average(values: Iterable[Optional[float]]) -> Optional[float]:
-        items = [float(v) for v in values if v is not None]
+    @classmethod
+    def _average(cls, values: Iterable[Optional[float]]) -> Optional[float]:
+        items = [number for value in values if (number := cls._finite_optional_float(value)) is not None]
         if not items:
             return None
-        return round(sum(items) / len(items), 4)
+        mean = sum(items) / len(items)
+        return round(mean, 4) if math.isfinite(mean) else None
 
     @staticmethod
     def _compute_advice_breakdown(results: List[BacktestResultLike]) -> Dict[str, Any]:

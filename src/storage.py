@@ -61,6 +61,7 @@ from sqlalchemy.exc import IntegrityError, OperationalError
 from src.agent.provider_trace import PROVIDER_TRACE_RETENTION_LIMIT
 from src.config import get_config
 from src.schemas.decision_profile import extract_legacy_decision_profile
+from src.utils.data_processing import normalize_non_finite_json_values, parse_json_field
 from src.utils.sniper_points import extract_sniper_points, parse_sniper_value
 
 logger = logging.getLogger(__name__)
@@ -2793,7 +2794,7 @@ class DatabaseManager(metaclass=_DatabaseManagerMeta):
         run_id = str(payload.get("run_id") or "").strip()
         if not run_id:
             return 0
-        normalized_payload = dict(payload)
+        normalized_payload = normalize_non_finite_json_values(payload)
         warnings = self._screening_warning_values(normalized_payload)
         normalized_payload["warnings"] = warnings
 
@@ -2901,7 +2902,7 @@ class DatabaseManager(metaclass=_DatabaseManagerMeta):
             return None
         try:
             return int(value)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             return None
 
     @staticmethod
@@ -2921,10 +2922,7 @@ class DatabaseManager(metaclass=_DatabaseManagerMeta):
 
     @staticmethod
     def _screening_json_list(value: Optional[str]) -> List[Any]:
-        try:
-            decoded = json.loads(value or "[]")
-        except (TypeError, ValueError):
-            return []
+        decoded = parse_json_field(value)
         return decoded if isinstance(decoded, list) else []
 
     @staticmethod
@@ -2973,10 +2971,7 @@ class DatabaseManager(metaclass=_DatabaseManagerMeta):
             "created_at": row.created_at.isoformat() if row.created_at else None,
         }
         if include_result:
-            try:
-                result = json.loads(row.result_json or "{}")
-            except (TypeError, ValueError):
-                result = {}
+            result = parse_json_field(row.result_json)
             payload["result"] = result if isinstance(result, dict) else {}
         return payload
 
@@ -3906,7 +3901,7 @@ class DatabaseManager(metaclass=_DatabaseManagerMeta):
         安全序列化为 JSON 字符串
         """
         try:
-            return json.dumps(data, ensure_ascii=False, default=str)
+            return json.dumps(normalize_non_finite_json_values(data), ensure_ascii=False, default=str, allow_nan=False)
         except Exception:
             return json.dumps(str(data), ensure_ascii=False)
 
@@ -4344,7 +4339,7 @@ class DatabaseManager(metaclass=_DatabaseManagerMeta):
                 model=model,
                 anchor_user_message_id=int(anchor_user_message_id or 0),
                 anchor_assistant_message_id=int(anchor_assistant_message_id or 0),
-                messages_json=json.dumps(messages or [], ensure_ascii=False, default=str),
+                messages_json=self._safe_json_dumps(messages or []),
                 contains_reasoning=bool(contains_reasoning),
                 contains_tool_calls=bool(contains_tool_calls),
                 contains_thinking_blocks=bool(contains_thinking_blocks),

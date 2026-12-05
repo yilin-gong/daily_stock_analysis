@@ -13,6 +13,7 @@ from src.services.portfolio_alerts import (
     expand_symbol_targets,
     normalize_portfolio_alert_parameters,
 )
+from src.services.portfolio_risk_service import PortfolioRiskService
 
 
 class FakeRiskService:
@@ -126,6 +127,31 @@ class PortfolioAlertsTestCase(unittest.TestCase):
         self.assertTrue(result["triggered"])
         self.assertEqual(result["observed_value"], 42.5)
         self.assertEqual(result["threshold"], 35.0)
+
+    def test_stop_loss_with_missing_quotes_is_degraded_and_keeps_verified_breaches(self) -> None:
+        report = _risk_report()
+        positions = [
+            {"symbol": "AAPL", "avg_cost": 100, "last_price": 0, "price_available": False},
+            {"symbol": "MSFT", "avg_cost": 100, "last_price": "invalid", "price_available": True},
+        ]
+        expected = [(0, False, None), (1, False, None), (1, True, 20.0)]
+        for (priced, triggered, observed), mark in zip(expected, (None, 100, 80)):
+            with self.subTest(mark=mark):
+                known = [] if mark is None else [{"symbol": "NVDA", "avg_cost": 100, "last_price": mark, "price_available": True}]
+                report["stop_loss"] = PortfolioRiskService._build_stop_loss(
+                    {"accounts": [{"account_id": 1, "positions": positions + known}]}, report["thresholds"],
+                )
+                result = evaluate_portfolio_risk_alert(
+                    _risk_rule("portfolio_stop_loss", parameters={"mode": "breach"}),
+                    risk_service=FakeRiskService(report),
+                )
+                self.assertEqual(result["triggered"], triggered)
+                self.assertEqual(result["observed_value"], observed)
+                self.assertEqual(result["record_status"], "triggered" if triggered else "degraded")
+                diagnostics = json.loads(result["diagnostics"])
+                self.assertEqual(diagnostics["evaluated_count"], priced)
+                self.assertEqual(diagnostics["unavailable_count"], 2)
+                self.assertFalse(diagnostics["data_available"])
 
     def test_drawdown_uses_risk_report_alert_and_max_drawdown(self) -> None:
         result = evaluate_portfolio_risk_alert(

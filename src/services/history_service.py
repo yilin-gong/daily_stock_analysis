@@ -65,6 +65,7 @@ from src.utils.sniper_points import find_sniper_points
 from src.utils.data_processing import (
     extract_realtime_detail_fields,
     normalize_model_used,
+    normalize_non_finite_json_values,
     parse_json_field,
     signal_attribution_has_content,
     signal_attribution_weight_items,
@@ -626,7 +627,7 @@ class HistoryService:
             if not value.strip():
                 return None
             try:
-                return json.loads(value)
+                return normalize_non_finite_json_values(json.loads(value))
             except (json.JSONDecodeError, TypeError, ValueError) as exc:
                 raise ValueError(f"invalid {field_name} JSON") from exc
         return value
@@ -754,12 +755,7 @@ class HistoryService:
         model_details = raw_result if isinstance(raw_result, dict) else {}
         sniper_points = self._get_display_sniper_points(record, raw_result)
 
-        context_snapshot = None
-        if record.context_snapshot:
-            try:
-                context_snapshot = json.loads(record.context_snapshot)
-            except json.JSONDecodeError:
-                context_snapshot = record.context_snapshot
+        context_snapshot = parse_json_field(record.context_snapshot or None)
 
         report_language = normalize_report_language(
             raw_result.get("report_language") if isinstance(raw_result, dict) else None

@@ -191,6 +191,18 @@ const zh = {
   screeningNotice: "选股提示",
   results: "选股结果",
   candidateCount: "{count} 条候选",
+  selectionGroup: "候选股批量操作",
+  selectionCount: "已选 {count} 只",
+  selectionCheck: "选择 {code}",
+  selectionSelectAll: "全选",
+  selectionClear: "清空选择",
+  selectionPromote: "加入自选",
+  selectionQueue: "分析所选",
+  selectionCost: "加入自选只更新名单。分析会按所选股票提交任务，可能消耗模型额度。",
+  selectionReceipt: "查看逐只结果",
+  selectionFailed: "暂时无法确认操作结果。重试前请先检查自选或任务队列。",
+  selectionStale: "这次选股记录已不可用。请打开仍可访问的历史结果或重新选股。",
+  selectionConflict: "自选列表正在更新，请稍后重试。",
   emptyCandidates: "暂无符合条件的候选",
   code: "代码",
   name: "名称",
@@ -458,6 +470,18 @@ const en: Record<keyof typeof zh, string> = {
   screeningNotice: "Screening notice",
   results: "Screening results",
   candidateCount: "Candidates: {count}",
+  selectionGroup: "Candidate batch actions",
+  selectionCount: "{count} selected",
+  selectionCheck: "Select {code}",
+  selectionSelectAll: "Select all",
+  selectionClear: "Clear selection",
+  selectionPromote: "Add to watchlist",
+  selectionQueue: "Analyze selected",
+  selectionCost: "Adding stocks updates your watchlist. Analysis queues one task per selected stock and may use model quota.",
+  selectionReceipt: "See results by stock",
+  selectionFailed: "The result could not be confirmed. Check your watchlist or task queue before retrying.",
+  selectionStale: "This screening run is no longer available. Open another saved run or run the screener again.",
+  selectionConflict: "The watchlist is being updated. Try again shortly.",
   emptyCandidates: "No matching candidates",
   code: "Code",
   name: "Name",
@@ -536,6 +560,17 @@ const en: Record<keyof typeof zh, string> = {
 
 export type ScreeningTextKey = keyof typeof zh;
 export const SCREENING_TEXT = { zh, en };
+
+export const SCREENING_SELECTION_STATUS = {
+  zh: {
+    added: '已加入自选', already_present: '已在自选', queued: '已提交分析', already_running: '已有分析任务',
+    unsupported_symbol: '不支持的代码', not_in_run: '不在本次候选中', duplicate_selection: '重复选择', not_submitted: '未提交',
+  },
+  en: {
+    added: 'Added to watchlist', already_present: 'Already on watchlist', queued: 'Queued for analysis', already_running: 'Already queued or running',
+    unsupported_symbol: 'Unsupported symbol', not_in_run: 'Outside this run', duplicate_selection: 'Duplicate selection', not_submitted: 'Not submitted',
+  },
+};
 
 export const screeningText = (language: UiLanguage, key: ScreeningTextKey, params?: UiTextParams): string =>
   formatUiText(SCREENING_TEXT[language][key], params);

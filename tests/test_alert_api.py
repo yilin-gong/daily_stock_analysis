@@ -13,6 +13,7 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
+from zoneinfo import ZoneInfo
 
 import pandas as pd
 from fastapi.testclient import TestClient
@@ -25,8 +26,10 @@ except ModuleNotFoundError:
 import src.auth as auth
 from api.app import create_app
 from src.config import Config
+from src.core.trading_calendar import get_trading_dates
 from src.repositories.alert_repo import AlertRepository
 from src.repositories.portfolio_repo import PortfolioRepository
+from src.services.alert_indicators import VOLUME_SPIKE_REQUESTED_DAYS
 from src.services.alert_service import AlertService
 from src.services.alert_worker import AlertWorker
 from src.services.portfolio_market_quotes import UsPortfolioPrice
@@ -941,7 +944,9 @@ class AlertApiTestCase(unittest.TestCase):
                 "parameters": {"multiplier": 2.5},
             }
         )
-        df = pd.DataFrame({"volume": [100.0] * 19 + [300.0]})
+        now = datetime(2026, 5, 15, 15, 30, tzinfo=ZoneInfo("Asia/Shanghai"))
+        dates = get_trading_dates("cn", now.date() - timedelta(days=60), now.date())[-21:]
+        df = pd.DataFrame({"date": dates, "volume": [100.0] * 20 + [300.0]})
         manager = MagicMock()
         manager.get_daily_data.return_value = (df, "unit-test")
 
@@ -949,14 +954,17 @@ class AlertApiTestCase(unittest.TestCase):
             return func(*args, **kwargs)
 
         with patch("data_provider.DataFetcherManager", return_value=manager), \
-             patch("src.services.alert_service.asyncio.to_thread", new=_run_inline):
+             patch("src.services.alert_service.asyncio.to_thread", new=_run_inline), \
+             patch("src.services.alert_indicators.get_market_now", return_value=now):
             resp = self.client.post(f"/api/v1/alerts/rules/{rule['id']}/test")
 
         self.assertEqual(resp.status_code, 200, resp.text)
         payload = resp.json()
         self.assertTrue(payload["triggered"])
         self.assertEqual(payload["status"], "triggered")
-        manager.get_daily_data.assert_called_once_with("000858", days=20)
+        self.assertEqual(payload["observed_value"], 300.0)
+        self.assertIn("(3.0x avg)", payload["message"])
+        manager.get_daily_data.assert_called_once_with("000858", days=VOLUME_SPIKE_REQUESTED_DAYS)
 
     def test_dry_run_volume_exception_returns_evaluation_error(self) -> None:
         rule = self._create_rule(

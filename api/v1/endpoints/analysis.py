@@ -162,6 +162,21 @@ def _with_request_report_language(config: Config, report_language: Optional[str]
     return scoped_config
 
 
+_MARKET_REVIEW_STAGE_MESSAGES = {
+    "fetch": ("正在读取市场行情和资讯", "Fetching market prices and news"),
+    "generate": ("正在生成大盘复盘", "Building the market review"),
+    "save": ("正在保存大盘复盘", "Saving the market review"),
+    "notify": ("正在发送复盘通知", "Sending the review notification"),
+}
+
+
+def _task_market_review_stage(task: Any) -> Optional[str]:
+    if getattr(task, "stock_code", None) != "market_review" or task.status != TaskStatusEnum.PROCESSING:
+        return None
+    stage = getattr(task, "market_review_stage", None)
+    return stage if isinstance(stage, str) and stage in _MARKET_REVIEW_STAGE_MESSAGES else None
+
+
 def _run_market_review_background(
     send_notification: bool,
     effective_region: str,
@@ -187,6 +202,13 @@ def _run_market_review_background(
         }
         if query_id:
             review_kwargs["query_id"] = query_id
+            english = normalize_report_language(getattr(runtime_config, "report_language", None)) != "zh"
+
+            def on_progress(progress: int, stage: str) -> None:
+                message = _MARKET_REVIEW_STAGE_MESSAGES[stage][int(english)]
+                get_task_queue().update_task_progress(query_id, progress, message, market_review_stage=stage)
+
+            review_kwargs["progress_callback"] = on_progress
         logger.info(
             "[MarketReview] component=market_review action=background_start "
             "trigger_source=api task_id=%s region=%s",
@@ -770,6 +792,7 @@ def get_task_list(
             status=t.status.value,
             progress=t.progress,
             message=t.message,
+            market_review_stage=_task_market_review_stage(t),
             report_type=t.report_type,
             created_at=t.created_at.isoformat(),
             started_at=t.started_at.isoformat() if t.started_at else None,
@@ -1209,11 +1232,14 @@ def get_analysis_status(task_id: str) -> TaskStatus:
                         task.task_id,
                     )
 
+        task_message = getattr(task, "message", None)
         return TaskStatus(
             task_id=task.task_id,
             trace_id=_get_task_trace_id(task),
             status=task.status.value,
             progress=task.progress,
+            message=task_message if isinstance(task_message, str) else None,
+            market_review_stage=_task_market_review_stage(task),
             result=result,
             market_review_report=market_review_report,
             market_review_payload=market_review_payload,

@@ -28,6 +28,7 @@ RUNTIME_SCHEDULER_SUPPRESS_START_ENV = "DSA_RUNTIME_SCHEDULER_SUPPRESS_START"
 RUNTIME_SCHEDULER_ARGS_ENV = "DSA_RUNTIME_SCHEDULER_ARGS"
 RUNTIME_SCHEDULER_TIMEOUT_ENV = "DSA_RUNTIME_SCHEDULER_TIMEOUT_SECONDS"
 DEFAULT_RUNTIME_SCHEDULER_TIMEOUT_SECONDS = 45 * 60
+WORKER_EXIT_GRACE_SECONDS = 15.0
 _RUNTIME_ANALYSIS_LOCK = threading.Lock()
 _ALERT_MONITOR_RUN_LOCK = threading.Lock()
 SCHEDULE_ARGS_OVERRIDE_KEYS = {
@@ -89,10 +90,16 @@ def _run_scheduled_analysis_process(
         stock_codes,
         scheduled_for=datetime.fromisoformat(scheduled_for) if scheduled_for else None,
     )
-    result_queue.put({
-        "success": success, "error": service._last_error,
-        "skipped": service._last_skip_reason,
-    })
+    try:
+        result_queue.put({
+            "success": success, "error": service._last_error,
+            "skipped": service._last_skip_reason,
+        })
+    finally:
+        # Queue.put only enqueues into a local buffer. Wait for the feeder
+        # while the watchdog is still consuming the result from the pipe.
+        result_queue.close()
+        result_queue.join_thread()
 
 
 def _posix_descendant_process_ids(root_pid: int) -> Set[int]:
@@ -581,14 +588,17 @@ class RuntimeSchedulerService:
                     )
                 return
 
-            process.join(2)
+            # The analysis has already reported its outcome. Let application
+            # cleanup finish before terminating a lingering worker.
+            process.join(WORKER_EXIT_GRACE_SECONDS)
             if process.is_alive():
+                logger.warning(
+                    "Runtime scheduled analysis worker pid=%s did not exit within %.1fs "
+                    "after reporting a result; terminating process tree",
+                    process.pid,
+                    WORKER_EXIT_GRACE_SECONDS,
+                )
                 _terminate_analysis_process_tree(process)
-                with self._analysis_process_lock:
-                    if generation != self._analysis_generation:
-                        return
-                    self._last_error = "runtime scheduled analysis worker did not exit"
-                return
 
             with self._analysis_process_lock:
                 if generation != self._analysis_generation:

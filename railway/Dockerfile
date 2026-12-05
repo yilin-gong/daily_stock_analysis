@@ -128,7 +128,7 @@ RUN python /tmp/patch_report_news.py /tmp/dsa-source/src/services/history_servic
         /app/src/agent/chat_object_decision.py /tmp/chat_object_decision.py
 
 COPY --chmod=0444 patch_us_screening.py /tmp/
-RUN python /tmp/patch_us_screening.py /app /tmp/us_screening
+RUN python /tmp/patch_us_screening.py /app /tmp/us_screening /tmp/dsa-source/src/services/screening_service.py
 
 RUN python - <<'PY'
 from pathlib import Path

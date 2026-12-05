@@ -1471,6 +1471,8 @@ Regular stock history report details no longer embed the extracted `source_type=
 
 ## Backtesting
 
+Expand **Signal sample risk** to see usable simulated returns, Sharpe per signal and maximum sample drawdown for the selected stock, evaluation window and filters. The calculation reinvests returns sequentially by analysis date and report order. Holding periods can overlap. Sharpe uses a zero benchmark and is unannualized. Missing high/low prices and invalid price targets are identified when a simulated exit cannot be verified.
+
 The backtesting module automatically validates historical AI analysis records against actual price movements, evaluating the accuracy of analysis recommendations.
 
 ### How It Works
@@ -1577,6 +1579,8 @@ Expand home coverage details to inspect latest closes, 21-session price and volu
 Open a US screening result or a saved run to see entrants, exits and rank changes. Performance uses the first regular NYSE open after the run was saved and the close of the first, fifth or tenth NYSE session. The five- and ten-session results appear first. Expand the first-session result for a shorter view. For each mature window, compare the equal-weight return of the saved basket with SPY and check price coverage. The basket return requires prices for every selection.
 
 The US homepage compares the 11 S&P 500 Select Sector SPDR ETFs using the two most recent completed sessions. Expand the panel for each ETF’s percentage change, closing-price source and original news coverage. A publisher must explicitly attribute a move to an event for the article to be labeled as an explanation. When configured, Codex can run one grouped web search per completed session if free sources lack an attributed driver. The panel identifies missing quotes and unverified explanations separately. New US market reviews retain their dated prices and source links. The API is `GET /api/v1/market/sectors?market=us`.
+
+The U.S. sector review uses the comparable closing prices stored with that report. It shows how many sector ETFs rose, fell or were unchanged, along with the spread in percentage points between the strongest and weakest. It marks missing prices and distinguishes publisher-attributed explanations, related stories and sectors without a verified saved article. The next session comes from the NYSE calendar. Its watch items use the recorded leadership and coverage gaps. Opening a historical review uses its archived prices, dates and links.
 
 The portfolio shows sector P&L in the selected account scope’s reporting currency. It reconciles the change in positions between closes with recorded trades, fees and cash dividends, including positions sold in full. Missing prices, FX or unsupported events reduce coverage and the page labels the known subtotal. Securities with an available contribution and a missing sector remain in the unclassified row. Valuations use regular-session closes. Manual and imported trades follow the execution date and price entered in the ledger, so after-hours trades dated that day count toward that day. Historical attribution uses unadjusted Alpaca SIP closing prices with a split check for the requested session. Positions without comparable inputs appear in the coverage gap.
 

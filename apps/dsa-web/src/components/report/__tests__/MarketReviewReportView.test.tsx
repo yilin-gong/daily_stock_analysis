@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, within } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import type { AnalysisReport, MarketReviewPayload } from '../../../types/analysis';
 import { MarketReviewReportView } from '../MarketReviewReportView';
@@ -154,6 +154,50 @@ describe('MarketReviewReportView', () => {
       report={report} payload={{ ...payload, date: '2026-11-30' }} content="# Market Review" reportLanguage="en"
     />);
     expect(screen.queryByText('New York trading session')).not.toBeInTheDocument();
+  });
+
+  it('shows saved U.S. dispersion, qualified sources and the next session without duplicating the text section', () => {
+    const payload: MarketReviewPayload = {
+      ...noBreadthMarketReviewPayload,
+      date: '2026-11-27',
+      usSectorSnapshot: {
+        market: 'us', asOfDate: '2026-11-27', previousSessionDate: '2026-11-25',
+        asOf: '2026-11-27T13:00:00-05:00', status: 'partial', sectors: [],
+      },
+      usSectorReview: {
+        version: 1, sessionDate: '2026-11-27', previousSessionDate: '2026-11-25', nextSessionDate: '2026-11-30',
+        coverage: { priced: 3, total: 11, attributed: 1, contextOnly: 1, withoutNews: 1 },
+        breadth: { up: 1, down: 1, flat: 1 }, spreadPp: 4.25,
+        strongest: [{ symbol: 'XLK', changePct: 2.5 }], weakest: [{ symbol: 'XLE', changePct: -1.75 }],
+        missingSymbols: ['XLY'],
+        catalysts: [
+          { symbol: 'XLK', relationship: 'reported_explanation', title: 'Verified source says tech led',
+            publisher: 'Reuters', url: 'https://www.reuters.com/markets/sample/', publishedAt: '2026-11-27T13:05:00-05:00' },
+          { symbol: 'XLE', relationship: 'context', title: 'A separate energy headline',
+            publisher: 'CNBC', url: 'https://www.cnbc.com/sample/', publishedAt: '2026-11-27T12:05:00-05:00' },
+        ],
+      },
+      sections: [{ key: 'us_sector_review', title: 'U.S. sector divergence and next session', markdown: 'Printed summary.' },
+        { key: 'sector_table', title: 'U.S. sector ETF closes', markdown: 'Detailed sector table.' }],
+    };
+    const { rerender } = render(<MarketReviewReportView payload={payload} reportLanguage="en" />);
+    const section = within(screen.getByRole('region', { name: 'U.S. sector divergence and next session' }));
+    expect(section.getByText('3/11')).toBeInTheDocument();
+    expect(section.getByText('XLK +2.50%')).toBeInTheDocument();
+    expect(section.getByText('XLE -1.75%')).toBeInTheDocument();
+    expect(section.getByText('4.25 percentage points')).toBeInTheDocument();
+    expect(section.getByText('2026-11-30')).toHaveAttribute('datetime', '2026-11-30');
+    expect(section.getByText('Check whether XLK continues to outperform XLE.')).toBeInTheDocument();
+    expect(section.getByText(/Recheck missing closes for XLY/)).toBeInTheDocument();
+    expect(section.getByText('XLK · Publisher attribution · Reuters')).toBeInTheDocument();
+    expect(section.getByText('XLE · Related coverage · CNBC')).toBeInTheDocument();
+    expect(section.getByRole('link', { name: 'Verified source says tech led' })).toHaveAttribute('href', 'https://www.reuters.com/markets/sample/');
+    expect(screen.queryByText('Printed summary.')).not.toBeInTheDocument();
+    expect(screen.getByText('Detailed sector table.')).toBeInTheDocument();
+
+    rerender(<MarketReviewReportView payload={{ ...payload, date: '2026-11-30' }} reportLanguage="en" />);
+    expect(screen.queryByTestId('us-sector-review')).not.toBeInTheDocument();
+    expect(screen.getByText('Printed summary.')).toBeInTheDocument();
   });
 
   it('renders structured data for every market in a combined market review payload', () => {

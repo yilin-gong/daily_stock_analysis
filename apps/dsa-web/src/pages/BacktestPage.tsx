@@ -192,6 +192,7 @@ function phaseBreakdownText(metrics: PerformanceMetrics, language: UiLanguage): 
 const PerformanceCard: React.FC<{ metrics: PerformanceMetrics; title: string; language: UiLanguage }> = ({ metrics, title, language }) => {
   const text = BACKTEST_TEXT[language];
   const phaseText = phaseBreakdownText(metrics, language);
+  const risk = metrics.diagnostics?.sampleRisk;
   return (
     <Card variant="gradient" padding="md" className="animate-fade-in">
       <div className="mb-3">
@@ -202,6 +203,15 @@ const PerformanceCard: React.FC<{ metrics: PerformanceMetrics; title: string; la
       <MetricRow label={text.winRate} value={pct(metrics.winRatePct)} accent />
       <MetricRow label={text.avgSimulatedReturn} value={pct(metrics.avgSimulatedReturnPct)} />
       <MetricRow label={text.avgStockReturn} value={pct(metrics.avgStockReturnPct)} />
+      {risk && (
+        <details className="my-2 text-sm">
+          <summary className="w-fit cursor-pointer py-2">{text.sampleRisk}</summary>
+          <MetricRow label={text.usableReturns} value={String(risk.sampleCount)} />
+          <MetricRow label={text.sampleDrawdown} value={pct(risk.maxDrawdownPct)} />
+          <MetricRow label={text.sampleSharpe} value={risk.sharpePerSample?.toFixed(2) ?? '--'} />
+          <p className="py-2 text-xs text-secondary-text">{text.sampleRiskBasis}</p>
+        </details>
+      )}
       <MetricRow label={text.stopLossTriggerRate} value={pct(metrics.stopLossTriggerRate)} />
       <MetricRow label={text.takeProfitTriggerRate} value={pct(metrics.takeProfitTriggerRate)} />
       <MetricRow label={text.avgDaysToFirstHit} value={metrics.avgDaysToFirstHit != null ? metrics.avgDaysToFirstHit.toFixed(1) : '--'} />
@@ -792,6 +802,12 @@ const BacktestPage: React.FC = () => {
                             {statusBadge(row.evalStatus, language)}
                             {row.simulatedExitReason === 'unverified_target_price_basis' && (
                               <span className="mt-1 block text-xs text-secondary-text">{text.targetReplayUnknownBasis}</span>
+                            )}
+                            {row.simulatedExitReason === 'unverified_target_price_data' && (
+                              <span className="mt-1 block text-xs text-secondary-text">{text.targetReplayMissingBars}</span>
+                            )}
+                            {row.simulatedExitReason === 'invalid_targets' && (
+                              <span className="mt-1 block text-xs text-secondary-text">{text.targetReplayInvalid}</span>
                             )}
                           </td>
                         </tr>

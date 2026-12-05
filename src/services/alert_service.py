@@ -22,9 +22,11 @@ from src.repositories.alert_repo import AlertRepository
 from src.core.trading_calendar import get_market_for_stock, get_market_now
 from src.services.alert_indicators import (
     TECHNICAL_ALERT_TYPES,
+    VOLUME_SPIKE_REQUESTED_DAYS,
     TechnicalIndicatorAlert,
     compute_requested_days,
     evaluate_indicator_alert,
+    evaluate_volume_spike,
     normalize_indicator_parameters,
     threshold_for_indicator,
 )
@@ -463,7 +465,7 @@ class AlertService:
         def _fetch_daily_data():
             from data_provider import DataFetcherManager
 
-            return DataFetcherManager().get_daily_data(rule.stock_code, days=20)
+            return DataFetcherManager().get_daily_data(rule.stock_code, days=VOLUME_SPIKE_REQUESTED_DAYS)
 
         try:
             result = await asyncio.to_thread(_fetch_daily_data)
@@ -487,63 +489,28 @@ class AlertService:
             )
 
         df, _source = result
-        if df is None or df.empty:
-            return self._not_triggered(
-                rule,
-                None,
-                "No daily volume data available",
-                record_status="degraded",
-                data_source="daily_data",
-            )
-        if "volume" not in df:
-            return self._not_triggered(
-                rule,
-                None,
-                "daily data missing volume column",
-                record_status="degraded",
-                data_source="daily_data",
-                data_timestamp=self._extract_daily_timestamp(df),
-            )
-
         try:
-            avg_vol = float(df["volume"].mean())
-            latest_vol = float(df["volume"].iloc[-1])
-        except (TypeError, ValueError, IndexError) as exc:
-            return self._evaluation_error(
-                rule,
-                exc,
-                data_source="daily_data",
-                data_timestamp=self._extract_daily_timestamp(df),
-            )
-        if avg_vol <= 0:
-            return self._not_triggered(
-                rule,
-                latest_vol,
-                "Average volume is not available",
-                record_status="degraded",
-                data_source="daily_data",
-                data_timestamp=self._extract_daily_timestamp(df),
-            )
+            evaluation = evaluate_volume_spike(rule.stock_code, rule.multiplier, df)
+        except Exception as exc:
+            return self._evaluation_error(rule, exc, data_source="daily_data")
 
-        ratio = latest_vol / avg_vol
-        threshold = avg_vol * rule.multiplier
-        data_timestamp = self._extract_daily_timestamp(df)
-        if latest_vol > avg_vol * rule.multiplier:
+        if evaluation.status == "triggered":
             return self._triggered(
                 rule,
-                latest_vol,
-                f"{rule.stock_code} volume spike: {latest_vol:,.0f} ({ratio:.1f}x avg)",
-                threshold=threshold,
+                evaluation.observed_value,
+                evaluation.message,
+                threshold=evaluation.threshold,
                 data_source="daily_data",
-                data_timestamp=data_timestamp,
+                data_timestamp=evaluation.data_timestamp,
             )
         return self._not_triggered(
             rule,
-            latest_vol,
-            f"{rule.stock_code} volume ratio {ratio:.1f}x did not exceed {rule.multiplier}x",
-            threshold=threshold,
+            evaluation.observed_value,
+            evaluation.message,
+            record_status="degraded" if evaluation.status == "degraded" else None,
+            threshold=evaluation.threshold,
             data_source="daily_data",
-            data_timestamp=data_timestamp,
+            data_timestamp=evaluation.data_timestamp,
         )
 
     async def _evaluate_technical_indicator(

@@ -17,7 +17,7 @@ import time
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from inspect import getattr_static
-from typing import Optional, Dict, Any, List
+from typing import Optional, Dict, Any, List, Callable
 
 import pandas as pd
 
@@ -40,9 +40,12 @@ from src.services.run_diagnostics import record_llm_run, record_llm_run_started
 from src.services.intelligence_service import IntelligenceService
 from src.services.us_sector_news import (
     add_us_sector_news,
+    build_us_sector_review,
     complete_us_sector_review_snapshot,
+    format_us_sector_review,
     format_us_sector_snapshot,
     schedule_us_sector_news_refresh,
+    us_sector_review_heading,
     wait_for_us_sector_news,
 )
 from src.services.us_sector_snapshot import (
@@ -1116,6 +1119,8 @@ Focus on index trend, liquidity, and sector rotation to shape the next-session t
         news: List,
         report: str,
         market_light_snapshot: Optional[Dict[str, Any]] = None,
+        *,
+        us_sector_review: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         """Build the structured market-review contract consumed by API, Web, and notifications."""
         language = self._get_output_language()
@@ -1175,6 +1180,12 @@ Focus on index trend, liquidity, and sector rotation to shape the next-session t
 
         if self.region == "us" and overview.us_sector_snapshot:
             payload["us_sector_snapshot"] = overview.us_sector_snapshot
+            if us_sector_review:
+                payload["us_sector_review"] = us_sector_review
+                heading = us_sector_review_heading(language)
+                for section in sections:
+                    if section["title"] == heading:
+                        section["key"] = "us_sector_review"
 
         if light is not None:
             payload["market_light"] = light
@@ -2192,11 +2203,14 @@ Market conditions can change quickly. The data above is for reference only and d
 """
     
     def _run_daily_review_parts(self, *, scheduled: bool = False, expected_us_session: Optional[date] = None,
-                                review_time: Optional[datetime] = None) -> MarketLightReviewResult:
+                                review_time: Optional[datetime] = None,
+                                progress_callback: Optional[Callable[[str], None]] = None) -> MarketLightReviewResult:
         """Run market review once and keep report/snapshot on the same overview."""
         logger.info("========== 开始大盘复盘分析 ==========")
 
         # 1. 获取市场概览
+        if progress_callback is not None:
+            progress_callback("fetch")
         us_closes = None
         if self.region == "us" and expected_us_session is not None:
             if review_time is None or review_time.utcoffset() is None:
@@ -2241,6 +2255,8 @@ Market conditions can change quickly. The data above is for reference only and d
         if priced:
             overview.us_sector_snapshot = self._enrich_review_sectors(sector_snapshot, sector_news, review_time=review_time)
 
+        if progress_callback is not None:
+            progress_callback("generate")
         try:
             if partial_close:
                 report = {
@@ -2257,6 +2273,7 @@ Market conditions can change quickly. The data above is for reference only and d
             note = ("The model review was unavailable. This report uses the recorded market observations."
                     if self._get_review_language() == "en" else "本次模型正文暂不可用，复盘保留已取得的行情与来源。")
             report = f"{report.rstrip()}\n\n{note}\n"
+        us_sector_review = None
         if sector_snapshot:
             if priced:
                 if scheduled_us and not partial_close:
@@ -2265,6 +2282,10 @@ Market conditions can change quickly. The data above is for reference only and d
                     overview.us_sector_snapshot, sector_news, review_time=review_time,
                 )
             sector_section = format_us_sector_snapshot(overview.us_sector_snapshot, language=self._get_review_language())
+            if overview.date == overview.us_sector_snapshot.get("as_of_date"):
+                us_sector_review = build_us_sector_review(overview.us_sector_snapshot, review_time=review_time)
+                if us_sector_review:
+                    sector_section = f"{format_us_sector_review(us_sector_review, self._get_output_language())}\n\n{sector_section}"
             report = f"{(report or '').rstrip()}\n\n{sector_section}\n".strip()
         if us_closes:
             # The deterministic session label must not drift with the wall clock or a generated heading.
@@ -2277,6 +2298,7 @@ Market conditions can change quickly. The data above is for reference only and d
             news,
             report,
             snapshot,
+            us_sector_review=us_sector_review,
         )
 
         logger.info("========== 大盘复盘分析完成 ==========")
@@ -2403,9 +2425,13 @@ Market conditions can change quickly. The data above is for reference only and d
         return self.run_daily_review_with_snapshot().report
 
     def run_daily_review_with_snapshot(self, *, scheduled: bool = False, expected_us_session: Optional[date] = None,
-                                       review_time: Optional[datetime] = None) -> MarketLightReviewResult:
+                                       review_time: Optional[datetime] = None,
+                                       progress_callback: Optional[Callable[[str], None]] = None) -> MarketLightReviewResult:
         """Run daily review and return the report plus its structured Market Light snapshot."""
-        return self._run_daily_review_parts(scheduled=scheduled, expected_us_session=expected_us_session, review_time=review_time)
+        return self._run_daily_review_parts(
+            scheduled=scheduled, expected_us_session=expected_us_session, review_time=review_time,
+            progress_callback=progress_callback,
+        )
 
 
 # 测试入口

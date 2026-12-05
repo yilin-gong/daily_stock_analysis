@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 import unittest
+from io import BytesIO
 from unittest.mock import patch, MagicMock, PropertyMock
 
 from data_provider.base import DataFetcherManager
@@ -83,6 +84,73 @@ class TestStooqFallback(unittest.TestCase):
             manager._enrich_realtime_quote(quote, fallback_from="longbridge").fallback_from,
             "longbridge",
         )
+
+    @patch('data_provider.yfinance_fetcher.urlopen')
+    def test_stooq_uses_the_verified_prior_session_for_each_quote_format(self, mock_urlopen):
+        cases = [
+            ("AAPL.US,20260310,160000", "2026-03-10", "2026-03-06,75\n2026-03-09,100"),
+            ("2026-03-10,16:00:00", "2026-03-10", "2026-03-11,120\n2026-03-09,100\n2026-03-10,110"),
+            ("AAPL.US,2026-03-10", "2026-03-10", "2026-03-09,100"),
+            (
+                "Date,Time,Open,High,Low,Close,Volume\n2026-11-27,13:00:00",
+                "2026-11-27",
+                "2026-11-25,100\n2026-11-26,80",
+            ),
+        ]
+        for quote_prefix, session_date, history in cases:
+            with self.subTest(session=session_date, quote_prefix=quote_prefix):
+                mock_urlopen.side_effect = [
+                    BytesIO(f"{quote_prefix},100,115,95,110,1000\n".encode()),
+                    BytesIO(f"Date,Close\n{history}\n".encode()),
+                ]
+                quote = self.fetcher._get_us_stock_quote_from_stooq("AAPL")
+                self.assertEqual((quote.quote_date, quote.pre_close), (session_date, 100))
+                self.assertEqual((quote.change_amount, quote.change_pct, quote.amplitude), (10, 10, 20))
+                self.assertIsNone(quote.provider_timestamp)
+                self.assertIs(quote.source, RealtimeSource.STOOQ)
+
+    @patch('data_provider.yfinance_fetcher.urlopen')
+    def test_stooq_missing_or_conflicting_prior_close_leaves_changes_unknown(self, mock_urlopen):
+        for history in (
+            "2026-03-06,90\n2026-03-10,110",
+            "2026-03-06,90\n2026-03-09,N/D",
+            "2026-03-09,inf",
+            "2026-03-09,0",
+            "2026-03-09,100\n2026-03-09,101",
+            "2026-03-09",
+        ):
+            with self.subTest(history=history):
+                mock_urlopen.side_effect = [
+                    BytesIO(b"AAPL.US,2026-03-10,160000,100,115,95,110,1000"),
+                    BytesIO(f"Date,Close\n{history}\n".encode()),
+                ]
+                quote = self.fetcher._get_us_stock_quote_from_stooq("AAPL")
+                self.assertEqual(quote.price, 110)
+                self.assertEqual((quote.pre_close, quote.change_amount, quote.change_pct, quote.amplitude), (None,) * 4)
+
+    @patch('data_provider.yfinance_fetcher.urlopen')
+    def test_stooq_unknown_quote_session_does_not_request_daily_history(self, mock_urlopen):
+        for provider_date, normalized_day in (("N/D", None), ("2026-W11-2", None), ("2026-11-28", "2026-11-28")):
+            with self.subTest(provider_date=provider_date):
+                mock_urlopen.reset_mock()
+                mock_urlopen.side_effect = [BytesIO(f"AAPL.US,{provider_date},160000,100,115,95,110,1000".encode())]
+                quote = self.fetcher._get_us_stock_quote_from_stooq("AAPL")
+                self.assertEqual((quote.price, quote.quote_date, quote.change_pct), (110, normalized_day, None))
+                mock_urlopen.assert_called_once()
+
+    @patch('data_provider.yfinance_fetcher.urlopen')
+    def test_stooq_missing_calendar_keeps_price_and_does_not_request_daily_history(self, mock_urlopen):
+        mock_urlopen.side_effect = [BytesIO(b"AAPL.US,2026-03-10,160000,100,115,95,110,1000")]
+        with patch('src.core.trading_calendar._XCALS_AVAILABLE', False):
+            quote = self.fetcher._get_us_stock_quote_from_stooq("AAPL")
+        self.assertEqual((quote.price, quote.quote_date, quote.pre_close, quote.change_pct), (110, "2026-03-10", None, None))
+        mock_urlopen.assert_called_once()
+
+    @patch('data_provider.yfinance_fetcher.urlopen')
+    def test_stooq_unusable_quote_price_does_not_return_a_quote(self, mock_urlopen):
+        mock_urlopen.side_effect = [BytesIO(b"AAPL.US,2026-03-10,160000,100,115,95,inf,1000")]
+        self.assertIsNone(self.fetcher._get_us_stock_quote_from_stooq("AAPL"))
+        mock_urlopen.assert_called_once()
 
     @unittest.skipUnless(HAS_YFINANCE, "yfinance is required for this test")
     @patch('yfinance.Ticker')

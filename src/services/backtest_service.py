@@ -3,7 +3,6 @@
 
 from __future__ import annotations
 
-import json
 import logging
 from collections import Counter
 from contextlib import closing
@@ -17,6 +16,7 @@ from sqlalchemy.orm import Session
 from data_provider.base import canonical_stock_code, normalize_stock_code
 from src.config import get_config
 from src.core.backtest_engine import DEFAULT_BACKTEST_ENGINE_VERSION, OVERALL_SENTINEL_CODE, BacktestEngine, EvaluationConfig
+from src.core.backtest_sample_risk import summarize_sample_risk
 from src.core.trading_calendar import get_market_now, get_trading_session_close
 from src.market_phase_summary import (
     extract_market_phase_summary,
@@ -36,7 +36,7 @@ from src.services.stock_list_parser import AnalysisTarget
 from src.services.stock_daily_start_resolver import resolve_stock_daily_start
 from src.services.stock_daily_window_resolver import resolve_stock_daily_window
 from src.storage import AnalysisHistory, BacktestResult, BacktestSummary, DatabaseManager
-from src.utils.data_processing import parse_json_field
+from src.utils.data_processing import normalize_non_finite_json_values, parse_json_field
 
 logger = logging.getLogger(__name__)
 
@@ -777,7 +777,19 @@ class BacktestService:
         )
         if summary is None:
             return None
-        return self._summary_to_dict(summary)
+        result = self._summary_to_dict(summary)
+        if "sample_risk" not in result["diagnostics"]:
+            rows = self.repo.list_results(
+                code=code if scope == "stock" else None, eval_window_days=summary.eval_window_days,
+                engine_version=summary.engine_version, **identity_kwargs,
+            )
+            if rows:
+                return self._build_dynamic_summary(
+                    rows=rows, scope=scope, code=lookup_code,
+                    eval_window_days=summary.eval_window_days, engine_version=summary.engine_version,
+                )
+            result["diagnostics"]["sample_risk"] = summarize_sample_risk([])
+        return result
 
     def get_global_summary(self, *, eval_window_days: Optional[int] = None) -> Optional[Dict[str, Any]]:
         """Return overall backtest metrics normalized for Agent memory consumers."""
@@ -1112,8 +1124,8 @@ class BacktestService:
             take_profit_trigger_rate=summary_data.get("take_profit_trigger_rate"),
             ambiguous_rate=summary_data.get("ambiguous_rate"),
             avg_days_to_first_hit=summary_data.get("avg_days_to_first_hit"),
-            advice_breakdown_json=json.dumps(summary_data.get("advice_breakdown") or {}, ensure_ascii=False),
-            diagnostics_json=json.dumps(summary_data.get("diagnostics") or {}, ensure_ascii=False),
+            advice_breakdown_json=DatabaseManager._safe_json_dumps(summary_data.get("advice_breakdown") or {}),
+            diagnostics_json=DatabaseManager._safe_json_dumps(summary_data.get("diagnostics") or {}),
         )
 
     @staticmethod
@@ -1143,14 +1155,19 @@ class BacktestService:
             align_with_score=True,
             decision_action_source=raw.get("decision_action_source"),
         )
-        return {
+        invalid_return = row.eval_status == "completed" and not BacktestEngine.has_completed_price_result(row)
+        invalid_targets = BacktestEngine.has_invalid_saved_target_prices(row)
+        unreliable_simulation = invalid_return or invalid_targets
+        stock_return = BacktestEngine._finite_optional_float(row.stock_return_pct)
+        price = BacktestEngine._positive_price
+        return normalize_non_finite_json_values({
             "analysis_history_id": row.analysis_history_id,
             "code": row.code,
             "stock_name": stock_name,
             "analysis_date": row.analysis_date.isoformat() if row.analysis_date else None,
             "eval_window_days": row.eval_window_days,
             "engine_version": row.engine_version,
-            "eval_status": row.eval_status,
+            "eval_status": "error" if invalid_return else row.eval_status,
             "evaluated_at": row.evaluated_at.isoformat() if row.evaluated_at else None,
             "operation_advice": row.operation_advice,
             "action": action_fields["action"],
@@ -1159,32 +1176,34 @@ class BacktestService:
             "market_phase": market_phase,
             "market_phase_summary": market_phase_summary,
             "position_recommendation": row.position_recommendation,
-            "start_price": row.start_price,
-            "end_close": row.end_close,
-            "max_high": row.max_high,
-            "min_low": row.min_low,
-            "stock_return_pct": row.stock_return_pct,
-            "actual_return_pct": row.stock_return_pct,
-            "actual_movement": BacktestService._actual_movement_from_return(row.stock_return_pct),
+            "start_price": price(row.start_price),
+            "end_close": price(row.end_close),
+            "max_high": price(row.max_high),
+            "min_low": price(row.min_low),
+            "stock_return_pct": stock_return,
+            "actual_return_pct": stock_return,
+            "actual_movement": BacktestService._actual_movement_from_return(stock_return),
             "direction_expected": row.direction_expected,
-            "direction_correct": row.direction_correct,
-            "outcome": row.outcome,
-            "stop_loss": row.stop_loss,
-            "take_profit": row.take_profit,
-            "hit_stop_loss": row.hit_stop_loss,
-            "hit_take_profit": row.hit_take_profit,
-            "first_hit": row.first_hit,
-            "first_hit_date": row.first_hit_date.isoformat() if row.first_hit_date else None,
-            "first_hit_trading_days": row.first_hit_trading_days,
-            "simulated_entry_price": row.simulated_entry_price,
-            "simulated_exit_price": row.simulated_exit_price,
-            "simulated_exit_reason": row.simulated_exit_reason,
-            "simulated_return_pct": row.simulated_return_pct,
-        }
+            "direction_correct": None if invalid_return else row.direction_correct,
+            "outcome": None if invalid_return else row.outcome,
+            "stop_loss": price(row.stop_loss),
+            "take_profit": price(row.take_profit),
+            "hit_stop_loss": None if unreliable_simulation else row.hit_stop_loss,
+            "hit_take_profit": None if unreliable_simulation else row.hit_take_profit,
+            "first_hit": None if unreliable_simulation else row.first_hit,
+            "first_hit_date": row.first_hit_date.isoformat() if row.first_hit_date and not unreliable_simulation else None,
+            "first_hit_trading_days": None if unreliable_simulation else row.first_hit_trading_days,
+            "simulated_entry_price": None if unreliable_simulation else price(row.simulated_entry_price),
+            "simulated_exit_price": None if unreliable_simulation else price(row.simulated_exit_price),
+            "simulated_exit_reason": "unverified_target_price_data" if unreliable_simulation else row.simulated_exit_reason,
+            "simulated_return_pct": None if unreliable_simulation else BacktestEngine._finite_optional_float(row.simulated_return_pct),
+        })
 
     @staticmethod
     def _summary_to_dict(row: BacktestSummary) -> Dict[str, Any]:
-        return {
+        advice = parse_json_field(row.advice_breakdown_json)
+        diagnostics = parse_json_field(row.diagnostics_json)
+        return normalize_non_finite_json_values({
             "scope": row.scope,
             "code": None if row.code == OVERALL_SENTINEL_CODE else row.code,
             "eval_window_days": row.eval_window_days,
@@ -1207,9 +1226,9 @@ class BacktestService:
             "take_profit_trigger_rate": row.take_profit_trigger_rate,
             "ambiguous_rate": row.ambiguous_rate,
             "avg_days_to_first_hit": row.avg_days_to_first_hit,
-            "advice_breakdown": json.loads(row.advice_breakdown_json) if row.advice_breakdown_json else {},
-            "diagnostics": json.loads(row.diagnostics_json) if row.diagnostics_json else {},
-        }
+            "advice_breakdown": advice if isinstance(advice, dict) else {},
+            "diagnostics": diagnostics if isinstance(diagnostics, dict) else {},
+        })
 
     @staticmethod
     def _normalize_learning_summary(summary: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
@@ -1232,18 +1251,13 @@ class BacktestService:
 
     @staticmethod
     def _pct_to_ratio(value: Optional[float], default: float = 0.0) -> float:
-        try:
-            return float(value) / 100.0
-        except (TypeError, ValueError):
-            return default
+        number = BacktestEngine._finite_optional_float(value)
+        return number / 100.0 if number is not None else default
 
     @staticmethod
     def _actual_movement_from_return(value: Optional[float]) -> Optional[str]:
-        if value is None:
-            return None
-        try:
-            actual_return = float(value)
-        except (TypeError, ValueError):
+        actual_return = BacktestEngine._finite_optional_float(value)
+        if actual_return is None:
             return None
         if actual_return > 0:
             return "up"

@@ -421,12 +421,25 @@ def _evaluate_stop_loss(rule: PortfolioRiskAlert, report: Dict[str, Any]) -> Dic
         "mode": mode,
         "near_count": stop_loss.get("near_count", 0),
         "triggered_count": stop_loss.get("triggered_count", 0),
+        "evaluated_count": stop_loss.get("evaluated_count"),
+        "unavailable_count": stop_loss.get("unavailable_count"),
     })
+    unavailable = stop_loss.get("unavailable_count") or 0
+    if unavailable:
+        diagnostics.update(data_available=False, unavailable_reason="stop_loss_coverage_incomplete")
+        if not triggered:
+            return _portfolio_result(
+                rule, triggered=False, observed_value=None, threshold=threshold,
+                message=f"{_display_account(report)} stop-loss {mode}: {unavailable} positions could not be evaluated",
+                diagnostics=diagnostics, record_status="degraded",
+            )
     message = (
         f"{_display_account(report)} stop-loss {mode}: {len(affected)} affected symbols"
         if triggered
         else f"{_display_account(report)} stop-loss {mode}: no affected symbols"
     )
+    if unavailable:
+        message += f" ({unavailable} positions could not be evaluated)"
     return _portfolio_result(
         rule,
         triggered=triggered,
