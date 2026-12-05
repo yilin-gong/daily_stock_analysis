@@ -56,6 +56,28 @@ class EarningsCalendarResponse(BaseModel):
     events: List[EarningsCalendarEventResponse] = Field(default_factory=list)
 
 
+class AnalystPriceTargetsResponse(BaseModel):
+    """Latest external consensus targets, independent of saved report prices."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    stock_code: str
+    status: Literal["ready", "pending", "stale", "unavailable", "not_applicable"]
+    source: Literal["yfinance"] | None = None
+    source_url: str | None = None
+    checked_at: datetime | None = None
+    fetched_at: datetime | None = None
+    provider_as_of: datetime | None = None
+    currency: str | None = None
+    mean: float | None = Field(None, gt=0, allow_inf_nan=False)
+    median: float | None = Field(None, gt=0, allow_inf_nan=False)
+    high: float | None = Field(None, gt=0, allow_inf_nan=False)
+    low: float | None = Field(None, gt=0, allow_inf_nan=False)
+    analyst_count: int | None = Field(None, gt=0)
+    refresh_pending: bool = False
+    reason: str | None = None
+
+
 class StockQuote(BaseModel):
     """股票实时行情"""
     

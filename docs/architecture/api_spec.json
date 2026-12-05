@@ -2937,6 +2937,59 @@
         }
       }
     },
+    "/api/v1/stocks/{stock_code}/analyst-price-targets": {
+      "get": {
+        "tags": [
+          "Stocks"
+        ],
+        "summary": "获取美股分析师共识目标价",
+        "description": "单独查询外部目标价缓存，缺失时异步刷新。目标价不属于已保存报告的历史行情。",
+        "operationId": "get_analyst_price_targets_api_v1_stocks__stock_code__analyst_price_targets_get",
+        "parameters": [
+          {
+            "name": "stock_code",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Stock Code"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AnalystPriceTargetsResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "股票代码无效",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/stocks/{stock_code}/profile": {
       "get": {
         "tags": [
@@ -6154,6 +6207,178 @@
           "page_size"
         ],
         "title": "DecisionSignalListResponse"
+      },
+      "AnalystPriceTargetsResponse": {
+        "properties": {
+          "stock_code": {
+            "type": "string",
+            "title": "Stock Code"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "ready",
+              "pending",
+              "stale",
+              "unavailable",
+              "not_applicable"
+            ],
+            "title": "Status"
+          },
+          "source": {
+            "anyOf": [
+              {
+                "type": "string",
+                "const": "yfinance"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source"
+          },
+          "source_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Url"
+          },
+          "checked_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Checked At"
+          },
+          "fetched_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fetched At"
+          },
+          "provider_as_of": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Provider As Of"
+          },
+          "currency": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Currency"
+          },
+          "mean": {
+            "anyOf": [
+              {
+                "type": "number",
+                "exclusiveMinimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Mean"
+          },
+          "median": {
+            "anyOf": [
+              {
+                "type": "number",
+                "exclusiveMinimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Median"
+          },
+          "high": {
+            "anyOf": [
+              {
+                "type": "number",
+                "exclusiveMinimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "High"
+          },
+          "low": {
+            "anyOf": [
+              {
+                "type": "number",
+                "exclusiveMinimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Low"
+          },
+          "analyst_count": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "exclusiveMinimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Analyst Count"
+          },
+          "refresh_pending": {
+            "type": "boolean",
+            "title": "Refresh Pending",
+            "default": false
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          }
+        },
+        "type": "object",
+        "required": [
+          "stock_code",
+          "status"
+        ],
+        "title": "AnalystPriceTargetsResponse",
+        "description": "Latest external consensus targets, independent of saved report prices."
       },
       "ErrorResponse": {
         "properties": {
@@ -12555,41 +12780,53 @@
           "weekly_events": {
             "$ref": "#/components/schemas/HomeWeeklyEvents"
           },
-          "checked_at": {
-            "type": "string",
-            "format": "date-time",
-            "title": "Checked At"
-          },
-          "market_state": {
-            "type": "string",
-            "enum": [
-              "open",
-              "closed",
-              "unknown"
-            ],
-            "title": "Market State"
-          },
-          "next_refresh_at": {
+          "key_dates": {
             "anyOf": [
               {
-                "type": "string",
-                "format": "date-time"
+                "$ref": "#/components/schemas/HomeKeyDates"
               },
               {
                 "type": "null"
               }
             ],
+            "default": null
+          },
+          "checked_at": {
+            "format": "date-time",
+            "title": "Checked At",
+            "type": "string"
+          },
+          "market_state": {
+            "enum": [
+              "open",
+              "closed",
+              "unknown"
+            ],
+            "title": "Market State",
+            "type": "string"
+          },
+          "next_refresh_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
             "title": "Next Refresh At"
           }
         },
-        "type": "object",
         "required": [
           "attention",
           "weekly_events",
           "checked_at",
           "market_state"
         ],
-        "title": "HomeAttentionResponse"
+        "title": "HomeAttentionResponse",
+        "type": "object"
       },
       "HomeWeeklyEvents": {
         "properties": {
@@ -12838,6 +13075,7 @@
                 "type": "null"
               }
             ],
+            "default": null,
             "title": "Previous Action"
           },
           "action": {
@@ -12849,6 +13087,7 @@
                 "type": "null"
               }
             ],
+            "default": null,
             "title": "Action"
           },
           "decision_profile": {
@@ -12860,6 +13099,7 @@
                 "type": "null"
               }
             ],
+            "default": null,
             "title": "Decision Profile"
           },
           "ratio": {
@@ -12871,6 +13111,7 @@
                 "type": "null"
               }
             ],
+            "default": null,
             "title": "Ratio"
           },
           "baseline_sessions": {
@@ -12882,21 +13123,23 @@
                 "type": "null"
               }
             ],
+            "default": null,
             "title": "Baseline Sessions"
           },
           "direction": {
             "anyOf": [
               {
-                "type": "string",
                 "enum": [
                   "up",
                   "down"
-                ]
+                ],
+                "type": "string"
               },
               {
                 "type": "null"
               }
             ],
+            "default": null,
             "title": "Direction"
           },
           "moving_average_period": {
@@ -12908,6 +13151,7 @@
                 "type": "null"
               }
             ],
+            "default": null,
             "title": "Moving Average Period"
           },
           "current_close": {
@@ -12919,6 +13163,7 @@
                 "type": "null"
               }
             ],
+            "default": null,
             "title": "Current Close"
           },
           "moving_average": {
@@ -12930,21 +13175,23 @@
                 "type": "null"
               }
             ],
+            "default": null,
             "title": "Moving Average"
           },
           "date_certainty": {
             "anyOf": [
               {
-                "type": "string",
                 "enum": [
                   "confirmed",
                   "estimated"
-                ]
+                ],
+                "type": "string"
               },
               {
                 "type": "null"
               }
             ],
+            "default": null,
             "title": "Date Certainty"
           },
           "source_url": {
@@ -12956,6 +13203,7 @@
                 "type": "null"
               }
             ],
+            "default": null,
             "title": "Source Url"
           },
           "stale": {
@@ -12967,11 +13215,65 @@
                 "type": "null"
               }
             ],
+            "default": null,
             "title": "Stale"
+          },
+          "fiscal_period_end": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Fiscal Period End"
+          },
+          "result_status": {
+            "anyOf": [
+              {
+                "enum": [
+                  "scheduled",
+                  "awaiting_release",
+                  "published",
+                  "unavailable"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Result Status"
+          },
+          "metrics": {
+            "items": {
+              "$ref": "#/components/schemas/HomeKeyDateMetric"
+            },
+            "title": "Metrics",
+            "type": "array"
+          },
+          "impact_topics": {
+            "items": {
+              "enum": [
+                "interest_rates",
+                "inflation",
+                "labor_market",
+                "economic_growth",
+                "issuer_regulatory",
+                "issuer_earnings"
+              ],
+              "type": "string"
+            },
+            "title": "Impact Topics",
+            "type": "array"
           }
         },
-        "type": "object",
-        "title": "HomeEventDetails"
+        "title": "HomeEventDetails",
+        "type": "object"
       },
       "ScreeningScorecardComparison": {
         "properties": {
@@ -13805,6 +14107,639 @@
           "report_date"
         ],
         "title": "EarningsCalendarEventResponse"
+      },
+      "HomeKeyDateMetric": {
+        "properties": {
+          "key": {
+            "title": "Key",
+            "type": "string"
+          },
+          "label": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Label"
+          },
+          "actual": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Actual"
+          },
+          "consensus": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Consensus"
+          },
+          "previous": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Previous"
+          },
+          "unit": {
+            "title": "Unit",
+            "type": "string"
+          },
+          "currency": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Currency"
+          },
+          "consensus_count": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Consensus Count"
+          },
+          "reference_period": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Reference Period"
+          },
+          "previous_reference_period": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Previous Reference Period"
+          },
+          "source_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Source Url"
+          },
+          "previous_source_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Previous Source Url"
+          },
+          "consensus_source_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Consensus Source Url"
+          }
+        },
+        "required": [
+          "key",
+          "unit"
+        ],
+        "title": "HomeKeyDateMetric",
+        "type": "object"
+      },
+      "HomeKeyDateDetails": {
+        "properties": {
+          "reference_period": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Reference Period"
+          },
+          "fiscal_period_end": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Fiscal Period End"
+          },
+          "committee": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Committee"
+          },
+          "witness": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Witness"
+          },
+          "event_topic": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Event Topic"
+          },
+          "event_topic_zh": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Event Topic Zh"
+          },
+          "statement_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Statement Url"
+          },
+          "next_scheduled_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Next Scheduled At"
+          },
+          "next_source_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Next Source Url"
+          },
+          "closed": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Closed"
+          },
+          "stale": {
+            "default": false,
+            "title": "Stale",
+            "type": "boolean"
+          }
+        },
+        "title": "HomeKeyDateDetails",
+        "type": "object"
+      },
+      "HomeKeyDate": {
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "fomc",
+              "cpi",
+              "employment",
+              "gdp",
+              "pce",
+              "issuer_hearing",
+              "earnings"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "date": {
+            "format": "date",
+            "title": "Date",
+            "type": "string"
+          },
+          "date_end": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Date End"
+          },
+          "occurred_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Occurred At"
+          },
+          "time_of_day": {
+            "default": "unknown",
+            "enum": [
+              "exact",
+              "before_open",
+              "during_session",
+              "after_close",
+              "unknown"
+            ],
+            "title": "Time Of Day",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          },
+          "source": {
+            "title": "Source",
+            "type": "string"
+          },
+          "source_url": {
+            "title": "Source Url",
+            "type": "string"
+          },
+          "stock_code": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Stock Code"
+          },
+          "stock_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Stock Name"
+          },
+          "scope": {
+            "enum": [
+              "market",
+              "holding",
+              "watchlist"
+            ],
+            "title": "Scope",
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "scheduled",
+              "tentative",
+              "requested"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "result_status": {
+            "enum": [
+              "scheduled",
+              "awaiting_release",
+              "published",
+              "unavailable"
+            ],
+            "title": "Result Status",
+            "type": "string"
+          },
+          "metrics": {
+            "items": {
+              "$ref": "#/components/schemas/HomeKeyDateMetric"
+            },
+            "title": "Metrics",
+            "type": "array"
+          },
+          "impact_topics": {
+            "items": {
+              "enum": [
+                "interest_rates",
+                "inflation",
+                "labor_market",
+                "economic_growth",
+                "issuer_regulatory",
+                "issuer_earnings"
+              ],
+              "type": "string"
+            },
+            "title": "Impact Topics",
+            "type": "array"
+          },
+          "details": {
+            "$ref": "#/components/schemas/HomeKeyDateDetails"
+          }
+        },
+        "required": [
+          "id",
+          "kind",
+          "date",
+          "title",
+          "source",
+          "source_url",
+          "scope",
+          "status",
+          "result_status"
+        ],
+        "title": "HomeKeyDate",
+        "type": "object"
+      },
+      "HomeKeyDateCoverage": {
+        "properties": {
+          "source": {
+            "enum": [
+              "macro_fed",
+              "macro_bls",
+              "macro_bea",
+              "issuer_hearings",
+              "macro_results",
+              "earnings_results"
+            ],
+            "title": "Source",
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "checked",
+              "partial",
+              "unavailable"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "checked_count": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Checked Count"
+          },
+          "requested_count": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Requested Count"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Reason"
+          },
+          "fetched_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Fetched At"
+          },
+          "refresh_pending": {
+            "default": false,
+            "title": "Refresh Pending",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "source",
+          "status"
+        ],
+        "title": "HomeKeyDateCoverage",
+        "type": "object"
+      },
+      "HomeKeyDates": {
+        "properties": {
+          "status": {
+            "enum": [
+              "ready",
+              "partial",
+              "empty",
+              "unavailable"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "recent_status": {
+            "enum": [
+              "ready",
+              "partial",
+              "empty",
+              "unavailable"
+            ],
+            "title": "Recent Status",
+            "type": "string"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/HomeKeyDate"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "recent_items": {
+            "items": {
+              "$ref": "#/components/schemas/HomeKeyDate"
+            },
+            "title": "Recent Items",
+            "type": "array"
+          },
+          "unavailable_sources": {
+            "items": {
+              "enum": [
+                "macro_fed",
+                "macro_bls",
+                "macro_bea",
+                "issuer_hearings",
+                "macro_results",
+                "earnings_results"
+              ],
+              "type": "string"
+            },
+            "title": "Unavailable Sources",
+            "type": "array"
+          },
+          "coverage": {
+            "items": {
+              "$ref": "#/components/schemas/HomeKeyDateCoverage"
+            },
+            "title": "Coverage",
+            "type": "array"
+          },
+          "window_start": {
+            "format": "date",
+            "title": "Window Start",
+            "type": "string"
+          },
+          "window_end": {
+            "format": "date",
+            "title": "Window End",
+            "type": "string"
+          },
+          "recent_window_start": {
+            "format": "date",
+            "title": "Recent Window Start",
+            "type": "string"
+          },
+          "recent_window_end": {
+            "format": "date",
+            "title": "Recent Window End",
+            "type": "string"
+          },
+          "timezone": {
+            "const": "America/New_York",
+            "default": "America/New_York",
+            "title": "Timezone",
+            "type": "string"
+          }
+        },
+        "required": [
+          "status",
+          "recent_status",
+          "window_start",
+          "window_end",
+          "recent_window_start",
+          "recent_window_end"
+        ],
+        "title": "HomeKeyDates",
+        "type": "object"
       }
     },
     "securitySchemes": {

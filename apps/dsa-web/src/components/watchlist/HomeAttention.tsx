@@ -3,9 +3,12 @@ import { ArrowRight, ArrowUpRight } from 'lucide-react';
 import type { HomeAttentionEvent, HomeAttentionSnapshot, HomeEventSection } from '../../api/homeAttention';
 import { useUiLanguage } from '../../contexts/UiLanguageContext';
 import { useHomeAttention } from '../../hooks/useHomeAttention';
+import type { UiLanguage } from '../../i18n/uiText';
 import type { DecisionAction } from '../../types/analysis';
 import { buildDecisionActionLabelMap, type DecisionActionLabelMap } from '../../utils/decisionAction';
 import { HomeAttentionCoverage } from './HomeAttentionCoverage';
+import { HomeEventFacts } from './HomeEventEvidence';
+import { HomeKeyDates } from './HomeKeyDates';
 import styles from './HomeAttention.module.css';
 
 const ITEM_LIMIT = 3;
@@ -17,6 +20,11 @@ const COPY = {
     loading: '正在检查已记录的数据…', retry: '重试', requestError: '暂时无法读取事件。',
     lastCheck: '刷新失败，显示上次检查结果。',
     attentionEmpty: '已取得的数据中暂无新变化。', otherEmpty: '已取得的数据中暂无其他新变化。', weeklyEmpty: '目前没有已记录的即将发生事件。',
+    weeklyConfirmedEmpty: '已核实，所示时段没有持仓财报。', weeklyNotApplicable: '当前持仓没有适用公司财报的标的。',
+    weeklyUnverified: '暂未核实本周持仓的财报日期。', weeklyPartial: '仍有持仓的财报日期待核实。',
+    weeklyProviderError: '财报数据源暂不可用，本周日期仍待核实。', weeklyStillPending: '财报日期仍待核实。',
+    weeklyCoverage: (checked: string, total: string) => `已核实 ${checked} / ${total} 只持仓`, recheckEarnings: '重新核实财报',
+    easternTime: '美东',
     earningsPending: '正在核实财报日期…', dailyPending: '正在补齐美股日线…',
     showMore: (remaining: number) => `查看其余 ${remaining} 条`, showLess: '收起事件',
     noHistory: '还没有可比较的分析记录。', partialHistory: '部分标的还没有可比较的分析记录。',
@@ -24,11 +32,11 @@ const COPY = {
     attentionUnavailable: '目前没有足够的数据检查近期变化。', weeklyUnavailable: '本周持仓事件暂不可用。',
     partial: '部分数据暂不可用', holding: '持仓', watchlist: '自选',
     signal: 'AI 建议变化', volume: '成交量放大', cross: '均线交叉', earnings: '财报',
-    dateConfirmed: '日期已确认', dateEstimated: '预计日期', dateStale: '日历缓存已过期',
+    dateConfirmed: '日期已确认', dateEstimated: '预计日期', dateStale: '日历缓存已过期', dateUnverified: '日期未核实',
     up: (period: number) => `上穿 ${period} 日均线`, down: (period: number) => `下穿 ${period} 日均线`,
     volumeEvidence: (ratio: string, sessions: number) => `成交量为近 ${sessions} 个交易日均量的 ${ratio} 倍`,
     sourceAnalysis: '已保存分析', sourceAgent: '已保存 Agent 分析', sourceUnknown: '来源未记录',
-    timeOfDay: { before_open: '盘前', during_session: '盘中', after_close: '盘后', unknown: '' },
+    timeOfDay: { before_open: '盘前', during_session: '盘中', after_close: '盘后', unknown: '时间未公布' },
     coverage: { holdings: '持仓', watchlist: '自选', signals: 'AI 建议', daily_prices: '日线', indicators: '指标', earnings: '财报日历' },
   },
   en: {
@@ -36,6 +44,11 @@ const COPY = {
     loading: 'Checking recorded data…', retry: 'Retry', requestError: 'Unable to load events.',
     lastCheck: 'Refresh failed. Showing the previous check.',
     attentionEmpty: 'The available records show no new changes.', otherEmpty: 'The available records show no other new changes.', weeklyEmpty: 'No upcoming events are currently recorded.',
+    weeklyConfirmedEmpty: 'Verified: no holding earnings are scheduled for the dates shown.', weeklyNotApplicable: 'None of the current holdings report company earnings.',
+    weeklyUnverified: 'Earnings dates for this week could not be verified.', weeklyPartial: 'Earnings dates for some holdings still need verification.',
+    weeklyProviderError: 'The earnings source is unavailable. This week’s dates remain unverified.', weeklyStillPending: 'Earnings dates still need verification.',
+    weeklyCoverage: (checked: string, total: string) => `Verified ${checked} of ${total} holdings`, recheckEarnings: 'Recheck earnings dates',
+    easternTime: 'ET',
     earningsPending: 'Checking earnings dates…', dailyPending: 'Filling missing US daily bars…',
     showMore: (remaining: number) => `Show ${remaining} more`, showLess: 'Show fewer events',
     noHistory: 'No comparable analysis records yet.', partialHistory: 'Some symbols have no comparable analysis records yet.',
@@ -43,11 +56,11 @@ const COPY = {
     attentionUnavailable: 'There is insufficient data to check recent changes.', weeklyUnavailable: 'Holding events are unavailable for this week.',
     partial: 'Some data is unavailable', holding: 'Holding', watchlist: 'Watchlist',
     signal: 'AI recommendation changed', volume: 'Volume spike', cross: 'Moving-average crossover', earnings: 'Earnings',
-    dateConfirmed: 'Date confirmed', dateEstimated: 'Estimated date', dateStale: 'Stale calendar cache',
+    dateConfirmed: 'Date confirmed', dateEstimated: 'Estimated date', dateStale: 'Stale calendar cache', dateUnverified: 'Date unverified',
     up: (period: number) => `Crossed above the ${period}-day moving average`, down: (period: number) => `Crossed below the ${period}-day moving average`,
     volumeEvidence: (ratio: string, sessions: number) => `${ratio}× the average volume over the previous ${sessions} sessions`,
     sourceAnalysis: 'Saved analysis', sourceAgent: 'Saved agent analysis', sourceUnknown: 'Source unrecorded',
-    timeOfDay: { before_open: 'Before open', during_session: 'During session', after_close: 'After close', unknown: '' },
+    timeOfDay: { before_open: 'Before open', during_session: 'During session', after_close: 'After close', unknown: 'Time unannounced' },
     coverage: { holdings: 'Holdings', watchlist: 'Watchlist', signals: 'AI recommendations', daily_prices: 'Daily prices', indicators: 'Indicators', earnings: 'Earnings calendar' },
   },
 } as const;
@@ -108,12 +121,9 @@ function quoteLink(event: HomeAttentionEvent) {
       // Use the normal symbol link when the saved evidence has no valid provider URL.
     }
   }
-  if (event.kind === 'earnings' && source === 'nasdaq') {
-    return `https://www.nasdaq.com/market-activity/stocks/${encodeURIComponent(symbol.toLowerCase())}/earnings`;
-  }
-  return event.kind === 'earnings'
-    ? `https://finance.yahoo.com/calendar/earnings/?symbol=${encodeURIComponent(symbol)}`
-    : `https://finance.yahoo.com/quote/${encodeURIComponent(symbol)}/chart/`;
+  if (event.kind !== 'earnings') return `https://finance.yahoo.com/quote/${encodeURIComponent(symbol)}/chart/`;
+  if (source === 'nasdaq') return `https://www.nasdaq.com/market-activity/stocks/${encodeURIComponent(symbol.toLowerCase())}/earnings`;
+  return source === 'yfinance' || source === 'yahoo_finance' ? `https://finance.yahoo.com/calendar/earnings/?symbol=${encodeURIComponent(symbol)}` : null;
 }
 
 function dateLabel(value: string, formatter: Intl.DateTimeFormat) {
@@ -161,6 +171,7 @@ function EventRow({ event, copy, actions, formatter, onReport }: {
         {event.kind === 'earnings' && certainty === 'estimated' ? <span>{copy.dateEstimated}</span> : null}
         {event.kind === 'earnings' && certainty === 'confirmed' && !event.details.stale ? <span>{copy.dateConfirmed}</span> : null}
         {event.kind === 'earnings' && event.details.stale ? <span>{copy.dateStale}</span> : null}
+        {event.kind === 'earnings' && !certainty && !event.details.stale ? <span>{copy.dateUnverified}</span> : null}
         <span>{sourceName(event.source, copy)}</span>
       </span>
     </span>
@@ -183,10 +194,10 @@ function WeekRange({ week, checkedAt, formatter, copy }: {
   if (!week.weekStart || !week.weekEnd) return null;
   const checked = new Date(checkedAt);
   const next = Number.isFinite(checked.getTime()) && NEW_YORK_DATE.format(checked) < week.weekStart;
-  return <span className={styles.weekRange}>{next ? <span>{copy.nextWeek}</span> : null}<EventDate start={week.weekStart} end={week.weekEnd} formatter={formatter} /></span>;
+  return <span className={styles.weekRange}>{next ? <span>{copy.nextWeek}</span> : null}<EventDate start={week.weekStart} end={week.weekEnd} formatter={formatter} /><span>{copy.easternTime}</span></span>;
 }
 
-function AttentionSection({ section, skipIds, title, type, hasError, footer, copy, actions, formatter, onReport }: {
+function AttentionSection({ section, skipIds, title, type, hasError, footer, copy, actions, formatter, onReport, onEarningsRecheck, language }: {
   section?: HomeEventSection;
   skipIds?: ReadonlySet<string>;
   title: string;
@@ -197,6 +208,8 @@ function AttentionSection({ section, skipIds, title, type, hasError, footer, cop
   actions: DecisionActionLabelMap;
   formatter: Intl.DateTimeFormat;
   onReport: (id: number) => void;
+  onEarningsRecheck?: () => Promise<void>;
+  language: UiLanguage;
 }) {
   const heading = useId();
   const listId = useId();
@@ -207,9 +220,8 @@ function AttentionSection({ section, skipIds, title, type, hasError, footer, cop
     || section?.items.some((item) => skipIds?.has(item.id));
   const signalCoverage = section?.coverage?.find((item) => item.source === 'signals');
   const holdings = section?.coverage?.find((item) => item.source === 'holdings');
-  const earningsPending = section?.coverage?.some(({ source, reason, refreshPending }) => (
-    source === 'earnings' && (reason === 'public_pending' || refreshPending)
-  ));
+  const earnings = section?.coverage?.find(({ source }) => source === 'earnings');
+  const earningsPending = earnings?.reason === 'public_pending' || earnings?.refreshPending === true;
   const dailyPending = section?.coverage?.some(({ source, refreshPending }) => (
     (source === 'daily_prices' || source === 'indicators') && refreshPending
   ));
@@ -218,18 +230,37 @@ function AttentionSection({ section, skipIds, title, type, hasError, footer, cop
     || (signalCoverage?.status !== 'unavailable' && signalCoverage?.checkedCount === 0 && Number(signalCoverage.requestedCount) > 0);
   const partialHistory = signalCoverage?.reason === 'partial_history';
   const noHoldings = holdings?.status === 'checked' && holdings.checkedCount === 0;
+  const requested = earnings?.requestedCount;
+  const verified = earnings?.checkedCount;
+  const excluded = earnings?.reasonCounts?.notApplicable;
+  const notApplicable = typeof excluded === 'number' && Number.isSafeInteger(excluded) && excluded > 0 ? excluded : 0;
+  const applicable = typeof requested === 'number' && Number.isSafeInteger(requested) && requested >= notApplicable ? requested - notApplicable : null;
+  const hasCounts = applicable !== null && applicable > 0 && typeof verified === 'number'
+    && Number.isSafeInteger(verified) && verified >= 0 && verified <= applicable;
+  const providerError = ['provider_unavailable', 'source_error'].includes(earnings?.reason ?? '')
+    || Number(earnings?.reasonCounts?.providerUnavailable) > 0;
+  const countFormat = new Intl.NumberFormat(language === 'zh' ? 'zh-CN' : 'en-US');
   const incompleteSources = [...new Set([
     ...(section?.unavailableSources ?? []),
     ...(section?.coverage?.filter((item) => item.status !== 'checked' && item.reason !== 'no_history').map((item) => item.source) ?? []),
   ])].flatMap((key) => Object.hasOwn(copy.coverage, key)
     && (!earningsPending || key !== 'earnings') && (!dailyPending || (key !== 'daily_prices' && key !== 'indicators'))
-    && (!(partialHistory || noHistory) || key !== 'signals')
+    && (!(partialHistory || noHistory) || key !== 'signals') && (type !== 'weekly' || key !== 'earnings')
     ? [copy.coverage[key as keyof AttentionCopy['coverage']]] : []);
   const loading = !section && !hasError;
   let message: string | null = null;
   if (loading) message = copy.loading;
   else if (!section) message = copy.requestError;
   else if (type === 'weekly' && noHoldings) message = copy.noHoldings;
+  else if (type === 'weekly' && !pending) {
+    if (requested && applicable === 0) message = copy.weeklyNotApplicable;
+    else if (providerError && !rows.length && !verified) message = copy.weeklyProviderError;
+    else if (earnings && !rows.length && earnings.status === 'checked' && hasCounts && verified === applicable) message = copy.weeklyConfirmedEmpty;
+    else if (earnings && !rows.length) message = verified ? copy.weeklyPartial : copy.weeklyUnverified;
+    else if (earnings && earnings.status !== 'checked') message = copy.weeklyPartial;
+    else if (section.status === 'unavailable') message = copy.weeklyUnavailable;
+    else if (!rows.length) message = copy.weeklyEmpty;
+  }
   else if (section.status === 'unavailable' && !pending) message = type === 'attention' ? copy.attentionUnavailable : copy.weeklyUnavailable;
   else if (!rows.length && !pending) {
     if (type === 'weekly') message = copy.weeklyEmpty;
@@ -242,17 +273,25 @@ function AttentionSection({ section, skipIds, title, type, hasError, footer, cop
       <header className={styles.header}><h2 id={heading}>{title}</h2>{footer}</header>
       {message ? <p className={styles.status} role="status">{message}</p> : null}
       {rows.length ? (
-        <ul id={listId} className={styles.events}>{rows.map((event) => <li key={event.id}><EventRow event={event} copy={copy} actions={actions} formatter={formatter} onReport={onReport} /></li>)}</ul>
+        <ul id={listId} className={styles.events}>{rows.map((event) => <li key={event.id}>
+          <EventRow event={event} copy={copy} actions={actions} formatter={formatter} onReport={onReport} />
+          {type === 'weekly' && event.kind === 'earnings' ? <HomeEventFacts evidence={event.details} details={event.details} kind="earnings"
+            language={language} source={event.source} upcoming estimatedDate={event.details.dateCertainty !== 'confirmed'} /> : null}
+        </li>)}</ul>
       ) : null}
       {events.length > ITEM_LIMIT ? (
         <button type="button" className={styles.more} aria-controls={listId} aria-expanded={showAll} onClick={() => setShowAll(!showAll)}>
           {showAll ? copy.showLess : copy.showMore(events.length - ITEM_LIMIT)}
         </button>
       ) : null}
-      {earningsPending ? <p className={styles.status} role="status">{copy.earningsPending}</p> : null}
+      {earningsPending ? <p className={styles.status} role="status">{type === 'weekly' && onEarningsRecheck ? copy.weeklyStillPending : copy.earningsPending}</p> : null}
+      {type === 'weekly' && hasCounts && earnings?.status !== 'checked' ? (
+        <p className={styles.status}>{copy.weeklyCoverage(countFormat.format(verified), countFormat.format(applicable))}</p>
+      ) : null}
+      {earningsPending && onEarningsRecheck ? <button type="button" className={styles.more} onClick={() => void onEarningsRecheck()}>{copy.recheckEarnings}</button> : null}
       {dailyPending ? <p className={styles.status} role="status">{copy.dailyPending}</p> : null}
       {partialHistory ? <p className={styles.status}>{copy.partialHistory}</p> : null}
-      {section?.status === 'partial' && (incompleteSources.length || (!pending && !partialHistory && !noHistory)) ? (
+      {section?.status === 'partial' && (incompleteSources.length || (type === 'attention' && !pending && !partialHistory && !noHistory)) ? (
         <p className={styles.status}>{copy.partial}{incompleteSources.length ? ` · ${incompleteSources.join(' · ')}` : null}</p>
       ) : null}
     </section>
@@ -272,11 +311,14 @@ export function HomeAttention({ active, refreshTick, onReport }: { active: boole
     <div className={styles.module}>
       <div className={styles.sections}>
         <AttentionSection section={snapshot?.attention} skipIds={weeklyIds} title={copy.attention} type="attention" hasError={hasError}
-          copy={copy} actions={actions} formatter={formatter} onReport={onReport} />
+          copy={copy} actions={actions} formatter={formatter} onReport={onReport} language={language} />
         <AttentionSection section={snapshot?.weeklyEvents} title={copy.weekly} type="weekly" hasError={hasError}
           footer={snapshot ? <WeekRange week={snapshot.weeklyEvents} checkedAt={snapshot.checkedAt} formatter={formatter} copy={copy} /> : undefined}
-          copy={copy} actions={actions} formatter={formatter} onReport={onReport} />
+          copy={copy} actions={actions} formatter={formatter} onReport={onReport} language={language}
+          onEarningsRecheck={canRecheckPending && !hasError ? () => refresh(true) : undefined} />
       </div>
+      {!snapshot || snapshot.keyDates ? <HomeKeyDates section={snapshot?.keyDates} language={language} hasError={hasError}
+        canRecheckPending={canRecheckPending} refresh={() => refresh(true)} /> : null}
       {snapshot ? <HomeAttentionCoverage snapshot={snapshot} language={language}
         onRecheck={canRecheckPending && !hasError && !unavailable ? () => refresh(true) : undefined} /> : null}
       {hasError || unavailable ? (

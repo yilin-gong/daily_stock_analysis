@@ -1561,7 +1561,11 @@ US backtests evaluate saved stock reports. Choose a symbol and run next-day vali
 
 Portfolio concentration uses the market value of holdings. When sector classifications are incomplete, the page shows classification coverage and can rank individual holdings. Each bar uses the full portfolio as 100%, so the six largest weights share the same scale. The page identifies known valuation gaps, including missing prices, historical quotes or unavailable exchange rates.
 
-On the US homepage, the attention list highlights recent changes in saved recommendations, unusual trading volume and moving-average crosses for holdings and watchlist stocks. The weekly holdings calendar shows earnings dates and available timing information. On weekends it switches to the upcoming trading week. Check the coverage shown alongside each section when data is incomplete.
+On the US homepage, the attention list highlights recent changes in saved recommendations, unusual trading volume and moving-average crosses for holdings and watchlist stocks. The holdings earnings calendar switches to the upcoming trading week on weekends. Its coverage explains confirmed dates outside the week, estimates, unresolved dates and instruments without earnings.
+
+Key dates covers the next 30 days and results from the last seven days. Open an event for its New York schedule, source, available observations and possible market effects. Sources include BLS employment and CPI releases, BEA national GDP and personal income and outlays schedules, Federal Reserve meetings and publicly documented congressional hearings involving tracked companies. Closed hearings may have a confirmed time and witness before public testimony or findings are available. Holdings earnings can show actual EPS and revenue alongside analyst consensus when the provider identifies the same reporting period.
+
+Open **Analyst price targets** in a US stock report to view the latest available mean, median and range with currency, source and retrieval date. The panel also shows current estimates when opened from a historical report.
 
 Expand home coverage details to inspect latest closes, 21-session price and volume history, saved recommendation comparisons and earnings checks. The app fills missing windows for holdings and watchlist stocks after the close and caches comparable adjusted series in the database. The weekly calendar covers holdings.
 

@@ -23,6 +23,7 @@ from src.schemas.decision_action import localize_action_label, normalize_decisio
 from src.schemas.decision_profile import VALID_DECISION_PROFILES
 from src.services.decision_signal_service import DECISION_ACTIONS, HORIZONS, MARKET_PHASES, DecisionSignalService
 from src.services.home_daily_evidence import read_home_daily_evidence
+from src.services.home_key_dates import build_home_key_dates
 from src.services.portfolio_service import PortfolioService
 from src.services.portfolio_signal_service import list_signal_positions, portfolio_signal_identity
 from src.services.us_earnings_calendar import get_tracked_us_earnings, summarize_tracked_earnings
@@ -509,6 +510,7 @@ def build_home_attention(
 
     attention = []
     week = []
+    tracked_calendar = ()
     if codes:
         daily_events = partial(_daily_events, allow_backfill=now is None)
         for source, build in (("signals", _signal_events), ("daily_prices", daily_events)):
@@ -521,6 +523,7 @@ def build_home_attention(
         try:
             near_end = today + _EARNINGS_NEARBY
             evidence = get_tracked_us_earnings(universe.codes, config=config, now=market_now, end=max(friday, near_end))
+            tracked_calendar = evidence.events
             earnings, counts = summarize_tracked_earnings(evidence, codes, start=today, end=near_end)
             attention_coverage.append(_earnings_coverage(counts, len(codes), pending=bool(codes & evidence.pending)))
             attention.extend(_earnings_event(universe, row) for row in earnings)
@@ -535,6 +538,17 @@ def build_home_attention(
             if holdings:
                 weekly_coverage.append(_coverage("earnings", "unavailable", requested=len(holdings), reason="source_error"))
 
+    key_dates, release_details = build_home_key_dates(
+        config=config, now=market_now, holdings=holdings, watchlist=watchlist,
+        tracked_calendar=tracked_calendar, cache_only=now is not None,
+    )
+    for item in [*week, *attention]:
+        if item["kind"] == "earnings" and item["stock_code"] in holdings:
+            item["details"].update(release_details.get((item["stock_code"], item["date"]), {
+                "result_status": "awaiting_release" if item["date"] <= today else "scheduled",
+                "impact_topics": ["issuer_earnings"],
+            }))
+
     week.sort(key=lambda item: (item["date"], item["stock_code"], item["id"]))
     weekly_ids = {item["id"] for item in week}
     distinct_attention = [item for item in attention if item["id"] not in weekly_ids]
@@ -546,6 +560,7 @@ def build_home_attention(
             "weekly_overlap_count": len(attention) - len(distinct_attention),
         },
         "weekly_events": {**_section(week, weekly_coverage), "week_start": monday, "week_end": friday},
+        "key_dates": key_dates,
         "checked_at": market_now.astimezone(timezone.utc),
         "market_state": market_state,
         "next_refresh_at": next_refresh,

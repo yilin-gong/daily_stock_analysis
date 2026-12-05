@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { homeAttentionApi, type HomeAttentionSnapshot } from '../api/homeAttention';
 
 const ONE_HOUR_MS = 60 * 60 * 1000;
-const PENDING_RECHECK_MS = { earnings: [5_000], daily: [12_000, 18_000] } as const;
+const PENDING_RECHECK_MS = { earnings: [5_000], keyDates: [6_500, 16_000], daily: [12_000, 18_000] } as const;
 type PendingSource = keyof typeof PENDING_RECHECK_MS;
 
 function nextReadAt(snapshot: HomeAttentionSnapshot, now: number): number {
@@ -15,6 +15,7 @@ function pendingSources(snapshot: HomeAttentionSnapshot): PendingSource[] {
   const rows = [...(snapshot.attention.coverage ?? []), ...(snapshot.weeklyEvents.coverage ?? [])];
   const sources: PendingSource[] = [];
   if (rows.some(({ source, reason, refreshPending }) => source === 'earnings' && (reason === 'public_pending' || refreshPending))) sources.push('earnings');
+  if (snapshot.keyDates?.coverage?.some(({ refreshPending }) => refreshPending)) sources.push('keyDates');
   if (rows.some(({ source, refreshPending }) => (source === 'daily_prices' || source === 'indicators') && refreshPending)) sources.push('daily');
   return sources;
 }

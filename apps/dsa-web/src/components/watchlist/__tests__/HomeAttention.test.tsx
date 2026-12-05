@@ -1,6 +1,6 @@
 import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { homeAttentionApi, type HomeAttentionEvent, type HomeAttentionSnapshot, type HomeEventCoverage } from '../../../api/homeAttention';
+import { homeAttentionApi, type HomeAttentionEvent, type HomeAttentionSnapshot, type HomeEventCoverage, type HomeKeyDateEvent } from '../../../api/homeAttention';
 import { toCamelCase } from '../../../api/utils';
 import { HomeAttention } from '../HomeAttention';
 
@@ -27,6 +27,23 @@ const empty: HomeAttentionSnapshot = {
 
 const pending: HomeEventCoverage = {
   source: 'earnings', status: 'unavailable', checkedCount: 0, requestedCount: 1, reason: 'public_pending',
+};
+
+const cpi: HomeKeyDateEvent = {
+  id: 'cpi:2026-12-11', kind: 'cpi', title: 'Consumer Price Index', date: '2026-12-11',
+  timeOfDay: 'exact', occurredAt: '2026-12-11T13:30:00Z', source: 'bls', sourceUrl: 'https://www.bls.gov/schedule/',
+  status: 'scheduled', resultStatus: 'scheduled', scope: 'market',
+};
+const hearing: HomeKeyDateEvent = {
+  id: 'hearing:synthetic', kind: 'issuer_hearing', title: 'Synthetic hearing', date: '2026-12-09',
+  timeOfDay: 'unknown', source: 'us_house', sourceUrl: 'https://docs.house.gov/committee/fixture',
+  scope: 'watchlist', stockCode: 'NVDA', status: 'requested', details: {
+    eventTopic: 'Synthetic export controls agenda', eventTopicZh: '模拟芯片出口许可议程', closed: true,
+  },
+};
+const completeEarnings: HomeEventCoverage = {
+  source: 'earnings', status: 'checked', requestedCount: 4, checkedCount: 3, reason: null,
+  reasonCounts: { confirmedNoEvent: 3, notApplicable: 1 },
 };
 
 function attentionRegion() {
@@ -150,6 +167,108 @@ describe('Home attention and holding events', () => {
     const link = await weeklyRegion().findByRole('link', { name: /AAPL.*预计日期.*日历缓存已过期.*Nasdaq/ });
     expect(link).toHaveAttribute('href', item.details.sourceUrl);
     expect(weeklyRegion().queryByText('日期已确认')).not.toBeInTheDocument();
+  });
+
+  it('distinguishes verified weekly absence, missing dates and provider failure', async () => {
+    getSnapshot.mockResolvedValueOnce({ ...empty, weeklyEvents: { ...empty.weeklyEvents, coverage: [completeEarnings] } });
+    getSnapshot.mockResolvedValueOnce({ ...empty, weeklyEvents: { ...empty.weeklyEvents, status: 'partial', coverage: [{
+      ...completeEarnings, status: 'partial', checkedCount: 1, reason: 'earnings_unverified',
+      reasonCounts: { confirmedNoEvent: 1, notApplicable: 1, unverified: 2 },
+    }] } });
+    getSnapshot.mockResolvedValueOnce({ ...empty, weeklyEvents: { ...empty.weeklyEvents, status: 'unavailable', coverage: [{
+      ...completeEarnings, status: 'unavailable', checkedCount: 0, reason: 'provider_unavailable', reasonCounts: { providerUnavailable: 4 },
+    }] } });
+    for (const [index, message] of [
+      '已核实，所示时段没有持仓财报。', '仍有持仓的财报日期待核实。', '财报数据源暂不可用，本周日期仍待核实。',
+    ].entries()) {
+      const view = render(<HomeAttention active refreshTick={0} onReport={vi.fn()} />);
+      expect(await weeklyRegion().findByText(message)).toBeVisible();
+      if (index === 1) expect(weeklyRegion().getByText('已核实 1 / 3 只持仓')).toBeVisible();
+      view.unmount();
+    }
+  });
+
+  it('renders scheduled and reported records separately with official links and sourced units', async () => {
+    const apple: HomeKeyDateEvent = {
+      id: 'earnings:synthetic', stockCode: 'AAPL', date: '2026-12-02', kind: 'earnings', title: 'Apple earnings',
+      scope: 'holding', status: 'scheduled', timeOfDay: 'unknown', resultStatus: 'published',
+      source: 'finnhub', sourceUrl: 'https://finnhub.io/docs/api/earnings-calendar',
+      metrics: [{ key: 'eps', actual: 2.19, consensus: 2.13, currency: 'USD', unit: 'per_share' }],
+    };
+    const employment: HomeKeyDateEvent = {
+      ...cpi, id: 'jobs:2026-12-04', title: 'Employment Situation', kind: 'employment', date: '2026-12-04',
+      occurredAt: '2026-12-04T13:30:00Z', resultStatus: 'published', metrics: [
+        { key: 'nonfarm_payroll_change', actual: 52000, previous: 0, unit: 'jobs', referencePeriod: '2026-11', previousReferencePeriod: '2026-10', sourceUrl: 'https://www.bls.gov/news.release/empsit.htm' },
+      ],
+    };
+    getSnapshot.mockResolvedValue({ ...empty,
+      keyDates: { status: 'partial', recentStatus: 'ready', windowStart: '2026-12-05', windowEnd: '2027-01-03',
+        recentWindowStart: '2026-11-29', recentWindowEnd: '2026-12-05', timezone: 'America/New_York',
+        items: [cpi, hearing, { ...cpi, id: '3', title: 'GDP release', kind: 'gdp' },
+          { ...cpi, id: '4', title: 'PCE release', kind: 'pce', source: 'bea', sourceUrl: 'https://www.bea.gov/news/schedule' }],
+        recentItems: [employment, apple],
+        coverage: [{ ...completeEarnings, source: 'issuer_hearings', status: 'partial', reason: 'limited_coverage' }],
+      },
+      weeklyEvents: { ...empty.weeklyEvents, status: 'ready', items: [{ ...earnings, details: { dateCertainty: 'estimated', metrics: [
+        { key: 'eps', consensus: 1.7, unit: 'per_share' },
+      ] } }] },
+    });
+    render(<HomeAttention active refreshTick={0} onReport={vi.fn()} />);
+
+    const future = within(await screen.findByRole('region', { name: '未来 30 天' }));
+    const recent = within(screen.getByRole('region', { name: '近 7 天' }));
+    expect(future.getAllByText('08:30 美东')[0]).toHaveAttribute('datetime', cpi.occurredAt);
+    expect(future.getAllByRole('link', { name: '美国劳工统计局' })[0]).toHaveAttribute('href', cpi.sourceUrl);
+    expect(future.getByText('已受邀，出席待确认')).toBeVisible();
+    expect(future.queryByText('Apple earnings')).not.toBeInTheDocument();
+    expect(recent.getAllByText('实际', { selector: 'dt' })).toHaveLength(2);
+    expect(recent.getByText('52,000 个岗位')).toBeVisible();
+    expect(recent.getByText('0 个岗位')).toBeVisible();
+    expect(recent.getByText('2.19 USD / 每股')).toBeVisible();
+    expect(recent.getByText('2.13 USD / 每股')).toBeVisible();
+    expect(recent.getByText('高于一致预期')).toBeVisible();
+    expect(recent.getByText('高于前值')).toBeVisible();
+    expect(recent.getByRole('link', { name: '数值来源' })).toHaveAttribute('href', 'https://www.bls.gov/news.release/empsit.htm');
+    expect(weeklyRegion().getByText('营收一致预期暂未核实。')).toBeVisible();
+    expect(weeklyRegion().getByText('1.7 币种未记录 / 每股')).toBeVisible();
+
+    fireEvent.click(future.getByRole('button', { name: '查看其余 1 个日期' }));
+    expect(future.getByText('PCE release')).toBeVisible();
+    const hearingFacts = future.getByText(hearing.title).closest('li')!;
+    expect(within(hearingFacts).getByText('闭门听证')).toBeVisible();
+    fireEvent.click(within(hearingFacts).getByText('事件说明与影响'));
+    expect(within(hearingFacts).getByText('模拟芯片出口许可议程')).toBeVisible();
+    expect(within(hearingFacts).getByText(/公司是否受到影响取决于已公布议题/)).toBeVisible();
+    expect(within(hearingFacts).getByText(/调整芯片出口限制或许可条件/)).toBeVisible();
+    expect(getSnapshot).toHaveBeenCalledOnce();
+  });
+
+  it('rechecks pending key dates only twice and then makes a manual retry available', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(empty.checkedAt));
+    try {
+      const snapshot: HomeAttentionSnapshot = { ...empty, keyDates: {
+        status: 'unavailable', recentStatus: 'unavailable', timezone: 'America/New_York',
+        items: [], recentItems: [], windowStart: '2026-12-05', windowEnd: '2027-01-03',
+        coverage: [{ source: 'macro_bls', status: 'unavailable', reason: 'refresh_pending', refreshPending: true, checkedCount: null, requestedCount: null }],
+      } };
+      getSnapshot.mockResolvedValue(snapshot);
+      await act(async () => { render(<HomeAttention active refreshTick={0} onReport={vi.fn()} />); });
+      const keyDates = within(screen.getByRole('region', { name: '关键日期' }));
+      expect(keyDates.getByText('正在核对部分来源…')).toBeVisible();
+      await act(async () => vi.advanceTimersByTimeAsync(6_500));
+      expect(getSnapshot).toHaveBeenCalledTimes(2);
+      await act(async () => vi.advanceTimersByTimeAsync(16_000));
+      expect(getSnapshot).toHaveBeenCalledTimes(3);
+      await act(async () => vi.advanceTimersByTimeAsync(30_000));
+      expect(getSnapshot).toHaveBeenCalledTimes(3);
+      expect(keyDates.getByText('部分来源仍待核实。')).toBeVisible();
+      fireEvent.click(keyDates.getByRole('button', { name: '重新检查关键日期' }));
+      await act(async () => {});
+      expect(getSnapshot).toHaveBeenCalledTimes(4);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('shows three entries initially and expands without another request', async () => {

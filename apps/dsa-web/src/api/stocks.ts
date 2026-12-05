@@ -12,7 +12,31 @@ export type ExtractFromImageResponse = {
   rawText?: string;
 };
 
+export interface AnalystPriceTargets {
+  stock_code: string;
+  status: 'ready' | 'pending' | 'stale' | 'unavailable' | 'not_applicable';
+  source: string | null;
+  source_url: string | null;
+  fetched_at: string | null;
+  checked_at: string | null;
+  provider_as_of: string | null;
+  currency: string | null;
+  mean: number | null;
+  median: number | null;
+  high: number | null;
+  low: number | null;
+  analyst_count: number | null;
+  refresh_pending: boolean;
+}
+
 export const stocksApi = {
+  async analystPriceTargets(symbol: string, signal: AbortSignal): Promise<AnalystPriceTargets> {
+    const response = await apiClient.get<AnalystPriceTargets>(
+      `/api/v1/stocks/${encodeURIComponent(symbol)}/analyst-price-targets`, { signal },
+    );
+    return response.data;
+  },
+
   async extractFromImage(file: File): Promise<ExtractFromImageResponse> {
     const formData = new FormData();
     formData.append('file', file);

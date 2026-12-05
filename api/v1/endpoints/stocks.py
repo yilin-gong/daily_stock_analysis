@@ -21,6 +21,7 @@ from fastapi import APIRouter, File, HTTPException, Query, Request, UploadFile, 
 from api.deps import get_config_dep, get_system_config_service
 
 from api.v1.schemas.stocks import (
+    AnalystPriceTargetsResponse,
     EarningsCalendarLookup,
     EarningsCalendarResponse,
     ExtractFromImageResponse,
@@ -49,6 +50,7 @@ from src.services.stock_profile_service import InvalidStockProfileCode, StockPro
 from src.services.run_diagnostics import sanitize_diagnostic_text
 from src.services.stock_list_parser import split_stock_list
 from src.services.system_config_service import SystemConfigService
+from src.services.us_analyst_price_targets import get_us_analyst_price_targets
 from src.services.us_earnings_calendar import earnings_symbol, get_tracked_us_earnings, summarize_tracked_earnings
 from src.services.watchlist_quotes import WatchlistQuotesResponse, read_watchlist_quotes
 from data_provider.base import normalize_stock_code
@@ -494,6 +496,23 @@ def get_stock_profile(
             status_code=500,
             detail={"error": "internal_error", "message": "获取个股研究聚合档案失败"},
         )
+
+
+@router.get(
+    "/{stock_code}/analyst-price-targets",
+    response_model=AnalystPriceTargetsResponse,
+    responses={400: {"description": "股票代码无效", "model": ErrorResponse}},
+    summary="获取美股分析师共识目标价",
+    description="单独查询外部目标价缓存，缺失时异步刷新。目标价不属于已保存报告的历史行情。",
+)
+def get_analyst_price_targets(
+    stock_code: str,
+    config: Config = Depends(get_config_dep),
+) -> AnalystPriceTargetsResponse:
+    canonical = normalize_stock_code(stock_code).upper()
+    if not is_us_stock_code(canonical):
+        canonical = _validate_and_normalize_stock_code(stock_code)
+    return AnalystPriceTargetsResponse.model_validate(get_us_analyst_price_targets(canonical, config=config))
 
 
 @router.get(
