@@ -7,8 +7,17 @@ import { ReportTechnicalChart } from '../ReportTechnicalChart';
 
 vi.mock('../../../api/history', () => ({ historyApi: { getTechnicalChart: vi.fn() } }));
 vi.mock('../StockTechnicalPanel', () => ({
-  StockTechnicalPanel: ({ data, phase }: { data: StockTechnicalChartData | null; phase: StockTechnicalChartLoadPhase }) => (
-    <output>{phase === 'ready' ? `${data?.reportId} ${data?.market} ${data?.bars[0]?.close}` : phase}</output>
+  StockTechnicalPanel: ({ data, phase, onRetry }: {
+    data: StockTechnicalChartData | null;
+    phase: StockTechnicalChartLoadPhase;
+    onRetry: () => void;
+  }) => (
+    <>
+      <output>{phase === 'ready' ? `${data?.reportId} ${data?.market} ${data?.bars[0]?.close}` : phase}</output>
+      {phase === 'error' || (phase === 'ready' && data?.status !== 'available') ? (
+        <button type="button" onClick={onRetry}>重试</button>
+      ) : null}
+    </>
   ),
 }));
 
@@ -45,6 +54,27 @@ const data: StockTechnicalChartData = {
 
 const getTechnicalChart = vi.mocked(historyApi.getTechnicalChart);
 
+function chartWithFullWindow(overrides: Partial<StockTechnicalChartData> = {}): StockTechnicalChartData {
+  const session = overrides.asOfSession ?? data.asOfSession;
+  const anchor = new Date(`${session}T00:00:00Z`);
+  const bars = [];
+  while (bars.length < 60) {
+    const weekday = anchor.getUTCDay();
+    if (weekday > 0 && weekday < 6) bars.unshift({ ...data.bars[0], date: anchor.toISOString().slice(0, 10) });
+    anchor.setUTCDate(anchor.getUTCDate() - 1);
+  }
+  return { ...data, bars, ...overrides };
+}
+
+function openChart() {
+  fireEvent.click(screen.getByRole('button', { name: 'K线图' }));
+  return within(screen.getByRole('dialog'));
+}
+
+function closeChart() {
+  fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: '关闭抽屉' }));
+}
+
 describe('ReportTechnicalChart', () => {
   beforeEach(() => getTechnicalChart.mockReset());
 
@@ -62,6 +92,73 @@ describe('ReportTechnicalChart', () => {
     const dialog = screen.getByRole('dialog', { name: 'K线图 · AAPL' });
     expect(await within(dialog).findByText('error')).toBeInTheDocument();
     expect(getTechnicalChart).toHaveBeenCalledWith(71, { signal: expect.any(AbortSignal) });
+  });
+
+  it('reopens a verified complete chart in the same mounted report without fetching again', async () => {
+    getTechnicalChart.mockResolvedValueOnce(chartWithFullWindow());
+    render(<ReportTechnicalChart meta={meta} />);
+    expect(getTechnicalChart).not.toHaveBeenCalled();
+
+    expect(await openChart().findByText('71 us 100')).toBeInTheDocument();
+    closeChart();
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+
+    expect(openChart().getByText('71 us 100')).toBeInTheDocument();
+    expect(getTechnicalChart).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ['mismatched identity', chartWithFullWindow({ reportId: 72 }), 'error'],
+    ['awaiting provider', { ...data, status: 'unavailable', reason: 'provider_pending', bars: [] }, '71 us undefined'],
+    ['partial history', { ...data, status: 'partial', reason: 'insufficient_history' }, '71 us 100'],
+    ['success with too few bars', data, '71 us 100'],
+    ['older end date', chartWithFullWindow({ asOfSession: '2026-11-03' }), '71 us 100'],
+    ['duplicate bars', { ...chartWithFullWindow(), bars: Array(60).fill(data.bars[0]) }, '71 us 100'],
+  ] satisfies [string, StockTechnicalChartData, string][])(
+    'does not retain %s after closing', async (_scenario, response, display) => {
+      getTechnicalChart.mockResolvedValueOnce(response).mockResolvedValueOnce(chartWithFullWindow());
+      render(<ReportTechnicalChart meta={meta} />);
+
+      expect(await openChart().findByText(display)).toBeInTheDocument();
+      closeChart();
+      expect(await openChart().findByText('71 us 100')).toBeInTheDocument();
+      expect(getTechnicalChart).toHaveBeenCalledTimes(2);
+      closeChart();
+      expect(openChart().getByText('71 us 100')).toBeInTheDocument();
+      expect(getTechnicalChart).toHaveBeenCalledTimes(2);
+    },
+  );
+
+  it('allows a manual retry after a failed or pending response', async () => {
+    getTechnicalChart.mockRejectedValueOnce(new Error('synthetic request failure'))
+      .mockResolvedValueOnce({ ...data, status: 'unavailable', reason: 'provider_pending', bars: [] })
+      .mockResolvedValueOnce(chartWithFullWindow());
+    render(<ReportTechnicalChart meta={meta} />);
+    const dialog = openChart();
+
+    expect(await dialog.findByText('error')).toBeInTheDocument();
+    fireEvent.click(dialog.getByRole('button', { name: '重试' }));
+    expect(await dialog.findByText('71 us undefined')).toBeInTheDocument();
+    fireEvent.click(dialog.getByRole('button', { name: '重试' }));
+    expect(await dialog.findByText('71 us 100')).toBeInTheDocument();
+    expect(getTechnicalChart).toHaveBeenCalledTimes(3);
+  });
+
+  it('does not reuse completed chart data after the report ID changes or the report unmounts', async () => {
+    getTechnicalChart.mockResolvedValueOnce(chartWithFullWindow())
+      .mockResolvedValueOnce(chartWithFullWindow({ reportId: 72 }))
+      .mockResolvedValueOnce(chartWithFullWindow());
+    const report = render(<ReportTechnicalChart meta={meta} />);
+    expect(await openChart().findByText('71 us 100')).toBeInTheDocument();
+    closeChart();
+
+    report.rerender(<ReportTechnicalChart meta={{ ...meta, id: 72 }} />);
+    expect(await openChart().findByText('72 us 100')).toBeInTheDocument();
+    report.unmount();
+
+    render(<ReportTechnicalChart meta={meta} />);
+    expect(await openChart().findByText('71 us 100')).toBeInTheDocument();
+    expect(getTechnicalChart.mock.calls.map(([recordId]) => recordId)).toEqual([71, 72, 71]);
   });
 
   it('aborts an old chart while switching to a newer report for the same ticker', async () => {

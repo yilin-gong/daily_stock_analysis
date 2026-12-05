@@ -3,21 +3,23 @@
 import json
 from concurrent.futures import Future
 from datetime import date, datetime, timedelta, timezone
+from threading import Event
 from types import SimpleNamespace
 
 import pandas as pd
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from sqlalchemy import update
+from sqlalchemy import text, update
 
 from api.deps import get_database_manager
 from api.v1.endpoints.history import router
 from api.v1.schemas.history import ReportTechnicalChart
 from src.config import Config
 from src.core.trading_calendar import get_trading_dates
+from src.services import report_chart_price_cache as durables
 from src.services import report_technical_chart as charts
-from src.storage import AnalysisHistory, DatabaseManager, StockDaily
+from src.storage import AnalysisHistory, DatabaseManager, ReportChartPriceWindow, StockDaily
 
 
 EARLY_CLOSE = date(2026, 11, 27)
@@ -124,7 +126,9 @@ def test_provider_reconstruction_keeps_only_chosen_report_sessions(db, monkeypat
 
     monkeypatch.setattr(charts, "_alpaca_rows", no_alpaca)
     monkeypatch.setattr("yfinance.Ticker", lambda code: type("Ticker", (), {"history": staticmethod(history)})())
-    monkeypatch.setattr(charts, "_provider_window", lambda identity, anchor: (charts._download_window(identity, anchor), False))
+    monkeypatch.setattr(
+        charts, "_provider_window", lambda identity, anchor, **_: (charts._download_window(identity, anchor), False),
+    )
     result = charts.load_report_technical_chart(db, record_id)
     assert result["as_of_session"] == EARLY_CLOSE.isoformat()
     assert result["bars"][-1]["date"] == EARLY_CLOSE.isoformat()
@@ -146,7 +150,7 @@ def test_legacy_database_does_not_use_post_report_revisions_or_partials(db, monk
             updated_at=datetime(2026, 12, 1, 12, 0),
         ))
         session.commit()
-    monkeypatch.setattr(charts, "_provider_window", lambda *_: (None, False))
+    monkeypatch.setattr(charts, "_provider_window", lambda *_, **__: (None, False))
     result = charts.load_report_technical_chart(db, record_id)
     assert result["as_of_session"] == EARLY_CLOSE.isoformat()
     assert result["data_mode"] == "local_reconstruction"
@@ -228,7 +232,7 @@ def test_provider_failure_cooldown_allows_retry_and_coalesces_active_fetch(monke
     assert charts._provider_window(identity, anchor) == (None, True)
     assert charts._provider_window(identity, anchor) == (None, True)
     assert len(scheduled) == 1
-    scheduled[0].set_result(None)
+    scheduled[0].set_result(charts._ProviderResolution(None, retry_soon=True))
     now[0] += 4
     assert charts._provider_window(identity, anchor) == (None, False)
     assert len(scheduled) == 1
@@ -236,7 +240,171 @@ def test_provider_failure_cooldown_allows_retry_and_coalesces_active_fetch(monke
     assert charts._provider_window(identity, anchor) == (None, True)
     assert len(scheduled) == 2
     confirmed = charts._Window([], "fixture", "unadjusted", "provider_reconstruction")
-    scheduled[1].set_result(confirmed)
+    scheduled[1].set_result(charts._ProviderResolution(confirmed))
     now[0] += 20
     assert charts._provider_window(identity, anchor) == (confirmed, False)
     assert len(scheduled) == 2
+
+
+def _provider_prices(anchor, *, value=100, size=None):
+    dates = anchor.sessions if size is None else anchor.sessions[-size:]
+    return charts._Window(
+        [
+            {
+                "date": day.isoformat(), "open": value, "high": value + 2,
+                "low": value - 1, "close": value + 1, "volume": 1000,
+            }
+            for day in dates
+        ],
+        "Yahoo Finance", "provider_adjusted", "provider_reconstruction",
+    )
+
+
+def test_saved_prices_survive_restart_and_reuse_across_aliases_and_limits(db, monkeypatch):
+    monkeypatch.setattr(charts, "_FETCHES", {})
+    calls = []
+
+    def download(identity, anchor):
+        calls.append((identity.normalized_code, anchor.session))
+        return _provider_prices(anchor, value=120 if identity.normalized_code == "MSFT" else 100)
+
+    monkeypatch.setattr(charts, "_download_window", download)
+    first = _report(db, code="AAPL", phase_time=AFTER_CLOSE)
+    same = _report(db, code="AAPL.US", phase_time="2026-11-27T13:06:00-05:00")
+    other_day = _report(db, code="AAPL", phase_time=BEFORE_CLOSE)
+    another_symbol = _report(db, code="MSFT", phase_time=AFTER_CLOSE)
+
+    saved = charts.load_report_technical_chart(db, first, limit=20)
+    assert saved["price_cache"] == "saved"
+    assert len(saved["bars"]) == 20
+    assert saved["data_mode"] == "provider_reconstruction"
+    with db.get_session() as session:
+        record = session.get(AnalysisHistory, first)
+        assert charts.SNAPSHOT_KEY not in json.loads(record.context_snapshot)
+        assert session.query(StockDaily).count() == 0
+        saved_window = session.query(ReportChartPriceWindow).one()
+        assert saved_window.expires_at is None
+        assert len(json.loads(saved_window.payload)["bars"]) == charts._MAX_STORED_BARS
+
+    DatabaseManager.reset_instance()
+    monkeypatch.setattr(charts, "_FETCHES", {})
+    reopened = DatabaseManager.get_instance()
+    same_view = charts.load_report_technical_chart(reopened, same, limit=120)
+    first_view = charts.load_report_technical_chart(reopened, first, limit=60)
+    assert same_view["stock_code"] == "AAPL.US"
+    assert same_view["price_cache"] == first_view["price_cache"] == "reused"
+    assert len(same_view["bars"]) == 120 and len(first_view["bars"]) == 60
+    assert same_view["bars"][-20:] == saved["bars"]
+    assert calls == [("AAPL", EARLY_CLOSE)]
+
+    prior_view = charts.load_report_technical_chart(reopened, other_day)
+    detached = charts.load_report_technical_chart(reopened, another_symbol)
+    assert prior_view["bars"][-1]["date"] == PREVIOUS_CLOSE.isoformat()
+    assert detached["bars"][-1]["close"] == 121
+    assert calls == [("AAPL", EARLY_CLOSE), ("AAPL", PREVIOUS_CLOSE), ("MSFT", EARLY_CLOSE)]
+
+
+def test_expired_partial_refresh_does_not_replace_a_better_window(db, monkeypatch):
+    now = [100.0]
+    monkeypatch.setattr(charts, "_FETCHES", {})
+    monkeypatch.setattr(charts, "monotonic", lambda: now[0])
+    monkeypatch.setattr(durables, "time", lambda: now[0])
+    samples = [40, 10, 238]
+    calls = []
+
+    def download(_identity, anchor):
+        size = samples[len(calls)]
+        calls.append(size)
+        return _provider_prices(anchor, size=size)
+
+    monkeypatch.setattr(charts, "_download_window", download)
+    report_id = _report(db, phase_time=AFTER_CLOSE)
+    first = charts.load_report_technical_chart(db, report_id)
+    same = charts.load_report_technical_chart(db, report_id)
+    assert first["status"] == "partial"
+    assert first["price_cache"] == "saved"
+    assert same["price_cache"] == "reused"
+    assert len(same["bars"]) == 40 and calls == [40]
+
+    now[0] += durables._PARTIAL_TTL_SECONDS + 1
+    weaker = charts.load_report_technical_chart(db, report_id)
+    assert weaker["price_cache"] == "reused"
+    assert weaker["bars"] == same["bars"]
+    assert calls == [40, 10]
+    now[0] += durables._FAILED_REFRESH_COOLDOWN_SECONDS + 1
+    replaced = charts.load_report_technical_chart(db, report_id)
+    assert replaced["status"] == "available"
+    assert replaced["price_cache"] == "saved"
+    assert len(replaced["bars"]) == 60 and calls == [40, 10, 238]
+
+
+def test_cold_worker_is_shared_and_finishes_persistence_after_http_wait(db, monkeypatch):
+    monkeypatch.setattr(charts, "_FETCHES", {})
+    monkeypatch.setattr(charts, "_FETCH_TIMEOUT_SECONDS", 0.04)
+    called = Event()
+    release_download = Event()
+    calls = []
+
+    def download(identity, anchor):
+        calls.append(identity.normalized_code)
+        called.set()
+        assert release_download.wait(5)
+        return _provider_prices(anchor)
+
+    monkeypatch.setattr(charts, "_download_window", download)
+    first = _report(db, phase_time=AFTER_CLOSE)
+    second = _report(db, code="AAPL.US", phase_time=AFTER_CLOSE)
+    try:
+        initial = charts.load_report_technical_chart(db, first)
+        assert initial["reason"] == "provider_pending"
+        assert initial["price_cache"] is None
+        assert called.wait(1)
+        first_future = next(iter(charts._FETCHES.values()))[1]
+        # An independent process does not share the first local Future.
+        monkeypatch.setattr(charts, "_FETCHES", {})
+        concurrent = charts.load_report_technical_chart(db, second)
+        assert concurrent["reason"] == "provider_pending" and calls == ["AAPL"]
+    finally:
+        release_download.set()
+    assert first_future.result(timeout=4).window.price_cache == "saved"
+    reused = charts.load_report_technical_chart(db, second)
+    assert reused["price_cache"] == "reused" and reused["status"] == "available"
+    assert calls == ["AAPL"]
+
+
+def test_scoped_cache_database_failure_falls_back_to_provider(db, tmp_path, monkeypatch):
+    monkeypatch.setattr(charts, "_FETCHES", {})
+    calls = []
+
+    def download(_identity, anchor):
+        calls.append(anchor.session)
+        return _provider_prices(anchor, value=100 * len(calls))
+
+    monkeypatch.setattr(charts, "_download_window", download)
+    first = _report(db, phase_time=AFTER_CLOSE)
+    assert charts.load_report_technical_chart(db, first)["price_cache"] == "saved"
+    isolated = DatabaseManager(db_url=f"sqlite:///{tmp_path / 'other-report.sqlite'}")
+    second = _report(isolated, phase_time=AFTER_CLOSE)
+    with isolated.get_session() as session:
+        session.execute(text("DROP TABLE report_chart_price_windows"))
+        session.commit()
+    fallback = charts.load_report_technical_chart(isolated, second)
+    assert fallback["status"] == "available"
+    assert fallback["price_cache"] is None
+    assert fallback["bars"][-1]["close"] == 201
+    assert calls == [EARLY_CLOSE, EARLY_CLOSE]
+
+
+def test_stolen_lease_cannot_overwrite_persisted_provider_edition(db, monkeypatch):
+    now = [100.0]
+    monkeypatch.setattr(durables, "time", lambda: now[0])
+    first = durables.claim_chart_prices(db, "test-key")
+    assert first.token and durables.claim_chart_prices(db, "test-key").pending
+    now[0] += durables._LEASE_SECONDS + 1
+    second = durables.claim_chart_prices(db, "test-key")
+    assert second.token and second.token != first.token
+    assert not durables.finish_chart_prices(db, "test-key", first.token, payload="obsolete", complete=True)
+    assert durables.finish_chart_prices(db, "test-key", second.token, payload="complete", complete=True)
+    now[0] += 365 * 24 * 3600
+    assert durables.read_chart_prices(db, "test-key").payload == "complete"
+    assert durables.claim_chart_prices(db, "test-key").cached.is_fresh()

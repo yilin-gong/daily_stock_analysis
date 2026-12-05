@@ -119,6 +119,7 @@ REPAIR_SOURCES = (
     "src/services/portfolio_sectors.py",
     "src/services/portfolio_service.py",
     "src/services/portfolio_signal_service.py",
+    "src/services/report_chart_price_cache.py",
     "src/services/report_momentum_indicators.py",
     "src/services/report_news_evidence.py",
     "src/services/report_technical_chart.py",

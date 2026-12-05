@@ -70,6 +70,7 @@ class ReportTechnicalChart(BaseModel):
     source: Optional[str] = None
     price_basis: Optional[Literal["unadjusted", "provider_adjusted", "unknown"]] = None
     data_mode: Optional[Literal["report_snapshot", "local_reconstruction", "provider_reconstruction"]] = None
+    price_cache: Optional[Literal["saved", "reused"]] = None
     bars: List[ReportTechnicalChartBar] = Field(default_factory=list)
     indicators: Dict[str, Dict[str, Any]] = Field(default_factory=dict)
     momentum_indicators: Optional[ReportTechnicalChartMomentum] = None

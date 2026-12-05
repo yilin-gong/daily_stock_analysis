@@ -49,6 +49,7 @@ export interface StockTechnicalChartData {
   reason: string | null;
   source: string | null;
   priceBasis: 'unadjusted' | 'provider_adjusted' | 'unknown' | null;
+  priceCache?: 'saved' | 'reused' | null;
   dataMode: 'report_snapshot' | 'local_reconstruction' | 'provider_reconstruction' | null;
   bars: StockTechnicalBar[];
   indicators: {

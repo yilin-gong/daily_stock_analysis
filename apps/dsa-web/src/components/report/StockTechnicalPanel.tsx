@@ -177,6 +177,8 @@ export function StockTechnicalPanel({ stockCode, data, phase, onRetry, language 
             {atEnd && asOfSession && <span>{text.through} <time dateTime={asOfSession}>{labelDate(asOfSession)}</time></span>}
             {(!atEnd || asOfSession !== selected.date) && <span>{atEnd ? text.lastBar : text.replayDate} <time dateTime={selected.date}>{labelDate(selected.date)}</time></span>}
             {provenance && <span>{provenance}</span>}
+            {data?.dataMode === 'provider_reconstruction' && data.priceCache === 'saved' && <span>{text.cacheSaved}</span>}
+            {data?.dataMode === 'provider_reconstruction' && data.priceCache === 'reused' && <span>{text.cacheReused}</span>}
             {data?.source && <span>{text.source} {sourceLabel(data.source)}</span>}
             <span>{priceBasis}{currency && ` · ${currency}`}</span>
           </div>

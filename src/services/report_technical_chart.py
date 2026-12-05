@@ -5,10 +5,12 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 from collections import defaultdict
 from concurrent.futures import Future, ThreadPoolExecutor, TimeoutError
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta, timezone
+from hashlib import sha256
 from math import isfinite
 from threading import Lock
 from time import monotonic
@@ -17,6 +19,9 @@ from typing import Any, Mapping, Sequence
 from src.core.trading_calendar import get_market_now, get_trading_dates, get_trading_session_close
 from src.market_phase_summary import extract_market_phase_summary
 from src.repositories.stock_repo import StockRepository
+from src.services.report_chart_price_cache import (
+    CachedChartPrices, claim_chart_prices, finish_chart_prices, read_chart_prices,
+)
 from src.services.stock_code_utils import DailyStockIdentity, resolve_daily_stock_identity
 from src.storage import DatabaseManager
 
@@ -31,6 +36,7 @@ _MAX_STORED_BARS = MAX_VISIBLE_BARS + _WARMUP_BARS
 _FETCH_TIMEOUT_SECONDS = 4.5
 _FETCH_CACHE_SECONDS = 900
 _FAILED_FETCH_COOLDOWN_SECONDS = 5
+_SESSION_SETTLEMENT_DELAY = timedelta(minutes=30)
 _MAX_ACTIVE_DOWNLOADS = 2
 _MAX_CACHED_WINDOWS = 24
 _FETCH_POOL = ThreadPoolExecutor(max_workers=_MAX_ACTIVE_DOWNLOADS, thread_name_prefix="report-chart")
@@ -56,9 +62,18 @@ class _Window:
     source: str | None
     price_basis: str
     data_mode: str
+    price_cache: str | None = None
 
 
-_FETCHES: dict[tuple[str, str, date, date], tuple[float, Future[_Window | None]]] = {}
+@dataclass(frozen=True)
+class _ProviderResolution:
+    window: _Window | None
+    pending: bool = False
+    retry_soon: bool = False
+
+
+_ProcessKey = tuple[DatabaseManager | None, str]
+_FETCHES: dict[_ProcessKey, tuple[float, Future[_ProviderResolution]]] = {}
 
 
 def _aware_time(value: Any) -> datetime | None:
@@ -91,6 +106,13 @@ def _identity(code: str, market: str | None) -> DailyStockIdentity | None:
             return None
         return DailyStockIdentity(canonical, "cn", canonical, (canonical,))
     identity = resolve_daily_stock_identity(code, market_hint=market)
+    if identity is None and market in (None, "us"):
+        share_class = code.strip().upper().removesuffix(".US")
+        if re.fullmatch(r"[A-Z]{1,5}-[A-Z]", share_class):
+            identity = resolve_daily_stock_identity(share_class.replace("-", "."), market_hint="us")
+            if identity is not None:
+                aliases = tuple(dict.fromkeys((code, *identity.code_candidates)))
+                identity = replace(identity, code_candidates=aliases)
     if identity is None or (market and identity.market != market):
         return None
     return identity
@@ -368,46 +390,163 @@ def _download_window(identity: DailyStockIdentity, anchor: _Anchor) -> _Window |
         return alpaca
 
 
-def _provider_window(identity: DailyStockIdentity, anchor: _Anchor) -> tuple[_Window | None, bool]:
-    cache_key = (identity.market, identity.normalized_code, anchor.sessions[0], anchor.session)
+def _provider_identity(identity: DailyStockIdentity) -> str:
+    if identity.market == "us":
+        from data_provider.us_index_mapping import get_us_index_yf_symbol
+
+        yahoo_index, _ = get_us_index_yf_symbol(identity.normalized_code)
+        if yahoo_index:
+            return yahoo_index
+    return identity.normalized_code
+
+
+def _price_cache_key(identity: DailyStockIdentity, anchor: _Anchor) -> str:
+    # The entire calendar vector is part of the identity. Changing a calendar
+    # or requesting a different cutoff must not reuse a retroactively adjusted
+    # series from another edition, even if most day labels overlap.
+    parts = ("v1", identity.market, _provider_identity(identity), *(day.isoformat() for day in anchor.sessions))
+    return sha256("\0".join(parts).encode()).hexdigest()
+
+
+def _cached_window(cached: CachedChartPrices | None, key: str, anchor: _Anchor) -> _Window | None:
+    if cached is None:
+        return None
+    item = _mapping(cached.payload)
+    rows = item.get("bars")
+    source, basis = item.get("source"), item.get("price_basis")
+    if (
+        item.get("key") != key or not isinstance(source, str) or not source.strip()
+        or basis not in ("unadjusted", "provider_adjusted", "unknown")
+        or not isinstance(rows, list) or not 0 < len(rows) <= len(anchor.sessions)
+        or any(not isinstance(row, list) or len(row) != len(_FIELDS) for row in rows)
+    ):
+        return None
+    bars = _ordered_candles([dict(zip(_FIELDS, row)) for row in rows], anchor.sessions)
+    if len(bars) != len(rows) or (
+        cached.expires_at is None and (
+            len(bars) != len(anchor.sessions) or any(bar["volume"] is None for bar in bars)
+        )
+    ):
+        return None
+    return _Window(bars, source, basis, "provider_reconstruction", "reused")
+
+
+def _provider_payload(window: _Window | None, key: str, anchor: _Anchor) -> str | None:
+    if (
+        window is None or not window.bars or window.data_mode != "provider_reconstruction"
+        or not window.source or window.price_basis not in ("unadjusted", "provider_adjusted", "unknown")
+        or len(_ordered_candles(window.bars, anchor.sessions)) != len(window.bars)
+    ):
+        return None
+    return json.dumps({
+        "key": key, "source": window.source, "price_basis": window.price_basis,
+        "bars": [[bar[field] for field in _FIELDS] for bar in window.bars],
+    }, separators=(",", ":"), allow_nan=False)
+
+
+def _can_keep_complete(window: _Window, identity: DailyStockIdentity, anchor: _Anchor) -> bool:
+    close = get_trading_session_close(identity.market, anchor.session)
+    return (
+        close is not None and datetime.now(timezone.utc) >= close + _SESSION_SETTLEMENT_DELAY
+        and _coverage(window, anchor, with_volume=True)[0] == len(anchor.sessions)
+    )
+
+
+def _fetch_and_cache_window(
+    identity: DailyStockIdentity, anchor: _Anchor, db: DatabaseManager | None, key: str,
+    cached: CachedChartPrices | None, previous: _Window | None,
+) -> _ProviderResolution:
+    token = None
+    if db is not None:
+        claim = claim_chart_prices(db, key, invalid_saved_at=cached.saved_at if cached and previous is None else None)
+        if claim.cached is not None:
+            found = _cached_window(claim.cached, key, anchor)
+            if found:
+                return _ProviderResolution(found)
+            claim = claim_chart_prices(db, key, invalid_saved_at=claim.cached.saved_at)
+            if (found := _cached_window(claim.cached, key, anchor)) is not None:
+                return _ProviderResolution(found)
+        if claim.pending:
+            return _ProviderResolution(previous, pending=True)
+        token = claim.token
+
+    window = None
+    payload = None
+    try:
+        window = _download_window(identity, anchor)
+        if previous and _window_quality(window, anchor, MAX_VISIBLE_BARS) < _window_quality(previous, anchor, MAX_VISIBLE_BARS):
+            window = None
+        payload = _provider_payload(window, key, anchor)
+        if payload is None:
+            window = None
+    except Exception as exc:
+        logger.debug("Report chart provider task failed (%s)", type(exc).__name__)
+        window = None
+
+    # Persist in the worker, before fulfilling its future. An HTTP caller
+    # timing out or disconnecting does not discard an eventual successful job.
+    if db is not None and token is not None:
+        complete = payload is not None and window is not None and _can_keep_complete(window, identity, anchor)
+        if finish_chart_prices(db, key, token, payload=payload, complete=complete) and window is not None:
+            window = replace(window, price_cache="saved")
+    return _ProviderResolution(window or previous, retry_soon=window is None)
+
+
+def _provider_window(
+    identity: DailyStockIdentity, anchor: _Anchor, *, db_manager: DatabaseManager | None = None,
+) -> tuple[_Window | None, bool]:
+    cache_key = _price_cache_key(identity, anchor)
+    cached = read_chart_prices(db_manager, cache_key) if db_manager is not None else None
+    previous = _cached_window(cached, cache_key, anchor)
+    if cached is not None and previous is not None and cached.is_fresh():
+        return previous, False
+
+    process_key = (db_manager, cache_key)
     now = monotonic()
     started = False
     with _FETCH_LOCK:
         for key, (expires, job) in list(_FETCHES.items()):
             if job.done() and expires < now:
                 del _FETCHES[key]
-        if cache_key not in _FETCHES:
+        if process_key not in _FETCHES:
             if sum(not job.done() for _, job in _FETCHES.values()) >= _MAX_ACTIVE_DOWNLOADS:
-                return None, True
+                return previous, True
             if len(_FETCHES) == _MAX_CACHED_WINDOWS:
                 del _FETCHES[next(key for key, (_, job) in _FETCHES.items() if job.done())]
-            _FETCHES[cache_key] = now + _FETCH_CACHE_SECONDS, _FETCH_POOL.submit(_download_window, identity, anchor)
+            _FETCHES[process_key] = now + _FETCH_CACHE_SECONDS, _FETCH_POOL.submit(
+                _fetch_and_cache_window, identity, anchor, db_manager, cache_key, cached, previous,
+            )
             started = True
-        _, future = _FETCHES[cache_key]
+        _, future = _FETCHES[process_key]
     if started:
-        future.add_done_callback(lambda done: _expire_failed_fetch(cache_key, done))
+        future.add_done_callback(lambda done: _expire_failed_fetch(process_key, done))
     try:
-        return future.result(timeout=_FETCH_TIMEOUT_SECONDS), False
+        resolution = future.result(timeout=_FETCH_TIMEOUT_SECONDS)
+        return resolution.window or previous, resolution.pending
     except TimeoutError:
-        return None, not future.done()
+        return previous, not future.done()
     except Exception as exc:
         logger.debug("Report chart provider task failed (%s)", type(exc).__name__)
-        return None, False
+        return previous, False
 
 
 def _expire_failed_fetch(
-    cache_key: tuple[str, str, date, date], job: Future[_Window | None],
+    cache_key: _ProcessKey, job: Future[_ProviderResolution],
 ) -> None:
+    cooldown = _FAILED_FETCH_COOLDOWN_SECONDS
     try:
-        if job.result() is not None:
+        result = job.result()
+        if not result.retry_soon and not result.pending:
             return
+        if result.pending:
+            cooldown = 1
     except Exception:
         pass
     with _FETCH_LOCK:
         current = _FETCHES.get(cache_key)
         if current is not None and current[1] is job:
             _FETCHES[cache_key] = (
-                min(current[0], monotonic() + _FAILED_FETCH_COOLDOWN_SECONDS), job,
+                min(current[0], monotonic() + cooldown), job,
             )
 
 
@@ -434,7 +573,8 @@ def load_report_technical_chart(
     result = {
         "report_id": report_id, "stock_code": code, "market": None, "report_at": None, "as_of_session": None,
         "status": "unavailable", "reason": "unsupported_asset", "source": None, "price_basis": None,
-        "data_mode": None, "bars": [], "indicators": {"supertrend": _SUPERTREND}, "momentum_indicators": None,
+        "data_mode": None, "price_cache": None,
+        "bars": [], "indicators": {"supertrend": _SUPERTREND}, "momentum_indicators": None,
     }
     if record.report_type == "market_review" or code.upper() == "MARKET":
         return result
@@ -471,7 +611,7 @@ def load_report_technical_chart(
         window = _local_window(db_manager, identity, anchor, legacy_saved_at=record.created_at)
     pending = False
     if _coverage(window, anchor, with_volume=True)[0] < limit + _WARMUP_BARS:
-        provider, pending = _provider_window(identity, anchor)
+        provider, pending = _provider_window(identity, anchor, db_manager=db_manager)
         if _window_quality(provider, anchor, limit) > _window_quality(window, anchor, limit):
             window = provider
     if window is None:
@@ -492,6 +632,7 @@ def load_report_technical_chart(
         **result, **computed, "status": "available" if reason is None else "partial",
         "reason": "provider_pending" if pending and reason else reason,
         "source": window.source, "price_basis": window.price_basis, "data_mode": window.data_mode,
+        "price_cache": window.price_cache,
     }
 
 

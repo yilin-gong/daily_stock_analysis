@@ -1567,6 +1567,8 @@ The portfolio shows sector P&L in the selected account scope’s reporting curre
 
 Open **Candlestick chart** beside the symbol in a saved stock report to inspect daily OHLC, volume, and signals for that report. Only completed sessions through the report cutoff are eligible. The panel labels historical reconstructions and their source, restarts indicators across missing sessions, and shows when more observations are required.
 
+The application stores retrieved daily prices and volume in its database. Reports for the same market, symbol and cutoff session can reuse these prices across restarts. The chart indicates when provider history has been saved or reused. A different cutoff may require a new history in a consistent adjustment basis. Empty or failed requests can be retried.
+
 Use **Play** to advance one trading session at a time. Candles, volume, indicator readings and signal markers update together. Pause or scrub the date to examine a session, or switch indicator groups during playback.
 
 - **Volume SuperTrend AI (Expo)** uses Zeiierman’s volume-weighted price baseline, a 10-session ATR and a 2.5 multiplier. Its weighted nearest-neighbor classifier uses three neighbors and ten samples. The chart distinguishes band-direction changes, classifier states and confirmed turns. The classifier needs at least 118 consecutive valid candles.

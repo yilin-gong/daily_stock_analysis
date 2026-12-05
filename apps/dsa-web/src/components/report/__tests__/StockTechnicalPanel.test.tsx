@@ -93,6 +93,20 @@ describe('StockTechnicalPanel', () => {
     expect(screen.queryByTestId('stock-technical-chart')).not.toBeInTheDocument();
   });
 
+  it('shows a price cache receipt only when the server confirms saving or reusing provider history', () => {
+    const show = (data: StockTechnicalChartData) => <StockTechnicalPanel stockCode="AAPL" data={data} phase="ready" onRetry={vi.fn()} />;
+    const reconstructed: StockTechnicalChartData = { ...chart, dataMode: 'provider_reconstruction' };
+    const { rerender } = render(show(reconstructed));
+    expect(screen.queryByText('历史行情已保存')).not.toBeInTheDocument();
+    rerender(show({ ...reconstructed, priceCache: 'saved' }));
+    expect(screen.getByText('历史行情已保存')).toBeVisible();
+    rerender(show({ ...reconstructed, priceCache: 'reused' }));
+    expect(screen.getByText('已复用历史行情')).toBeVisible();
+    expect(screen.queryByText('历史行情已保存')).not.toBeInTheDocument();
+    rerender(show({ ...chart, priceCache: 'reused' }));
+    expect(screen.queryByText('已复用历史行情')).not.toBeInTheDocument();
+  });
+
   it('retains same-report candles while the provider is pending and allows one manual retry', () => {
     const onRetry = vi.fn();
     const data = { ...chart, reason: 'provider_pending' };

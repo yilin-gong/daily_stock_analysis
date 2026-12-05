@@ -180,6 +180,19 @@ class StockDaily(Base):
         }
 
 
+class ReportChartPriceWindow(Base):
+    """One independently reconstructed, date-bounded OHLCV edition."""
+
+    __tablename__ = "report_chart_price_windows"
+
+    cache_key = Column(String(64), primary_key=True)
+    payload = Column(Text)
+    saved_at = Column(Float)
+    expires_at = Column(Float)
+    lease_token = Column(String(32))
+    lease_until = Column(Float, index=True)
+
+
 class NewsIntel(Base):
     """
     新闻情报数据模型
