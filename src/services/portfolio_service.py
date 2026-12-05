@@ -14,10 +14,12 @@ from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
 
 from data_provider.base import canonical_stock_code, normalize_stock_code
 from src.config import get_config
+from src.core.trading_calendar import get_market_now
 from src.repositories.portfolio_repo import (
     DuplicateTradeDedupHashError,
     DuplicateTradeUidError,
     PortfolioBusyError as RepoPortfolioBusyError,
+    PortfolioReplayEvents,
     PortfolioRepository,
 )
 from src.services.portfolio_market_quotes import UsPortfolioPrice, completed_us_session, get_us_portfolio_prices
@@ -481,12 +483,21 @@ class PortfolioService:
         read_only: bool = False,
         historical_us_prices: Optional[Dict[str, UsPortfolioPrice]] = None,
         snapshot_only: bool = False,
+        risk_replay_events: Optional[Dict[int, PortfolioReplayEvents]] = None,
     ) -> Dict[str, Any]:
         """Replay holdings; read-only callers skip live quotes and snapshot writes."""
         as_of_date = as_of or date.today()
         method = self._normalize_cost_method(cost_method)
 
-        if account_id is not None:
+        if risk_replay_events is not None:
+            scope = self.repo.read_risk_replay_scope(
+                account_id, as_of=as_of_date, split_adjustments_through=get_market_now("us").date(),
+            )
+            if account_id is not None and not scope:
+                raise ValueError(f"Active account not found: {account_id}")
+            account_rows = [account for account, _ in scope]
+            risk_replay_events.update((account.id, events) for account, events in scope)
+        elif account_id is not None:
             account = self._require_active_account(account_id)
             account_rows = [account]
         else:
@@ -517,6 +528,7 @@ class PortfolioService:
                 cost_method=method,
                 include_realtime=include_realtime and not read_only,
                 historical_us_prices=account_history,
+                ledger_events=risk_replay_events.get(account.id) if risk_replay_events is not None else None,
             )
 
             if not read_only:
@@ -794,10 +806,14 @@ class PortfolioService:
         cost_method: str,
         include_realtime: bool,
         historical_us_prices: Optional[Dict[str, UsPortfolioPrice]] = None,
+        ledger_events: Optional[PortfolioReplayEvents] = None,
     ) -> Dict[str, Any]:
-        trades = self.repo.list_trades(account.id, as_of=as_of_date)
-        cash_ledger = self.repo.list_cash_ledger(account.id, as_of=as_of_date)
-        corporate_actions = self.repo.list_corporate_actions(account.id, as_of=as_of_date)
+        if ledger_events is None:
+            trades = self.repo.list_trades(account.id, as_of=as_of_date)
+            cash_ledger = self.repo.list_cash_ledger(account.id, as_of=as_of_date)
+            corporate_actions = self.repo.list_corporate_actions(account.id, as_of=as_of_date)
+        else:
+            trades, cash_ledger, corporate_actions = ledger_events.trades, ledger_events.cash, ledger_events.actions
 
         events = []
         for row in cash_ledger:

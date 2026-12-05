@@ -94,7 +94,10 @@ class CodexWebSearchProvider:
                 when = article["published_at"]
                 day = date.fromisoformat(when) if len(when) == 10 else datetime.fromisoformat(when).astimezone(_MARKET_TZ).date()
                 if since <= day <= today:
-                    items.append(SearchResult(article["title"], article["summary"], url, article["publisher"], published_date=when))
+                    items.append(SearchResult(
+                        article["title"], article["summary"], url, article["publisher"],
+                        published_date=when, publisher_published_at=when,
+                    ))
                 if len(items) >= limit:
                     break
             response = SearchResponse(query, items, self.name, search_time=monotonic() - started)

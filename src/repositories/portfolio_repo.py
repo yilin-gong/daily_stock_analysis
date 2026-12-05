@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import logging
 from contextlib import contextmanager
+from dataclasses import dataclass
 from datetime import date, datetime
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
@@ -40,6 +41,14 @@ class DuplicateTradeDedupHashError(Exception):
 
 class PortfolioBusyError(Exception):
     """Raised when SQLite write serialization cannot acquire the ledger lock."""
+
+
+@dataclass(frozen=True)
+class PortfolioReplayEvents:
+    trades: List[PortfolioTrade]
+    cash: List[PortfolioCashLedger]
+    actions: List[PortfolioCorporateAction]
+    later_splits: List[PortfolioCorporateAction]
 
 
 class PortfolioRepository:
@@ -467,6 +476,60 @@ class PortfolioRepository:
     def list_trades(self, account_id: int, as_of: date) -> List[PortfolioTrade]:
         with self.db.get_session() as session:
             return self.list_trades_in_session(session=session, account_id=account_id, as_of=as_of)
+
+    def read_risk_replay_scope(
+        self, account_id: Optional[int], *, as_of: date, split_adjustments_through: date,
+    ) -> List[Tuple[PortfolioAccount, PortfolioReplayEvents]]:
+        """Read all scoped replay inputs on one consistent SQLite snapshot."""
+        with self.db.get_session() as session:
+            # Python's SQLite driver does not start a transaction for SELECT
+            # in legacy mode. Do it explicitly before reading scoped accounts.
+            connection = session.connection()
+            if connection.dialect.name == "sqlite" and not connection.connection.driver_connection.in_transaction:
+                connection.exec_driver_sql("BEGIN")
+            query = select(PortfolioAccount).where(PortfolioAccount.is_active.is_(True))
+            if account_id is not None:
+                query = query.where(PortfolioAccount.id == account_id)
+            accounts = session.execute(query.order_by(PortfolioAccount.id)).scalars().all()
+            rows = []
+            for account in accounts:
+                aid = account.id
+                later_splits = []
+                if split_adjustments_through > as_of:
+                    later_splits = list(session.execute(
+                        select(PortfolioCorporateAction).where(
+                            PortfolioCorporateAction.account_id == aid,
+                            PortfolioCorporateAction.market == "us",
+                            PortfolioCorporateAction.action_type == "split_adjustment",
+                            PortfolioCorporateAction.effective_date > as_of,
+                            PortfolioCorporateAction.effective_date <= split_adjustments_through,
+                        ).limit(2001)
+                    ).scalars())
+                rows.append((account, PortfolioReplayEvents(
+                    trades=self.list_trades_in_session(session=session, account_id=aid, as_of=as_of),
+                    cash=self.list_cash_ledger_in_session(session=session, account_id=aid, as_of=as_of),
+                    actions=self.list_corporate_actions_in_session(session=session, account_id=aid, as_of=as_of),
+                    later_splits=later_splits,
+                )))
+            return rows
+
+    def list_sector_pnl_snapshot_payloads(
+        self, account_ids: set[int], *, dates: tuple[date, date], cost_method: str,
+    ) -> List[Tuple[date, str]]:
+        """Read only the snapshots that can supply the two exact closing marks."""
+        with self.db.get_session() as session:
+            return [
+                (day, payload)
+                for day, payload in session.execute(
+                    select(PortfolioDailySnapshot.snapshot_date, PortfolioDailySnapshot.payload)
+                    .where(
+                        PortfolioDailySnapshot.account_id.in_(account_ids),
+                        PortfolioDailySnapshot.snapshot_date.in_(dates),
+                        PortfolioDailySnapshot.cost_method == cost_method,
+                        PortfolioDailySnapshot.payload.is_not(None),
+                    )
+                )
+            ]
 
     def list_trades_in_session(
         self,

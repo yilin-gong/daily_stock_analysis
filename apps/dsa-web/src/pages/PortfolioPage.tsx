@@ -8,6 +8,7 @@ import { getParsedApiError } from '../api/error';
 import { ApiErrorAlert, Card, Badge, ConfirmDialog, EmptyState, InlineAlert, StatusDot } from '../components/common';
 import { PortfolioSignalSummary } from '../components/decision-signals/DecisionSignalDisplay';
 import { EarningsCalendar } from '../components/earnings/EarningsCalendar';
+import { PortfolioSectorDailyPnl } from '../components/portfolio/PortfolioSectorDailyPnl';
 import { ReportMarkdownDrawer } from '../components/report/ReportMarkdownDrawer';
 import { useUiLanguage } from '../contexts/UiLanguageContext';
 import { formatUiText } from '../i18n/uiText';
@@ -60,6 +61,7 @@ import { buildDecisionActionLabelMap, getDecisionActionLabel } from '../utils/de
 const UNCLASSIFIED_SECTOR = 'UNCLASSIFIED';
 const DEFAULT_PAGE_SIZE = 20;
 const PORTFOLIO_SIGNAL_LOOKUP_CONCURRENCY = 6;
+const SECTOR_PNL_RETRY_DELAYS = [1500, 4000];
 const FALLBACK_BROKERS: PortfolioImportBrokerItem[] = [
   { broker: 'huatai', aliases: [], displayName: '华泰' },
   { broker: 'citic', aliases: ['zhongxin'], displayName: '中信' },
@@ -846,6 +848,7 @@ const PortfolioPage: React.FC = () => {
   const [costMethod, setCostMethod] = useState<PortfolioCostMethod>('fifo');
   const [portfolioData, setPortfolioData] = useState<{
     viewKey: string;
+    requestId: number;
     snapshot: PortfolioSnapshotResponse;
     risk: PortfolioRiskResponse | null;
     riskWarning: string | null;
@@ -925,6 +928,9 @@ const PortfolioPage: React.FC = () => {
   const currentPortfolioData = portfolioData?.viewKey === refreshViewKey ? portfolioData : null;
   const snapshot = currentPortfolioData?.snapshot ?? null;
   const risk = currentPortfolioData?.risk ?? null;
+  const activePortfolioRequestId = currentPortfolioData?.requestId;
+  const riskAsOf = risk?.asOf;
+  const sectorPnlPending = risk?.sectorDailyPnl?.refreshPending === true;
   const riskWarning = currentPortfolioData?.riskWarning ?? null;
   const hasAccounts = accounts.length > 0;
   const writableAccount = selectedAccount === 'all' ? undefined : accounts.find((item) => item.id === selectedAccount);
@@ -1013,7 +1019,7 @@ const PortfolioPage: React.FC = () => {
         warning = getParsedApiError(riskErr).message;
       }
       if (!isCurrent()) return false;
-      setPortfolioData({ viewKey: requestedViewKey, snapshot: snapshotData, risk: riskData, riskWarning: warning });
+      setPortfolioData({ viewKey: requestedViewKey, requestId: requestedRequestId, snapshot: snapshotData, risk: riskData, riskWarning: warning });
       setSnapshotFailureViewKey(null);
       setError(null);
       return true;
@@ -1109,6 +1115,41 @@ const PortfolioPage: React.FC = () => {
   useEffect(() => {
     void loadSnapshotAndRisk();
   }, [loadSnapshotAndRisk]);
+
+  useEffect(() => {
+    if (!sectorPnlPending || isLoading || fxRefreshing || activePortfolioRequestId == null || !riskAsOf) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    const isCurrent = () => !signal.aborted && isActiveRefreshContext(refreshViewKey, activePortfolioRequestId);
+    const query = { accountId: queryAccountId, asOf: riskAsOf, costMethod, includeRealtime: true };
+    let retryTimer: number;
+
+    const retry = async (attempt: number) => {
+      if (!isCurrent()) return;
+      try {
+        const response = await portfolioApi.getRisk(query, signal);
+        const sectorDailyPnl = response.sectorDailyPnl;
+        if (!isCurrent() || !sectorDailyPnl || response.asOf !== riskAsOf
+          || (response.accountId ?? undefined) !== queryAccountId || response.costMethod !== costMethod) return;
+
+        setPortfolioData((current) => {
+          if (!current?.risk || current.viewKey !== refreshViewKey || current.requestId !== activePortfolioRequestId) return current;
+          return { ...current, risk: { ...current.risk, sectorDailyPnl } };
+        });
+        if (sectorDailyPnl.refreshPending && attempt + 1 < SECTOR_PNL_RETRY_DELAYS.length) {
+          retryTimer = window.setTimeout(() => void retry(attempt + 1), SECTOR_PNL_RETRY_DELAYS[attempt + 1]);
+        }
+      } catch {
+        // Keep the last response and let an explicit refresh recover request failures.
+      }
+    };
+
+    retryTimer = window.setTimeout(() => void retry(0), SECTOR_PNL_RETRY_DELAYS[0]);
+    return () => {
+      window.clearTimeout(retryTimer);
+      controller.abort();
+    };
+  }, [activePortfolioRequestId, costMethod, fxRefreshing, isActiveRefreshContext, isLoading, queryAccountId, refreshViewKey, riskAsOf, sectorPnlPending]);
 
   useEffect(() => {
     void loadEvents();
@@ -1941,6 +1982,8 @@ const PortfolioPage: React.FC = () => {
           </div>
         </Card>
       </section>
+
+      {risk?.sectorDailyPnl ? <PortfolioSectorDailyPnl data={risk.sectorDailyPnl} language={language} /> : null}
 
       <section className="grid grid-cols-1 xl:grid-cols-3 gap-3">
         <Card className="xl:col-span-2" padding="md">

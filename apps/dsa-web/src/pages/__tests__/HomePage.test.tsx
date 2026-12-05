@@ -5,6 +5,7 @@ import { analysisApi, DuplicateTaskError } from '../../api/analysis';
 import { agentApi } from '../../api/agent';
 import { historyApi } from '../../api/history';
 import { systemConfigApi } from '../../api/systemConfig';
+import { usMarketSectorsApi } from '../../api/usMarketSectors';
 import { UiLanguageProvider } from '../../contexts/UiLanguageContext';
 import { useTaskStream } from '../../hooks/useTaskStream';
 import { useStockPoolStore } from '../../stores';
@@ -74,6 +75,8 @@ vi.mock('../../api/agent', () => ({
     getSkills: vi.fn(),
   },
 }));
+
+vi.mock('../../api/usMarketSectors', () => ({ usMarketSectorsApi: { getSnapshot: vi.fn() } }));
 
 vi.mock('../../hooks/useTaskStream', () => ({
   useTaskStream: vi.fn(),
@@ -303,6 +306,28 @@ describe('HomePage', () => {
       nextStepKey: null,
       checks: [],
     });
+  });
+
+  it('places the US sectors overview alongside the watchlist without requiring a report', async () => {
+    vi.stubEnv('VITE_DSA_DEFAULT_MARKET', 'us');
+    try {
+      vi.mocked(historyApi.getList).mockResolvedValue({ total: 0, page: 1, limit: 20, items: [] });
+      vi.mocked(systemConfigApi.getWatchlist).mockResolvedValue(['AAPL']);
+      vi.mocked(usMarketSectorsApi.getSnapshot).mockResolvedValue({
+        market: 'us', status: 'unavailable', asOfDate: null, previousSessionDate: null, sectors: [],
+      });
+
+      render(<MemoryRouter><HomePage /></MemoryRouter>);
+
+      const panel = screen.getByRole('region', { name: '美股板块' });
+      expect(await within(panel).findByText('暂无板块行情')).toBeVisible();
+      expect(screen.getByRole('region', { name: '自选股与报告' })).toBeVisible();
+      expect(screen.getByRole('region', { name: '最近报告' })).toBeVisible();
+      expect(screen.queryByRole('region', { name: '分析报告' })).not.toBeInTheDocument();
+      expect(historyApi.getDetail).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it('opens the watchlist and search without opening the latest report', async () => {

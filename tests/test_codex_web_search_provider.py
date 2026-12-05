@@ -133,7 +133,7 @@ def test_real_search_service_only_returns_opened_and_publisher_dated_articles(
     transport = _publisher_routes(monkeypatch, {
         _STALE: (200, metadata, _article("2026-10-19T13:00:00Z")),
         _UNDATED: (200, metadata, _article()),
-        _FRESH: (200, metadata, _article("2026-12-03")),
+        _FRESH: (200, metadata, _article("2026-12-03T16:05:00-05:00")),
     })
     generated = _install_generation(
         monkeypatch,
@@ -156,6 +156,7 @@ def test_real_search_service_only_returns_opened_and_publisher_dated_articles(
     assert isinstance(response, SearchResponse) and response.success and response.provider == "codex_web"
     assert len(response.results) == 1 and isinstance(response.results[0], SearchResult)
     (article,) = response.results
+    assert article.publisher_published_at == "2026-12-03T16:05:00-05:00"
     assert (article.url, article.title, article.source, article.snippet, article.published_date) == (
         _FRESH, "Apple releases earnings", "Original Publisher", "Publisher description.", "2026-12-03",
     )

@@ -54,7 +54,7 @@ def _lookup_sector(symbol: str) -> UsSector:
     return UsSector("available", sector)
 
 
-def get_us_portfolio_sectors(symbols: list[str]) -> dict[str, UsSector]:
+def get_us_portfolio_sectors(symbols: list[str], *, wait_seconds: float = _REQUEST_WAIT_SECONDS) -> dict[str, UsSector]:
     """Share profile results across requests and let slower lookups finish in the background."""
     keys = {symbol: _symbol_key(symbol) for symbol in symbols}
     by_symbol: dict[str, UsSector] = {}
@@ -86,6 +86,6 @@ def get_us_portfolio_sectors(symbols: list[str]) -> dict[str, UsSector]:
                     futures[symbol] = _PENDING[symbol]
 
     if futures:
-        completed, _ = wait(futures.values(), timeout=_REQUEST_WAIT_SECONDS)
+        completed, _ = wait(futures.values(), timeout=wait_seconds)
         by_symbol.update({symbol: future.result() for symbol, future in futures.items() if future in completed})
     return {symbol: by_symbol.get(key, _PENDING_RESULT) for symbol, key in keys.items()}

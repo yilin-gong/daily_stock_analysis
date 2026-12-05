@@ -127,11 +127,12 @@ def test_topic_subprocess_passes_a_deadline_with_cli_cleanup_time(route):
 
 @pytest.mark.parametrize("stored_count, searched_for", [(3, None), (2, 1)])
 def test_market_review_only_requests_missing_public_evidence(stored_count, searched_for):
-    from src.market_analyzer import MarketAnalyzer
+    from src.market_analyzer import MarketAnalyzer, MarketOverview
 
     analyzer = MarketAnalyzer.__new__(MarketAnalyzer)
+    analyzer.region = "us"
     analyzer.search_service = SimpleNamespace(prefers_codex_web=True)
-    analyzer.get_market_overview = Mock()
+    analyzer.get_market_overview = Mock(return_value=MarketOverview(date="2026-12-04"))
     analyzer._merge_persisted_market_intelligence = Mock(return_value=[
         article(url=f"https://example.org/{index}") for index in range(stored_count)
     ])

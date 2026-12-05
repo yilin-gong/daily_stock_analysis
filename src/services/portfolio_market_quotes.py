@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import math
 import time
 from concurrent.futures import Future, ThreadPoolExecutor, TimeoutError
-from dataclasses import dataclass
-from datetime import date, datetime, timedelta
+from dataclasses import dataclass, field
+from datetime import date, datetime, time as local_time, timedelta, timezone
 from threading import Lock
+from zoneinfo import ZoneInfo
 
 from data_provider.us_index_mapping import is_us_stock_code
 from src.core import trading_calendar
@@ -22,7 +24,10 @@ _HISTORY_CACHE_SECONDS = 900
 _MAX_HISTORY_WAIT_SECONDS = 4
 _MAX_HISTORY_DAYS = 366
 _EXECUTOR = ThreadPoolExecutor(max_workers=1, thread_name_prefix="portfolio-us-batch")
+_RAW_EXECUTOR = ThreadPoolExecutor(max_workers=1, thread_name_prefix="portfolio-us-raw-batch")
 _CACHE_LOCK = Lock()
+_US_MARKET_TZ = ZoneInfo("America/New_York")
+_ALPACA_DAILY_URL = "https://data.alpaca.markets/v2/stocks/bars"
 
 
 @dataclass(frozen=True)
@@ -34,10 +39,21 @@ class UsPortfolioPrice:
     is_stale: bool
 
 
+_History = dict[str, dict[date, float]]
+
+
+@dataclass(frozen=True)
+class UsPortfolioHistory:
+    closes: _History
+    splits: dict[str, frozenset[date]]
+    pending: bool = False
+    split_checked_dates: dict[str, frozenset[date]] = field(default_factory=dict)
+
+
 _CachedBatch = tuple[float, Future[dict[str, UsPortfolioPrice]]]
 _CACHE: dict[tuple[date, tuple[str, ...]], _CachedBatch] = {}
-_History = dict[str, dict[date, float]]
-_HISTORY_CACHE: dict[tuple[date, date, tuple[str, ...]], tuple[float, Future[_History]]] = {}
+_HISTORY_CACHE: dict[tuple[date, date, tuple[str, ...]], tuple[float, Future[UsPortfolioHistory]]] = {}
+_RAW_HISTORY_CACHE: dict[tuple[date, date, tuple[str, ...]], tuple[float, Future[UsPortfolioHistory]]] = {}
 
 
 def completed_us_session(as_of: date, *, now: datetime | None = None) -> date | None:
@@ -61,23 +77,29 @@ def _canonical(symbol: str) -> str:
 
 
 def _download_us_close_history(symbols: tuple[str, ...], start: date, completed: date) -> _History:
+    return _download_us_history(symbols, start, completed).closes
+
+
+def _download_us_history(symbols: tuple[str, ...], start: date, completed: date) -> UsPortfolioHistory:
     import pandas as pd
     import yfinance as yf
 
     tickers = [code.replace(".", "-") for code in symbols]
     session_index = trading_calendar.get_trading_dates("us", start, completed)
     if session_index is None or session_index.empty:
-        return {}
+        return UsPortfolioHistory({}, {})
     sessions = {session.date() for session in session_index}
     data = yf.download(
         tickers,
         start=start.isoformat(),
         end=(completed + timedelta(days=1)).isoformat(),
-        interval="1d", group_by="ticker", auto_adjust=False, progress=False, threads=4, timeout=5,
+        interval="1d", group_by="ticker", auto_adjust=False, actions=True, progress=False, threads=4, timeout=5,
     )
     if data is None or data.empty:
-        return {}
+        return UsPortfolioHistory({}, {})
     prices: _History = {}
+    splits: dict[str, frozenset[date]] = {}
+    split_checked: dict[str, frozenset[date]] = {}
     for symbol, ticker in zip(symbols, tickers):
         if isinstance(data.columns, pd.MultiIndex):
             if ticker not in data.columns.get_level_values(0):
@@ -96,8 +118,20 @@ def _download_us_close_history(symbols: tuple[str, ...], start: date, completed:
         }
         if values:
             prices[symbol] = values
+        if "Stock Splits" in frame:
+            observed = {
+                timestamp.date(): ratio
+                for timestamp, ratio in pd.to_numeric(frame["Stock Splits"], errors="coerce").items()
+                if timestamp.date() in sessions and math.isfinite(ratio) and ratio >= 0
+            }
+            # Multi-symbol downloads can pad days absent for a symbol. Zero
+            # split metadata is evidence only on a bar returned for that day.
+            split_checked[symbol] = frozenset(observed.keys() & values.keys())
+            detected = frozenset(day for day, ratio in observed.items() if ratio > 0 and ratio != 1)
+            if detected:
+                splits[symbol] = detected
     logger.info("U.S. portfolio close batch session=%s requested=%d available=%d", completed, len(symbols), len(prices))
-    return prices
+    return UsPortfolioHistory(prices, splits, split_checked_dates=split_checked)
 
 
 def _download_us_closes(symbols: tuple[str, ...], completed: date) -> dict[str, UsPortfolioPrice]:
@@ -113,41 +147,140 @@ def _download_us_closes(symbols: tuple[str, ...], completed: date) -> dict[str, 
 
 def get_us_portfolio_history(symbols: list[str], start: date, completed: date) -> _History:
     """Fetch actual closes in one bounded job, reusing the result across requests."""
+    return get_us_portfolio_history_with_splits(symbols, start, completed).closes
+
+
+def get_us_portfolio_history_with_splits(
+    symbols: list[str], start: date, completed: date, *, wait_seconds: float = _MAX_HISTORY_WAIT_SECONDS,
+) -> UsPortfolioHistory:
+    """Share the close batch with drawdown and retain reported split dates for P&L."""
+    return _get_us_portfolio_history_batch(symbols, start, completed, wait_seconds=wait_seconds, raw=False)
+
+
+def get_us_portfolio_raw_history(
+    symbols: list[str], start: date, completed: date, *, wait_seconds: float,
+) -> UsPortfolioHistory:
+    """Read as-traded Alpaca closes for historical ledger comparisons."""
+    from src.services.alpaca_volume_data import _credentials
+
+    if not all(_credentials()):
+        return UsPortfolioHistory({}, {})
+    return _get_us_portfolio_history_batch(symbols, start, completed, wait_seconds=wait_seconds, raw=True)
+
+
+def _get_us_portfolio_history_batch(
+    symbols: list[str], start: date, completed: date, *, wait_seconds: float, raw: bool,
+) -> UsPortfolioHistory:
     canonical = {symbol: _canonical(symbol) for symbol in symbols}
     codes = tuple(sorted({code for code in canonical.values() if is_us_stock_code(code)}))[:_MAX_TICKERS]
     start = max(start, completed - timedelta(days=_MAX_HISTORY_DAYS))
     if not codes or start > completed:
-        return {}
+        return UsPortfolioHistory({}, {})
 
+    cache = _RAW_HISTORY_CACHE if raw else _HISTORY_CACHE
+    executor = _RAW_EXECUTOR if raw else _EXECUTOR
+    download = _download_us_raw_history if raw else _download_us_history
     now = time.monotonic()
     key = (start, completed, codes)
     with _CACHE_LOCK:
-        for old_key, (deadline, old_future) in list(_HISTORY_CACHE.items()):
+        for old_key, (deadline, old_future) in list(cache.items()):
             if old_future.done() and deadline <= now:
-                del _HISTORY_CACHE[old_key]
-        cached = _HISTORY_CACHE.get(key)
+                del cache[old_key]
+        cached = cache.get(key)
         if cached is None:
             cached = next((
-                batch for (old_start, old_end, old_codes), batch in _HISTORY_CACHE.items()
+                batch for (old_start, old_end, old_codes), batch in cache.items()
                 if old_start <= start and old_end >= completed and set(codes).issubset(old_codes)
             ), None)
         if cached is None:
-            if any(not future.done() for _, future in _HISTORY_CACHE.values()):
-                return {}
-            if len(_HISTORY_CACHE) >= 4:
-                _HISTORY_CACHE.pop(next(iter(_HISTORY_CACHE)))
-            future = _EXECUTOR.submit(_download_us_close_history, codes, start, completed)
-            _HISTORY_CACHE[key] = (now + _HISTORY_CACHE_SECONDS, future)
+            if any(not future.done() for _, future in cache.values()):
+                return UsPortfolioHistory({}, {}, pending=True)
+            if len(cache) >= 4:
+                cache.pop(next(iter(cache)))
+            future = executor.submit(download, codes, start, completed)
+            cache[key] = (now + _HISTORY_CACHE_SECONDS, future)
         else:
             _, future = cached
     try:
-        history = future.result(timeout=_MAX_HISTORY_WAIT_SECONDS)
+        history = future.result(timeout=wait_seconds)
     except TimeoutError:
-        return {}
+        return UsPortfolioHistory({}, {}, pending=not future.done())
     except Exception:
-        logger.warning("U.S. portfolio historical close batch unavailable through %s", completed)
-        return {}
-    return {symbol: history[code] for symbol, code in canonical.items() if code in history}
+        logger.warning("U.S. portfolio %s close batch unavailable through %s", "raw" if raw else "Yahoo", completed)
+        return UsPortfolioHistory({}, {})
+    return UsPortfolioHistory(
+        {symbol: history.closes[code] for symbol, code in canonical.items() if code in history.closes},
+        {symbol: history.splits[code] for symbol, code in canonical.items() if code in history.splits},
+        split_checked_dates={
+            symbol: history.split_checked_dates[code]
+            for symbol, code in canonical.items() if code in history.split_checked_dates
+        },
+    )
+
+
+async def _request_alpaca_raw_history(
+    symbols: tuple[str, ...], start: date, completed: date, credentials: tuple[str, str],
+) -> dict:
+    import httpx
+
+    from src.services.alpaca_volume_data import _read_page
+
+    key_id, secret = credentials
+    params = {
+        "symbols": ",".join(symbols),
+        "timeframe": "1Day",
+        "feed": "sip",
+        "adjustment": "raw",
+        "currency": "USD",
+        "asof": completed.isoformat(),
+        "sort": "asc",
+        "limit": "1000",
+        "start": datetime.combine(start, local_time.min, tzinfo=_US_MARKET_TZ).astimezone(timezone.utc).isoformat(),
+        "end": datetime.combine(
+            completed + timedelta(days=1), local_time.min, tzinfo=_US_MARKET_TZ,
+        ).astimezone(timezone.utc).isoformat(),
+    }
+    headers = {"APCA-API-KEY-ID": key_id, "APCA-API-SECRET-KEY": secret, "Accept-Encoding": "identity"}
+    async with asyncio.timeout(4), httpx.AsyncClient(headers=headers, timeout=2.5, follow_redirects=False) as client:
+        return await _read_page(client, _ALPACA_DAILY_URL, params)
+
+
+def _download_us_raw_history(symbols: tuple[str, ...], start: date, completed: date) -> UsPortfolioHistory:
+    from src.services.alpaca_volume_data import _credentials
+
+    credentials = _credentials()
+    if not all(credentials):
+        return UsPortfolioHistory({}, {})
+    payload = asyncio.run(_request_alpaca_raw_history(symbols, start, completed, credentials))
+    bars = payload.get("bars")
+    if not isinstance(bars, dict) or payload.get("next_page_token"):
+        return UsPortfolioHistory({}, {})
+    prices: _History = {}
+    for symbol in symbols:
+        rows = bars.get(symbol)
+        if not isinstance(rows, list):
+            continue
+        closes: dict[date, float] = {}
+        for row in rows:
+            if not isinstance(row, dict) or not isinstance(row.get("t"), str):
+                continue
+            try:
+                stamp = datetime.fromisoformat(row["t"].replace("Z", "+00:00"))
+            except ValueError:
+                continue
+            price = row.get("c")
+            if stamp.utcoffset() is None or not isinstance(price, (int, float)) or isinstance(price, bool):
+                continue
+            day = stamp.astimezone(_US_MARKET_TZ).date()
+            if day not in (start, completed) or not math.isfinite(price) or price <= 0:
+                continue
+            if day in closes and closes[day] != price:
+                closes = {}
+                break
+            closes[day] = float(price)
+        if closes:
+            prices[symbol] = closes
+    return UsPortfolioHistory(prices, {})
 
 
 def _cached_us_closes(symbols: tuple[str, ...], completed: date) -> dict[str, UsPortfolioPrice]:

@@ -23,7 +23,7 @@ class MarketProfile:
     prompt_index_hint: str
     # 市场概况是否包含涨跌家数、涨停跌停（A 股有，美股无）
     has_market_stats: bool
-    # 市场概况是否包含板块涨跌（A 股有，美股暂无）
+    # 是否有原生行业及概念涨跌榜（A 股）。美股的行业 ETF 快照独立采集。
     has_sector_rankings: bool
 
 

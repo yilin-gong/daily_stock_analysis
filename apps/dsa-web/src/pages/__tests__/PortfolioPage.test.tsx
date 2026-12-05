@@ -6,6 +6,7 @@ import { createApiError, createParsedApiError } from '../../api/error';
 import { historyApi } from '../../api/history';
 import { UiLanguageProvider } from '../../contexts/UiLanguageContext';
 import type { DecisionSignalItem } from '../../types/decisionSignals';
+import type { PortfolioSectorDailyPnl } from '../../types/portfolio';
 import { UI_LANGUAGE_STORAGE_KEY } from '../../utils/uiLanguage';
 import PortfolioPage from '../PortfolioPage';
 
@@ -228,6 +229,17 @@ function makeRisk(overrides: Record<string, unknown> = {}) {
   };
 }
 
+function makeSectorDailyPnl(overrides: Partial<PortfolioSectorDailyPnl> = {}): PortfolioSectorDailyPnl {
+  return {
+    status: 'available', reason: null, market: 'us', currency: 'USD',
+    sessionDate: '2026-03-19', referenceDate: '2026-03-18', priceSource: 'yfinance_daily_close',
+    totalPnlBase: 60, positionCount: 1, pricedCount: 1, classifiedCount: 1,
+    rows: [{ sector: 'Technology', pnlBase: 60, positionCount: 1 }],
+    exclusions: { missingPrices: 0, missingFx: 0, staleFx: 0, unsupportedEvents: 0 },
+    ...overrides,
+  };
+}
+
 function makeDecisionSignal(overrides: Partial<DecisionSignalItem> = {}): DecisionSignalItem {
   return {
     id: 100,
@@ -415,6 +427,80 @@ describe('PortfolioPage FX refresh', () => {
     expect(screen.getByRole('rowheader', { name: /MSFT/ })).toBeInTheDocument();
     expect(screen.queryByRole('rowheader', { name: /AAPL/ })).not.toBeInTheDocument();
     expect(getRisk.mock.calls.some(([query]) => query.accountId === 1)).toBe(false);
+  });
+
+  it('shows session P&L for the selected account and ignores late risk from another account', async () => {
+    const oldRisk = deferredPromise<ReturnType<typeof makeRisk>>();
+    const data = makeSectorDailyPnl();
+    getAccounts.mockResolvedValue(makeAccounts([{ id: 1, name: 'First account' }, { id: 2, name: 'Second account' }]));
+    getSnapshot.mockImplementation(async ({ accountId }: { accountId?: number } = {}) => makeSnapshot({ accountId }));
+    getRisk.mockImplementation(async ({ accountId }: { accountId?: number } = {}) => {
+      if (accountId === 1) return oldRisk.promise;
+      return makeRisk({ accountId, sectorDailyPnl: accountId === 2 ? data : undefined });
+    });
+
+    render(<PortfolioPage />);
+    await waitForInitialLoad();
+
+    const account = screen.getByRole('combobox', { name: '账户视图' });
+    fireEvent.change(account, { target: { value: '1' } });
+    await waitFor(() => expect(getRisk).toHaveBeenLastCalledWith({ accountId: 1, costMethod: 'fifo', includeRealtime: true }));
+    fireEvent.change(account, { target: { value: '2' } });
+    const region = await screen.findByRole('region', { name: '板块当日盈亏' });
+    expect(within(region).getByTestId('portfolio-sector-daily-pnl-total')).toHaveTextContent('+USD 60.00');
+    expect(within(region).getByText('2026-03-19')).toBeInTheDocument();
+
+    await act(async () => oldRisk.resolve(makeRisk({
+      accountId: 1,
+      sectorDailyPnl: { ...data, totalPnlBase: 100, rows: [{ sector: 'Healthcare', pnlBase: 100, positionCount: 1 }] },
+    })));
+    expect(within(region).getByRole('rowheader', { name: 'Technology' })).toBeInTheDocument();
+    expect(screen.queryByRole('rowheader', { name: 'Healthcare' })).not.toBeInTheDocument();
+  });
+
+  it('refreshes pending sector data for the same date without reloading the snapshot', async () => {
+    vi.useFakeTimers();
+    try {
+      getRisk.mockResolvedValueOnce(makeRisk({ sectorDailyPnl: makeSectorDailyPnl({
+        refreshPending: true, classifiedCount: 0, rows: [{ sector: null, pnlBase: 60, positionCount: 1 }],
+      }) }));
+      getRisk.mockResolvedValueOnce(makeRisk({ sectorDailyPnl: makeSectorDailyPnl({ refreshPending: false }) }));
+
+      await act(async () => { render(<PortfolioPage />); });
+      expect(screen.getByText('行情或板块分类待更新')).toBeInTheDocument();
+      expect(screen.getByRole('rowheader', { name: '未知板块' })).toBeInTheDocument();
+      await act(async () => vi.advanceTimersByTimeAsync(1500));
+
+      expect(getRisk).toHaveBeenLastCalledWith(
+        { accountId: undefined, asOf: '2026-03-19', costMethod: 'fifo', includeRealtime: true },
+        expect.any(AbortSignal),
+      );
+      expect(screen.getByRole('rowheader', { name: 'Technology' })).toBeInTheDocument();
+      expect(screen.queryByText('行情或板块分类待更新')).not.toBeInTheDocument();
+      await act(async () => vi.advanceTimersByTimeAsync(60_000));
+      expect(getRisk).toHaveBeenCalledTimes(2);
+      expect(getSnapshot).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([[false, 1], [true, 3]])('bounds follow-up risk requests when prices remain unavailable (pending=%s)', async (refreshPending, requestCount) => {
+    vi.useFakeTimers();
+    try {
+      getRisk.mockResolvedValue(makeRisk({ sectorDailyPnl: makeSectorDailyPnl({
+        status: 'unavailable', reason: 'missing_prices', totalPnlBase: null, refreshPending,
+        pricedCount: 0, classifiedCount: 0, rows: [],
+      }) }));
+
+      await act(async () => { render(<PortfolioPage />); });
+      await act(async () => vi.advanceTimersByTimeAsync(60_000));
+      expect(getRisk).toHaveBeenCalledTimes(requestCount);
+      expect(getSnapshot).toHaveBeenCalledTimes(1);
+      expect(screen.queryByTestId('portfolio-sector-daily-pnl-total')).not.toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('renders stale FX status with a manual refresh button', async () => {

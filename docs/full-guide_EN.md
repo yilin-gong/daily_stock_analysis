@@ -1561,6 +1561,10 @@ US backtests evaluate saved stock reports. Choose a symbol and run next-day vali
 
 Portfolio concentration uses the market value of holdings. When sector classifications are incomplete, the page shows classification coverage and can rank individual holdings. Each bar uses the full portfolio as 100%, so the six largest weights share the same scale. The page identifies known valuation gaps, including missing prices, historical quotes or unavailable exchange rates.
 
+The US homepage compares the 11 S&P 500 Select Sector SPDR ETFs using the two most recent completed sessions. Expand the panel for each ETF’s percentage change, closing-price source and original news coverage. A publisher must explicitly attribute a move to an event for the article to be labeled as an explanation. When configured, Codex can run one grouped web search per completed session if free sources lack an attributed driver. The panel identifies missing quotes and unverified explanations separately. New US market reviews retain their dated prices and source links. The API is `GET /api/v1/market/sectors?market=us`.
+
+The portfolio shows sector P&L in the selected account scope’s reporting currency. It reconciles the change in positions between closes with recorded trades, fees and cash dividends, including positions sold in full. Missing prices, FX or unsupported events reduce coverage and the page labels the known subtotal. Securities with an available contribution and a missing sector remain in the unclassified row. Valuations use regular-session closes. Manual and imported trades follow the execution date and price entered in the ledger, so after-hours trades dated that day count toward that day. Historical attribution uses unadjusted Alpaca SIP closing prices with a split check for the requested session. Positions without comparable inputs appear in the coverage gap.
+
 ### Product behavior notes
 
 For this feature, the product behavior is:

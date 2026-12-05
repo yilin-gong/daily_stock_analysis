@@ -131,6 +131,26 @@ export interface PortfolioSectorCoverage {
   pendingCount?: number;
 }
 
+export interface PortfolioSectorDailyPnl {
+  status: 'available' | 'partial' | 'unavailable';
+  reason: 'no_positions' | 'unsupported_market' | 'market_calendar_unavailable' | 'missing_prices'
+    | 'missing_fx' | 'stale_fx' | 'unsupported_events' | 'incomplete_coverage' | null;
+  market: 'us';
+  currency: string;
+  sessionDate: string | null;
+  referenceDate: string | null;
+  priceSource: 'yfinance_daily_close' | 'alpaca_daily_close' | null;
+  refreshPending?: boolean;
+  totalPnlBase: number | null;
+  /** Counted by account, security, and ledger currency, including positions sold in full during the session. */
+  positionCount: number;
+  pricedCount: number;
+  /** Priced positions with a known sector. */
+  classifiedCount: number;
+  rows: Array<{ sector: string | null; pnlBase: number; positionCount: number }>;
+  exclusions: { missingPrices: number; missingFx: number; staleFx: number; unsupportedEvents: number };
+}
+
 export type PortfolioDrawdownUnavailableReason =
   | 'no_history'
   | 'insufficient_points'
@@ -207,6 +227,7 @@ export interface PortfolioRiskResponse {
     sources?: string[];
     errors: string[];
   };
+  sectorDailyPnl?: PortfolioSectorDailyPnl | null;
   drawdown: PortfolioDrawdownBlock;
   stopLoss: {
     nearAlert: boolean;

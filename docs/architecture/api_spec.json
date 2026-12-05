@@ -31,6 +31,10 @@
     {
       "name": "DecisionSignals",
       "description": "AI 决策信号资产接口"
+    },
+    {
+      "name": "Market",
+      "description": "市场行情与行业 ETF 快照"
     }
   ],
   "paths": {
@@ -3261,6 +3265,50 @@
               }
             },
             "description": "Internal Server Error"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/market/sectors": {
+      "get": {
+        "tags": [
+          "Market"
+        ],
+        "summary": "Get U.S. sector ETF performance",
+        "operationId": "get_market_sectors_api_v1_market_sectors_get",
+        "parameters": [
+          {
+            "name": "market",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "const": "us",
+              "type": "string",
+              "default": "us",
+              "title": "Market"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MarketSectorSnapshot"
+                }
+              }
+            }
           },
           "422": {
             "description": "Validation Error",
@@ -7952,6 +8000,16 @@
             "type": "object",
             "title": "Sector Concentration"
           },
+          "sector_daily_pnl": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PortfolioSectorDailyPnlBlock"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "drawdown": {
             "additionalProperties": true,
             "type": "object",
@@ -11141,6 +11199,473 @@
           "fx_stale"
         ],
         "title": "PortfolioSnapshotResponse"
+      },
+      "MarketSectorSnapshot": {
+        "properties": {
+          "market": {
+            "type": "string",
+            "const": "us",
+            "title": "Market"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "ready",
+              "partial",
+              "unavailable"
+            ],
+            "title": "Status"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "as_of_date": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "As Of Date"
+          },
+          "previous_session_date": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Previous Session Date"
+          },
+          "as_of": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "As Of"
+          },
+          "retrieved_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Retrieved At"
+          },
+          "provider": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "alpaca_sip",
+                  "yfinance"
+                ]
+              },
+              {
+                "type": "string",
+                "const": "mixed"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Provider"
+          },
+          "missing_symbols": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Missing Symbols"
+          },
+          "sectors": {
+            "items": {
+              "$ref": "#/components/schemas/MarketSectorItem"
+            },
+            "type": "array",
+            "title": "Sectors"
+          }
+        },
+        "type": "object",
+        "required": [
+          "market",
+          "status",
+          "missing_symbols",
+          "sectors"
+        ],
+        "title": "MarketSectorSnapshot"
+      },
+      "MarketSectorItem": {
+        "properties": {
+          "sector_id": {
+            "type": "string",
+            "title": "Sector Id"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "name_zh": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name Zh"
+          },
+          "symbol": {
+            "type": "string",
+            "title": "Symbol"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "available",
+              "missing"
+            ],
+            "title": "Status"
+          },
+          "as_of_date": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "As Of Date"
+          },
+          "change_pct": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Change Pct"
+          },
+          "previous_close": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Previous Close"
+          },
+          "close": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Close"
+          },
+          "source_url": {
+            "type": "string",
+            "title": "Source Url"
+          },
+          "price_source_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Price Source Url"
+          },
+          "provider": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "alpaca_sip",
+                  "yfinance"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Provider"
+          },
+          "news_status": {
+            "type": "string",
+            "enum": [
+              "linked_context",
+              "no_verified_news",
+              "pending",
+              "unavailable"
+            ],
+            "title": "News Status",
+            "default": "unavailable"
+          },
+          "news_evidence": {
+            "items": {
+              "$ref": "#/components/schemas/SectorNewsEvidence"
+            },
+            "type": "array",
+            "title": "News Evidence"
+          }
+        },
+        "type": "object",
+        "required": [
+          "sector_id",
+          "name",
+          "symbol",
+          "status",
+          "source_url"
+        ],
+        "title": "MarketSectorItem"
+      },
+      "SectorNewsEvidence": {
+        "properties": {
+          "title": {
+            "type": "string",
+            "title": "Title"
+          },
+          "url": {
+            "type": "string",
+            "title": "Url"
+          },
+          "publisher": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Publisher"
+          },
+          "published_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Published At"
+          },
+          "relationship": {
+            "type": "string",
+            "enum": [
+              "context",
+              "reported_explanation"
+            ],
+            "title": "Relationship"
+          },
+          "summary": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Summary"
+          }
+        },
+        "type": "object",
+        "required": [
+          "title",
+          "url",
+          "relationship"
+        ],
+        "title": "SectorNewsEvidence"
+      },
+      "PortfolioSectorDailyPnlBlock": {
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "available",
+              "partial",
+              "unavailable"
+            ],
+            "title": "Status"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "refresh_pending": {
+            "type": "boolean",
+            "title": "Refresh Pending",
+            "default": false
+          },
+          "market": {
+            "type": "string",
+            "const": "us",
+            "title": "Market",
+            "default": "us"
+          },
+          "currency": {
+            "type": "string",
+            "title": "Currency"
+          },
+          "session_date": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Session Date"
+          },
+          "reference_date": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reference Date"
+          },
+          "price_source": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "yfinance_daily_close",
+                  "alpaca_daily_close"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Price Source"
+          },
+          "total_pnl_base": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Total Pnl Base"
+          },
+          "position_count": {
+            "type": "integer",
+            "title": "Position Count",
+            "default": 0
+          },
+          "priced_count": {
+            "type": "integer",
+            "title": "Priced Count",
+            "default": 0
+          },
+          "classified_count": {
+            "type": "integer",
+            "title": "Classified Count",
+            "default": 0
+          },
+          "rows": {
+            "items": {
+              "$ref": "#/components/schemas/PortfolioSectorDailyPnlRow"
+            },
+            "type": "array",
+            "title": "Rows"
+          },
+          "exclusions": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "type": "object",
+            "title": "Exclusions"
+          }
+        },
+        "type": "object",
+        "required": [
+          "status",
+          "currency"
+        ],
+        "title": "PortfolioSectorDailyPnlBlock"
+      },
+      "PortfolioSectorDailyPnlRow": {
+        "properties": {
+          "sector": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sector"
+          },
+          "pnl_base": {
+            "type": "number",
+            "title": "Pnl Base"
+          },
+          "position_count": {
+            "type": "integer",
+            "title": "Position Count"
+          }
+        },
+        "type": "object",
+        "required": [
+          "pnl_base",
+          "position_count"
+        ],
+        "title": "PortfolioSectorDailyPnlRow"
       }
     },
     "securitySchemes": {

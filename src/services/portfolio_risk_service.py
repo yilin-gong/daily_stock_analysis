@@ -15,9 +15,10 @@ from typing import Any, Dict, List, Optional, Tuple
 from src.config import Config, get_config
 from src.core.trading_calendar import get_trading_dates
 from src.repositories.decision_signal_repo import DecisionSignalRepository
-from src.repositories.portfolio_repo import PortfolioRepository
+from src.repositories.portfolio_repo import PortfolioReplayEvents, PortfolioRepository
 from src.services.decision_signal_service import DecisionSignalService
 from src.services.portfolio_market_quotes import UsPortfolioPrice, completed_us_session, get_us_portfolio_history
+from src.services.portfolio_sector_pnl import build_sector_daily_pnl, empty_sector_daily_pnl
 from src.services.portfolio_sectors import UsSector, get_us_portfolio_sectors
 from src.services.portfolio_service import PortfolioService
 from src.services.portfolio_signal_service import PortfolioSignalService, list_signal_positions
@@ -68,12 +69,14 @@ class PortfolioRiskService:
         include_realtime: bool = True,
     ) -> Dict[str, Any]:
         as_of_date = as_of or date.today()
+        replay_events: dict[int, PortfolioReplayEvents] = {}
         snapshot = self.portfolio_service.get_portfolio_snapshot(
             account_id=account_id,
             as_of=as_of_date,
             cost_method=cost_method,
             include_realtime=include_realtime,
             read_only=as_of_date != date.today(),
+            risk_replay_events=replay_events,
         )
 
         thresholds = {
@@ -120,6 +123,14 @@ class PortfolioRiskService:
             currency=snapshot.get("currency") or "CNY",
             us_only=us_only,
         )
+        try:
+            sector_daily_pnl = build_sector_daily_pnl(
+                snapshot, as_of=as_of_date, repo=self.repo, portfolio_service=self.portfolio_service,
+                replay_events=replay_events,
+            )
+        except Exception as exc:
+            logger.warning("Portfolio session P&L unavailable (%s)", type(exc).__name__)
+            sector_daily_pnl = empty_sector_daily_pnl(snapshot["currency"], "incomplete_coverage")
         stop_loss = self._build_stop_loss(snapshot, thresholds)
         decision_signal_risk = self._build_decision_signal_risk(snapshot, as_of=as_of)
 
@@ -131,6 +142,7 @@ class PortfolioRiskService:
             "thresholds": thresholds,
             "concentration": concentration,
             "sector_concentration": sector_concentration,
+            "sector_daily_pnl": sector_daily_pnl,
             "drawdown": drawdown,
             "stop_loss": stop_loss,
             "decision_signal_risk": decision_signal_risk,

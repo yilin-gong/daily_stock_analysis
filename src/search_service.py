@@ -20,7 +20,7 @@ import time
 from abc import ABC, abstractmethod
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
 from typing import List, Dict, Any, Optional, Tuple
@@ -288,6 +288,7 @@ class SearchResult:
     relevance_category: Optional[str] = None
     relevance_reasons: Optional[List[str]] = None
     retrieved_at: Optional[str] = None  # 首次实际检索完成时间（UTC）；缓存读取不刷新
+    publisher_published_at: Optional[str] = None  # Verified publisher timestamp, before date normalization.
     
     def to_text(self) -> str:
         """转换为文本格式"""
@@ -3438,17 +3439,7 @@ class SearchService:
                 add_reason("未命中股票代码或公司全称，降级为背景新闻")
 
         score = max(0, min(100, score))
-        return SearchResult(
-            title=item.title,
-            snippet=item.snippet,
-            url=item.url,
-            source=item.source,
-            published_date=item.published_date,
-            relevance_score=score,
-            relevance_category=category,
-            relevance_reasons=reasons,
-            retrieved_at=item.retrieved_at,
-        )
+        return replace(item, relevance_score=score, relevance_category=category, relevance_reasons=reasons)
 
     @classmethod
     def _rank_news_response(
@@ -3800,19 +3791,7 @@ class SearchService:
             published = self._normalize_news_publish_date(item.published_date)
             if published is None:
                 if keep_unknown:
-                    filtered.append(
-                        SearchResult(
-                            title=item.title,
-                            snippet=item.snippet,
-                            url=item.url,
-                            source=item.source,
-                            published_date=item.published_date,
-                            relevance_score=item.relevance_score,
-                            relevance_category=item.relevance_category,
-                            relevance_reasons=item.relevance_reasons,
-                            retrieved_at=item.retrieved_at,
-                        )
-                    )
+                    filtered.append(replace(item))
                     if len(filtered) >= max_results:
                         break
                     continue
@@ -3825,19 +3804,7 @@ class SearchService:
                 dropped_future += 1
                 continue
 
-            filtered.append(
-                SearchResult(
-                    title=item.title,
-                    snippet=item.snippet,
-                    url=item.url,
-                    source=item.source,
-                    published_date=published.isoformat(),
-                    relevance_score=item.relevance_score,
-                    relevance_category=item.relevance_category,
-                    relevance_reasons=item.relevance_reasons,
-                    retrieved_at=item.retrieved_at,
-                )
-            )
+            filtered.append(replace(item, published_date=published.isoformat()))
             if len(filtered) >= max_results:
                 break
 
@@ -3877,21 +3844,9 @@ class SearchService:
         normalized_results: List[SearchResult] = []
         for item in response.results[:max_results]:
             normalized_date = self._normalize_news_publish_date(item.published_date)
-            normalized_results.append(
-                SearchResult(
-                    title=item.title,
-                    snippet=item.snippet,
-                    url=item.url,
-                    source=item.source,
-                    published_date=(
-                        normalized_date.isoformat() if normalized_date is not None else item.published_date
-                    ),
-                    relevance_score=item.relevance_score,
-                    relevance_category=item.relevance_category,
-                    relevance_reasons=item.relevance_reasons,
-                    retrieved_at=item.retrieved_at,
-                )
-            )
+            normalized_results.append(replace(
+                item, published_date=normalized_date.isoformat() if normalized_date is not None else item.published_date,
+            ))
 
         return SearchResponse(
             query=response.query,
