@@ -94,7 +94,6 @@ export function StockTechnicalChart({ bars, index, chooseBar, group, showVolume,
         data-testid="stock-technical-chart" role="img" aria-label={labels.price}
         width="100%" height={chartBottom + 4} viewBox={`0 0 ${width} ${chartBottom + 4}`}
         onPointerDown={selectAtPointer}
-        onPointerMove={(event) => { if (event.pointerType === 'mouse') selectAtPointer(event); }}
       >
         {priceTicks.map((price, i) => (
           <g key={i}>

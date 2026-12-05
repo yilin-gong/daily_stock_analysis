@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import type { StockTechnicalBar, StockTechnicalChartData } from '../../../types/stockTechnicalChart';
 import { StockTechnicalPanel } from '../StockTechnicalPanel';
@@ -56,7 +56,9 @@ describe('StockTechnicalPanel', () => {
     fireEvent.change(slider, { target: { value: '0' } });
     expect(within(values).getByText('该日暂无可用指标')).toBeVisible();
     expect(within(values).queryByText('KNN 确认翻转')).not.toBeInTheDocument();
+    expect(screen.queryByRole('checkbox', { name: '成交量' })).not.toBeInTheDocument();
 
+    fireEvent.change(slider, { target: { value: '2' } });
     fireEvent.click(screen.getByRole('checkbox', { name: '成交量' }));
     expect(container.querySelector('[data-volume-bar]')).not.toBeInTheDocument();
   });
@@ -112,5 +114,91 @@ describe('StockTechnicalPanel', () => {
     render(<StockTechnicalPanel stockCode="AAPL" data={{ ...chart, status: 'unavailable', reason: 'report_failed', bars: [] }} phase="ready" onRetry={vi.fn()} language={language} />);
     expect(screen.getByRole('status')).toHaveTextContent(message);
     expect(screen.queryByRole('button')).not.toBeInTheDocument();
+  });
+
+  it('plays the observed prefix, pauses, keeps playing across indicator groups, and restarts at the end', async () => {
+    vi.useFakeTimers();
+    try {
+      render(<StockTechnicalPanel stockCode="AAPL" data={chart} phase="ready" onRetry={vi.fn()} />);
+      const svg = screen.getByTestId('stock-technical-chart');
+      const candleDates = () => [...svg.querySelectorAll('[data-candle-date]')].map((bar) => bar.getAttribute('data-candle-date'));
+      const slider = screen.getByRole('slider', { name: '选择交易日' });
+      expect(candleDates()).toEqual(['2026-12-01', '2026-12-02', '2026-12-04']);
+      expect(screen.getByRole('button', { name: '播放' })).toBeVisible();
+      await act(async () => vi.advanceTimersByTimeAsync(1800));
+      expect(slider).toHaveValue('2');
+
+      fireEvent.click(screen.getByRole('button', { name: '播放' }));
+      expect(candleDates()).toEqual(['2026-12-01']);
+      expect(svg.querySelector('[data-signal]')).not.toBeInTheDocument();
+      expect(screen.queryByText('最近信号变化')).not.toBeInTheDocument();
+      expect(screen.queryByText(/报告行情截止/)).not.toBeInTheDocument();
+      expect(screen.queryByText('部分交易日缺少行情。')).not.toBeInTheDocument();
+      expect(screen.queryByRole('checkbox', { name: '成交量' })).not.toBeInTheDocument();
+      await act(async () => vi.advanceTimersByTimeAsync(899));
+      expect(slider).toHaveValue('0');
+      await act(async () => vi.advanceTimersByTimeAsync(1));
+      expect(candleDates()).toEqual(['2026-12-01', '2026-12-02']);
+      expect(svg.querySelectorAll('[data-volume-bar]')).toHaveLength(1);
+      expect(svg.querySelector('[data-signal="confirmed"]')).toBeInTheDocument();
+      expect(svg.querySelector('[data-signal="flip"]')).not.toBeInTheDocument();
+
+      fireEvent.click(screen.getByRole('button', { name: '暂停' }));
+      await act(async () => vi.advanceTimersByTimeAsync(1800));
+      expect(slider).toHaveValue('1');
+      fireEvent.click(screen.getByRole('button', { name: '播放' }));
+      fireEvent.click(screen.getByRole('button', { name: '挤压动量' }));
+      expect(screen.queryByTestId('stock-technical-squeeze')).not.toBeInTheDocument();
+      fireEvent.click(screen.getByRole('button', { name: 'TSI / RSI' }));
+      expect(screen.queryByTestId('stock-technical-tsi')).not.toBeInTheDocument();
+      await act(async () => vi.advanceTimersByTimeAsync(900));
+      expect(slider).toHaveValue('2');
+      expect(screen.getByTestId('stock-technical-tsi')).toBeVisible();
+      expect(screen.getByTestId('stock-technical-rsi')).toBeVisible();
+      fireEvent.click(screen.getByRole('button', { name: '挤压动量' }));
+      expect(screen.getByTestId('stock-technical-squeeze')).toBeVisible();
+      fireEvent.click(screen.getByRole('button', { name: '重播' }));
+      expect(candleDates()).toEqual(['2026-12-01']);
+      expect(screen.queryByTestId('stock-technical-squeeze')).not.toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('pauses on both slider dragging and a date change, and clears playback on another report or unmount', async () => {
+    vi.useFakeTimers();
+    try {
+      const { rerender, unmount } = render(<StockTechnicalPanel stockCode="AAPL" data={chart} phase="ready" onRetry={vi.fn()} />);
+      const slider = screen.getByRole('slider');
+      fireEvent.click(screen.getByRole('button', { name: '播放' }));
+      fireEvent.pointerDown(slider);
+      expect(screen.getByRole('button', { name: '播放' })).toBeVisible();
+      await act(async () => vi.advanceTimersByTimeAsync(900));
+      expect(slider).toHaveValue('0');
+      fireEvent.click(screen.getByRole('button', { name: '播放' }));
+      fireEvent.change(slider, { target: { value: '1' } });
+      expect(screen.getByRole('button', { name: '播放' })).toBeVisible();
+      await act(async () => vi.advanceTimersByTimeAsync(900));
+      expect(slider).toHaveValue('1');
+      fireEvent.click(screen.getByRole('button', { name: '播放' }));
+      expect(vi.getTimerCount()).toBe(1);
+      rerender(<StockTechnicalPanel stockCode="MSFT" data={{ ...chart, stockCode: 'MSFT', reportId: 15 }} phase="ready" onRetry={vi.fn()} />);
+      expect(screen.getByTestId('stock-technical-ticker')).toHaveTextContent('MSFT');
+      expect(slider).toHaveValue('2');
+      expect(vi.getTimerCount()).toBe(0);
+      fireEvent.click(screen.getByRole('button', { name: '播放' }));
+      expect(vi.getTimerCount()).toBe(1);
+      unmount();
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('shows a single observed candle without a playback or date scrubbing control', () => {
+    render(<StockTechnicalPanel stockCode="AAPL" data={{ ...chart, bars: [candle('2026-12-04')] }} phase="ready" onRetry={vi.fn()} />);
+    expect(screen.getByTestId('stock-technical-chart').querySelectorAll('[data-candle-date]')).toHaveLength(1);
+    expect(screen.queryByTestId('stock-technical-playback')).not.toBeInTheDocument();
+    expect(screen.queryByRole('slider')).not.toBeInTheDocument();
   });
 });

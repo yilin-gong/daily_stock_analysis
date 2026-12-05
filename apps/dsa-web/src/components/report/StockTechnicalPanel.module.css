@@ -90,8 +90,11 @@
 .oscillator[data-comparison="true"] { stroke: var(--chart-signal); stroke-dasharray: 3 2; }
 .oscillatorDot[data-comparison="true"] { fill: var(--chart-signal); }
 
-.dateControl { display: flex; gap: .55rem; min-height: 2.75rem; align-items: center; font-size: .75rem; color: hsl(var(--secondary-text)); }
-.dateControl input { min-width: 0; flex: 1; min-height: 2.35rem; }
+.dateControl { display: grid; grid-template-columns: auto auto minmax(0, 1fr); gap: .45rem; min-height: 2.75rem; align-items: center; margin-block: .2rem; font-size: .75rem; color: hsl(var(--secondary-text)); }
+.dateControl input { min-width: 0; width: 100%; min-height: 2.75rem; }
+.playback { display: inline-flex; align-items: center; justify-content: center; gap: .3rem; min-height: 2.75rem; min-width: 3.65rem; padding-inline: .45rem; border: 1px solid var(--border-subtle); border-radius: .43rem; font-weight: 650; color: var(--chart-primary); }
+.playback:not(:disabled):hover { background-color: hsl(var(--hover)); }
+.playback:disabled { color: hsl(var(--muted-text)); opacity: .68; }
 .readout { padding: .5rem .6rem; border: 1px solid var(--border-subtle); border-radius: .55rem; font-variant-numeric: tabular-nums; }
 .activeDate { font-size: .77rem; font-weight: 650; }
 .prices, .indicatorValues { display: flex; flex-wrap: wrap; gap: .35rem .8rem; margin-top: .3rem; font-size: .77rem; }

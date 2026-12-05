@@ -1,5 +1,5 @@
-import { useId, useState } from 'react';
-import { ChartCandlestick, RefreshCw } from 'lucide-react';
+import { useEffect, useId, useState } from 'react';
+import { ChartCandlestick, Pause, Play, RefreshCw, RotateCcw } from 'lucide-react';
 import type { ReportLanguage } from '../../types/analysis';
 import type { StockTechnicalBar, StockTechnicalChartData, StockTechnicalChartLoadPhase } from '../../types/stockTechnicalChart';
 import { normalizeReportLanguage } from '../../utils/reportLanguage';
@@ -17,7 +17,10 @@ export interface StockTechnicalPanelProps {
 
 const NUMBER_LOCALES = { zh: 'zh-CN', en: 'en-US', ko: 'ko-KR' } as const;
 const GROUPS = ['trend', 'squeeze', 'strength'] as const;
+const PLAYBACK_STEP_MS = 900;
+const DATE_NAVIGATION_KEYS = new Set(['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End', 'PageUp', 'PageDown']);
 type Text = (typeof STOCK_TECHNICAL_TEXT)[ReportLanguage];
+type Playback = { reportId: number; date: string; playing: boolean };
 
 function dayTimestamp(date: string | null | undefined) {
   if (!date || !/^\d{4}-\d{2}-\d{2}$/.test(date)) return NaN;
@@ -70,16 +73,36 @@ export function StockTechnicalPanel({ stockCode, data, phase, onRetry, language 
   const id = useId();
   const [group, setGroup] = useState<TechnicalChartGroup>('trend');
   const [showVolume, setShowVolume] = useState(true);
-  const [chosenDate, setChosenDate] = useState<string | null>(null);
+  const [playback, setPlayback] = useState<Playback | null>(null);
   const reportLanguage = normalizeReportLanguage(language);
   const text = STOCK_TECHNICAL_TEXT[reportLanguage];
   const locale = NUMBER_LOCALES[reportLanguage];
   const asOfSession = Number.isFinite(dayTimestamp(data?.asOfSession)) ? data?.asOfSession ?? null : null;
-  const bars = data && data.status !== 'unavailable' ? observedBars(data.bars, asOfSession) : [];
-  const last = bars.at(-1);
-  const pickedIndex = chosenDate ? bars.findIndex((bar) => bar.date === chosenDate) : -1;
-  const selectedIndex = pickedIndex >= 0 ? pickedIndex : bars.length - 1;
-  const selected = bars[selectedIndex];
+  const timeline = data && data.status !== 'unavailable' ? observedBars(data.bars, asOfSession) : [];
+  const reportId = data?.reportId;
+  const sameReportPlayback = playback?.reportId === reportId ? playback : null;
+  const pickedIndex = sameReportPlayback ? timeline.findIndex((bar) => bar.date === sameReportPlayback.date) : -1;
+  const selectedIndex = pickedIndex >= 0 ? pickedIndex : timeline.length - 1;
+  const selected = timeline[selectedIndex];
+  const selectedDate = selected?.date;
+  const atEnd = selectedIndex === timeline.length - 1;
+  // Feed every plot and date-derived label the same observed prefix during playback or scrubbing.
+  const bars = atEnd ? timeline : timeline.slice(0, selectedIndex + 1);
+  const nextDate = timeline[selectedIndex + 1]?.date;
+  const nextIsLast = selectedIndex + 1 === timeline.length - 1;
+  const canPlay = phase === 'ready' && timeline.length > 1;
+  const playing = Boolean(canPlay && sameReportPlayback?.playing && nextDate);
+
+  useEffect(() => {
+    if (!playing || reportId === undefined || !nextDate) return;
+    const timer = window.setTimeout(() => {
+      setPlayback((current) => current?.reportId === reportId && current.playing && current.date === selectedDate
+        ? { reportId, date: nextDate, playing: !nextIsLast }
+        : current);
+    }, PLAYBACK_STEP_MS);
+    return () => window.clearTimeout(timer);
+  }, [nextDate, nextIsLast, playing, reportId, selectedDate]);
+
   const dateFormatter = new Intl.DateTimeFormat(locale, { year: 'numeric', month: 'short', day: 'numeric', timeZone: 'UTC' });
   const axisDateFormatter = new Intl.DateTimeFormat(locale, { month: 'short', day: 'numeric', timeZone: 'UTC' });
   const priceFormatter = new Intl.NumberFormat(locale, { minimumFractionDigits: 2, maximumFractionDigits: 4 });
@@ -103,9 +126,19 @@ export function StockTechnicalPanel({ stockCode, data, phase, onRetry, language 
     : [];
   const params = data?.indicators?.supertrend;
   const groupParams = data?.momentumIndicators?.parameters;
-  const selectBar = (index: number) => {
-    if (bars[index]) setChosenDate(bars[index].date);
+  const selectDate = (date: string) => {
+    if (reportId !== undefined) setPlayback({ reportId, date, playing: false });
   };
+  const selectBar = (index: number) => {
+    if (timeline[index]) selectDate(timeline[index].date);
+  };
+  const togglePlayback = () => {
+    if (!canPlay || reportId === undefined || !selected) return;
+    const start = !playing && atEnd ? timeline[0] : selected;
+    setPlayback({ reportId, date: start.date, playing: !playing });
+  };
+  const replay = atEnd && sameReportPlayback !== null;
+  const PlaybackIcon = playing ? Pause : replay ? RotateCcw : Play;
 
   const knnLabel = selected?.aiLabel === 'bullish' ? text.knnBullish : selected?.aiLabel === 'bearish' ? text.knnBearish
     : selected?.aiLabel === 'neutral' ? text.knnNeutral : '—';
@@ -116,7 +149,7 @@ export function StockTechnicalPanel({ stockCode, data, phase, onRetry, language 
   const strengthReady = Boolean(activePoint && (activePoint.tsi != null || activePoint.tsiSignal != null || activePoint.rsi != null));
   const hasSelectedIndicator = group === 'trend' ? trendReady : group === 'squeeze' ? squeezeReady : strengthReady;
   const providerPending = data?.reason === 'provider_pending';
-  const retry = <button type="button" className={styles.retry} onClick={onRetry}><RefreshCw size={14} aria-hidden="true" />{text.retry}</button>;
+  const retry = <button type="button" className={styles.retry} onClick={() => { if (selectedDate) selectDate(selectedDate); onRetry(); }}><RefreshCw size={14} aria-hidden="true" />{text.retry}</button>;
 
   return (
     <section className={styles.panel} data-testid="stock-technical-panel" aria-labelledby={`${id}-title`} aria-busy={phase === 'loading'}>
@@ -127,27 +160,27 @@ export function StockTechnicalPanel({ stockCode, data, phase, onRetry, language 
           <strong data-testid="stock-technical-ticker">{stockCode}</strong>
           {market && <span className={styles.market} data-testid="stock-technical-market">{market}</span>}
         </div>
-        {last && <span className={styles.coverage}>{text.sample(bars.length)}</span>}
+        {selected && <span className={styles.coverage}>{text.sample(bars.length)}</span>}
       </header>
 
       {phase === 'loading' && <p className={styles.notice} role="status">{text.loading}</p>}
       {phase === 'error' && <div className={styles.notice} role="alert"><p>{text.error}</p>{retry}</div>}
-      {phase === 'ready' && !last && (
+      {phase === 'ready' && !selected && (
         <div className={styles.notice} role="status">
           <p>{reason ?? text.empty}</p>
           {(providerPending || data?.reason === 'no_daily_bars') && retry}
         </div>
       )}
-      {last && selected && (
+      {selected && (
         <>
           <div className={styles.provenance}>
-            {asOfSession && <span>{text.through} <time dateTime={asOfSession}>{labelDate(asOfSession)}</time></span>}
-            {asOfSession !== last.date && <span>{text.lastBar} <time dateTime={last.date}>{labelDate(last.date)}</time></span>}
+            {atEnd && asOfSession && <span>{text.through} <time dateTime={asOfSession}>{labelDate(asOfSession)}</time></span>}
+            {(!atEnd || asOfSession !== selected.date) && <span>{atEnd ? text.lastBar : text.replayDate} <time dateTime={selected.date}>{labelDate(selected.date)}</time></span>}
             {provenance && <span>{provenance}</span>}
             {data?.source && <span>{text.source} {sourceLabel(data.source)}</span>}
             <span>{priceBasis}{currency && ` · ${currency}`}</span>
           </div>
-          {data?.status === 'partial' && (
+          {atEnd && data?.status === 'partial' && (
             <div className={styles.partial}>
               <p role="status">{reason ?? text.partial}</p>
               {phase === 'ready' && providerPending && retry}
@@ -174,10 +207,15 @@ export function StockTechnicalPanel({ stockCode, data, phase, onRetry, language 
             labels={{ price: `${stockCode} ${text.chart}`, volume: text.volume, squeeze: text.squeeze, tsi: text.tsi, rsi: text.rsi }}
           />
 
-          {bars.length > 1 && <div className={styles.dateControl}>
+          {timeline.length > 1 && <div className={styles.dateControl}>
+            <button type="button" className={styles.playback} data-testid="stock-technical-playback" disabled={!canPlay} onClick={togglePlayback}>
+              <PlaybackIcon size={15} aria-hidden="true" />{playing ? text.pause : replay ? text.replay : text.play}
+            </button>
             <label htmlFor={`${id}-date`}>{text.selectDate}</label>
-            <input id={`${id}-date`} type="range" min={0} max={bars.length - 1} value={selectedIndex}
+            <input id={`${id}-date`} type="range" min={0} max={timeline.length - 1} value={selectedIndex}
               aria-valuetext={`${labelDate(selected.date)}, ${text.close} ${formatPrice(selected.close)}`}
+              onPointerDown={() => selectDate(selected.date)}
+              onKeyDown={(event) => { if (DATE_NAVIGATION_KEYS.has(event.key)) selectDate(selected.date); }}
               onChange={(event) => selectBar(event.target.valueAsNumber)} />
           </div>}
           <div className={styles.readout} role="group" aria-label={text.values}>
@@ -220,7 +258,7 @@ export function StockTechnicalPanel({ stockCode, data, phase, onRetry, language 
             <h4>{text.recent}</h4>
             <ul>
               {recentEvents.map((event) => <li key={`${event.date}-${event.type}`}>
-                <button type="button" onClick={() => setChosenDate(event.date)}>
+                <button type="button" onClick={() => selectDate(event.date)}>
                   <time dateTime={event.date}>{axisDateFormatter.format(dayTimestamp(event.date))}</time>
                   <span>{text[event.type]}</span><strong data-direction={event.direction}>{text[event.direction]}</strong>
                 </button>

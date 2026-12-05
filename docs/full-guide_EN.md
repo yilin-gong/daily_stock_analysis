@@ -1567,6 +1567,8 @@ The portfolio shows sector P&L in the selected account scope’s reporting curre
 
 Open **Candlestick chart** beside the symbol in a saved stock report to inspect daily OHLC, volume, and signals for that report. Only completed sessions through the report cutoff are eligible. The panel labels historical reconstructions and their source, restarts indicators across missing sessions, and shows when more observations are required.
 
+Use **Play** to advance one trading session at a time. Candles, volume, indicator readings and signal markers update together. Pause or scrub the date to examine a session, or switch indicator groups during playback.
+
 - **Volume SuperTrend AI (Expo)** uses Zeiierman’s volume-weighted price baseline, a 10-session ATR and a 2.5 multiplier. Its weighted nearest-neighbor classifier uses three neighbors and ten samples. The chart distinguishes band-direction changes, classifier states and confirmed turns. The classifier needs at least 118 consecutive valid candles.
 - **Squeeze and momentum** compares 20-session Bollinger Bands (2 standard deviations) and Keltner Channels (1.5 times the mean true range) alongside 20-session linear regression momentum. A release can be followed by a move in either direction.
 - **TSI and RSI** uses double smoothing over 25 and 5 sessions, a 14-session TSI signal line, and 14-session Wilder RSI. TSI is centered on zero and RSI runs from 0 to 100.
