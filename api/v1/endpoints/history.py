@@ -718,7 +718,7 @@ def get_history_technical_chart(
     record_id: int = Path(..., gt=0, description="已保存报告的数值主键"),
     limit: int = Query(DEFAULT_VISIBLE_BARS, ge=MIN_VISIBLE_BARS, le=MAX_VISIBLE_BARS),
     interval: ReportTechnicalChartInterval = Query("1d", description="日线 1d、常规交易时段小时线 1h 或所选时段 5m"),
-    session: ReportTechnicalChartSession = Query("regular", description="5m 图使用的美股交易时段"),
+    session: ReportTechnicalChartSession = Query("regular", description="5m 图使用的美股交易时段，all 返回盘前、常规盘和盘后"),
     db_manager: DatabaseManager = Depends(get_database_manager),
 ) -> ReportTechnicalChart:
     payload = load_report_technical_chart(

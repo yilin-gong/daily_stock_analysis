@@ -2,16 +2,14 @@ import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { historyApi } from '../../../api/history';
 import type { ReportMeta } from '../../../types/analysis';
-import type { StockTechnicalChartData, StockTechnicalChartLoadPhase } from '../../../types/stockTechnicalChart';
+import type { StockTechnicalChartData } from '../../../types/stockTechnicalChart';
 import { ReportTechnicalChart } from '../ReportTechnicalChart';
+import type { StockTechnicalPanelProps } from '../StockTechnicalPanel';
 
 vi.mock('../../../api/history', () => ({ historyApi: { getTechnicalChart: vi.fn() } }));
-vi.mock('../StockTechnicalPanel', () => ({
-  StockTechnicalPanel: ({ data, phase, onRetry }: {
-    data: StockTechnicalChartData | null;
-    phase: StockTechnicalChartLoadPhase;
-    onRetry: () => void;
-  }) => (
+vi.mock('../StockTechnicalPanel', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../StockTechnicalPanel')>(),
+  StockTechnicalPanel: ({ data, phase, onRetry }: Pick<StockTechnicalPanelProps, 'data' | 'phase' | 'onRetry'>) => (
     <>
       <output>{phase === 'ready' ? `${data?.reportId} ${data?.market} ${data?.bars[0]?.close}` : phase}</output>
       {phase === 'error' || (phase === 'ready' && data?.status !== 'available') ? (

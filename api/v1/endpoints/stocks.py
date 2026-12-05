@@ -31,7 +31,10 @@ from api.v1.schemas.stocks import (
     StockProfileResponse,
     StockQuote,
 )
-from api.v1.schemas.history import ReportTechnicalChartSession, StockSessionChart, WatchlistRequest, WatchlistResponse
+from api.v1.schemas.history import (
+    ReportTechnicalChartSession, StockSessionChart, WatchlistRequest, WatchlistResponse,
+    WatchlistTechnicalChart, WatchlistTechnicalChartInterval,
+)
 from api.v1.schemas.common import ErrorResponse
 from src.config import Config
 from src.core.trading_calendar import get_market_now
@@ -45,6 +48,7 @@ from src.services.import_parser import (
     parse_import_from_bytes,
     parse_import_from_text,
 )
+from src.services.report_technical_chart import DEFAULT_VISIBLE_BARS, MAX_VISIBLE_BARS, MIN_VISIBLE_BARS, load_watchlist_technical_chart
 from src.services.stock_service import StockService
 from src.services.stock_profile_service import InvalidStockProfileCode, StockProfileService
 from src.services.run_diagnostics import sanitize_diagnostic_text
@@ -333,11 +337,21 @@ def get_watchlist_quotes(service: SystemConfigService = Depends(get_system_confi
     return read_watchlist_quotes(_read_watchlist_codes(service))
 
 
+@router.get("/watchlist/technical-chart", response_model=WatchlistTechnicalChart, summary="获取自选美股的日线或小时线与技术指标")
+def get_watchlist_technical_chart(
+    code: str = Query(..., min_length=1, max_length=32),
+    interval: WatchlistTechnicalChartInterval = Query("1d", description="日线 1d 或常规交易时段小时线 1h"),
+    limit: int = Query(DEFAULT_VISIBLE_BARS, ge=MIN_VISIBLE_BARS, le=MAX_VISIBLE_BARS),
+    db_manager: DatabaseManager = Depends(get_database_manager),
+) -> WatchlistTechnicalChart:
+    return WatchlistTechnicalChart.model_validate(load_watchlist_technical_chart(db_manager, code, interval=interval, limit=limit))
+
+
 @router.get("/watchlist/session-chart", response_model=StockSessionChart, summary="获取美股所选时段的 5 分钟行情")
 def get_watchlist_session_chart(
     code: str = Query(..., min_length=1, max_length=32),
-    session: ReportTechnicalChartSession = Query("regular"),
-    session_date: date | None = Query(None, description="美东交易日期，默认纽约今日"),
+    session: ReportTechnicalChartSession = Query("regular", description="all 返回盘前、常规盘和盘后"),
+    session_date: date | None = Query(None, description="美东交易日期；all 默认最近交易日，其余默认纽约今日"),
     db_manager: DatabaseManager = Depends(get_database_manager),
 ) -> StockSessionChart:
     from src.services.us_session_chart import load_stock_session_chart

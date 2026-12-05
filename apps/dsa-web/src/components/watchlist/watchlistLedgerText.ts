@@ -1,8 +1,8 @@
 export const WATCHLIST_LEDGER_TEXT = {
   zh: {
     delayed: '延迟', fiveMinuteClose: '5 分钟收盘',
-    session: '交易时段', sessions: { pre: '盘前', regular: '常规', post: '盘后' },
-    chart: '看K线', chartFor: (code: string) => `${code} 看K线`,
+    session: '报价时段', sessions: { pre: '盘前', regular: '常规', post: '盘后' },
+    chart: 'K 线', chartFor: (code: string) => `查看 ${code} K 线`,
     sessionQuote: '时段报价 / 涨跌', sessionMissing: '暂无该时段报价',
     preChange: '盘前涨跌幅相对上一交易日常规收盘价。',
     postChange: '盘后涨跌幅相对当日常规收盘价。',
@@ -42,8 +42,8 @@ export const WATCHLIST_LEDGER_TEXT = {
   },
   en: {
     delayed: 'Delayed', fiveMinuteClose: '5-minute close',
-    session: 'Trading session', sessions: { pre: 'Pre-market', regular: 'Regular', post: 'After hours' },
-    chart: 'Chart', chartFor: (code: string) => `View ${code} chart`,
+    session: 'Quote session', sessions: { pre: 'Pre-market', regular: 'Regular', post: 'After hours' },
+    chart: 'Chart', chartFor: (code: string) => `View ${code} candlestick chart`,
     sessionQuote: 'Session price / change', sessionMissing: 'No quote for this session',
     preChange: 'Pre-market change is measured from the previous regular close.',
     postChange: 'After-hours change is measured from the same day’s regular close.',

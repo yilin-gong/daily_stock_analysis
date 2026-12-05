@@ -455,6 +455,28 @@ def _resolve(
         return previous, False
 
 
+def _hourly_result(code: str) -> dict[str, Any]:
+    return {
+        "stock_code": code, "market": None, "as_of_at": None, "as_of_session": None,
+        "status": "unavailable", "reason": "unsupported_asset", "source": None, "price_basis": None,
+        "data_mode": None, "price_cache": None, "provider_fetched_at": None,
+        "interval": "1h", "session_timezone": _ET.key, "bars": [], "warmup_bars": [], "expected_timestamps": [],
+    }
+
+
+def load_watchlist_hourly_chart(
+    db_manager: DatabaseManager, code: str, *, limit: int = HOURLY_DEFAULT_BARS, now: datetime,
+) -> dict[str, Any]:
+    """Read the current regular-session hourly window via the shared archive and cache."""
+    result = _hourly_result(code)
+    identity = _identity(code, None)
+    if identity is None or identity.market != "us" or (symbol := alpaca_volume_symbol(identity.refill_code)) is None:
+        return result
+    result.update(stock_code=symbol, market="us")
+    slots = _slots(now - _PUBLICATION_DELAY)
+    return _hourly_window_result(db_manager, symbol, slots, now, limit, result)
+
+
 def load_report_hourly_chart(
     report_id: int, *, db_manager: DatabaseManager, limit: int = HOURLY_DEFAULT_BARS, now: datetime | None = None,
 ) -> dict[str, Any] | None:
@@ -462,12 +484,7 @@ def load_report_hourly_chart(
     record = db_manager.get_analysis_history_by_id(report_id)
     if record is None:
         return None
-    result = {
-        "report_id": report_id, "stock_code": record.code, "market": None, "report_at": None,
-        "as_of_at": None, "as_of_session": None, "status": "unavailable", "reason": "unsupported_asset",
-        "source": None, "price_basis": None, "data_mode": None, "price_cache": None, "provider_fetched_at": None,
-        "interval": "1h", "session_timezone": _ET.key, "bars": [], "warmup_bars": [], "expected_timestamps": [],
-    }
+    result = {**_hourly_result(record.code), "report_id": report_id, "report_at": None}
     code = record.code
     context = _mapping(record.context_snapshot)
     if not isinstance(code, str) or code.upper() == "MARKET" or "market_review" in (record.report_type, context.get("report_kind")):
@@ -491,7 +508,13 @@ def load_report_hourly_chart(
         return {**result, "reason": "missing_report_time"}
     report_at = min(known)
     result["report_at"] = report_at.isoformat()
-    slots = _slots(report_at)
+    return _hourly_window_result(db_manager, symbol, _slots(report_at), stamp, limit, result)
+
+
+def _hourly_window_result(
+    db_manager: DatabaseManager, symbol: str, slots: tuple[_Slot, ...], stamp: datetime,
+    limit: int, result: dict[str, Any],
+) -> dict[str, Any]:
     if not slots:
         return {**result, "reason": "calendar_unavailable"}
     result.update(as_of_at=slots[-1].end.isoformat(), as_of_session=slots[-1].start.date().isoformat())

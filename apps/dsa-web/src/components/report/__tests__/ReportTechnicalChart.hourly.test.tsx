@@ -1,6 +1,7 @@
 import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { historyApi } from '../../../api/history';
+import type { ReportSessionChartData } from '../../../api/watchlistSessionChart';
 import type { ReportMeta } from '../../../types/analysis';
 import type { StockTechnicalBar, StockTechnicalChartData } from '../../../types/stockTechnicalChart';
 import { ReportTechnicalChart } from '../ReportTechnicalChart';
@@ -57,6 +58,23 @@ const hourly: StockTechnicalChartData = {
   },
 };
 
+const fullDay: ReportSessionChartData = {
+  reportId: 71, reportAt: time('13:15'), stockCode: 'AAPL', market: 'us', interval: '5m', marketSession: 'all',
+  sessionDate: day, sessionStartsAt: time('04:00'), sessionEndsAt: time('17:00'), asOfAt: time('13:15'),
+  sessionTimezone: 'America/New_York', status: 'available', reason: null, source: 'Yahoo Finance', priceBasis: 'provider_adjusted',
+  bars: [
+    { ...candle(day, 105), marketSession: 'pre', timestamp: time('04:00'), endedAt: time('04:05') },
+    { ...candle(day, 108), marketSession: 'regular', timestamp: time('09:30'), endedAt: time('09:35') },
+    { ...candle(day, 110), marketSession: 'post', timestamp: time('13:00'), endedAt: time('13:05') },
+  ],
+  segments: ([
+    ['pre', '04:00', '09:30', '09:30'], ['regular', '09:30', '13:00', '13:00'], ['post', '13:00', '17:00', '13:15'],
+  ] as const).map(([marketSession, start, end, through]) => ({
+    marketSession, sessionStartsAt: time(start), sessionEndsAt: time(end), asOfAt: time(through),
+    status: 'available', reason: null, source: 'Yahoo Finance', priceBasis: 'provider_adjusted',
+  })),
+};
+
 const candles = () => screen.getByTestId('stock-technical-chart').querySelectorAll('[data-candle-date]');
 const hourReadout = () => within(screen.getByTestId('stock-technical-readout'));
 
@@ -71,39 +89,77 @@ describe('hourly report technical chart', () => {
   });
   afterEach(() => vi.useRealTimers());
 
-  it('opens a report’s fixed 5-minute sessions and excludes candles after the archived observation', async () => {
-    request.mockResolvedValue(daily);
-    sessionRequest.mockResolvedValueOnce({
-      reportId: 71, reportAt: time('13:15'), stockCode: 'AAPL', market: 'us', interval: '5m', marketSession: 'post',
-      sessionDate: day, sessionStartsAt: time('13:00'), sessionEndsAt: time('17:00'), asOfAt: time('13:15'),
-      sessionTimezone: 'America/New_York', status: 'available', reason: null, source: 'Yahoo Finance', priceBasis: 'provider_adjusted',
-      bars: [
-        { ...candle(day, 110), timestamp: time('13:00'), endedAt: time('13:05') },
-        { ...candle(day, 500), timestamp: time('13:15'), endedAt: time('13:20') },
-      ],
-    }).mockResolvedValueOnce({
-      reportId: 71, reportAt: time('13:15'), stockCode: 'AAPL', market: 'us', interval: '5m', marketSession: 'pre',
-      sessionDate: day, sessionStartsAt: time('04:00'), sessionEndsAt: time('09:30'), asOfAt: time('09:30'),
-      sessionTimezone: 'America/New_York', status: 'available', reason: null, source: 'Yahoo Finance', priceBasis: 'provider_adjusted',
-      bars: [{ ...candle(day, 105), timestamp: time('04:00'), endedAt: time('04:05') }],
+  it('uses one 5-minute period for all phases and excludes candles after the archived observation', async () => {
+    request.mockResolvedValueOnce(daily).mockResolvedValueOnce(hourly);
+    sessionRequest.mockResolvedValue({
+      ...fullDay,
+      bars: [...fullDay.bars, {
+        ...candle(day, 500), marketSession: 'post', timestamp: time('13:15'), endedAt: time('13:20'),
+      }],
     });
     render(<ReportTechnicalChart meta={meta} />);
     openChart();
-    fireEvent.click(screen.getByRole('button', { name: '5 分钟时段' }));
+    await screen.findByTestId('stock-technical-chart');
+    const periods = screen.getByRole('group', { name: 'K线周期' });
+    expect(within(periods).getAllByRole('button').map((button) => button.textContent)).toEqual(['日线', '1小时', '5分钟']);
+    const fiveMinutes = within(periods).getByRole('button', { name: '5分钟' });
+    fireEvent.click(fiveMinutes);
     const panel = await screen.findByTestId('report-session-chart');
     const plot = await within(panel).findByTestId('stock-technical-chart');
+    expect(fiveMinutes).toHaveAttribute('aria-pressed', 'true');
     expect(plot).toHaveAttribute('data-chart-interval', '5m');
-    expect(sessionRequest).toHaveBeenNthCalledWith(1, 71, 'post', expect.any(AbortSignal));
-    expect(candles()).toHaveLength(1);
-    expect(candles()[0]).toHaveAttribute('data-candle-ended-at', time('13:05'));
+    expect(sessionRequest).toHaveBeenCalledExactlyOnceWith(71, 'all', expect.any(AbortSignal));
+    expect([...candles()].map((node) => node.getAttribute('data-candle-session'))).toEqual(['pre', 'regular', 'post']);
+    expect(candles()[2]).toHaveAttribute('data-candle-ended-at', time('13:05'));
     expect(within(panel).getByText(/报告观测时间/)).toHaveTextContent('报告观测时间 13:15 美东');
     expect(within(panel).queryByLabelText('交易日期（美东）')).not.toBeInTheDocument();
+    expect(within(panel).queryByRole('button', { name: /^(盘前|常规|盘后)$/ })).not.toBeInTheDocument();
+    expect(within(panel).queryByRole('combobox')).not.toBeInTheDocument();
 
-    fireEvent.click(within(panel).getByRole('button', { name: '盘前' }));
-    expect(await within(panel).findByText('04:00–04:05 美东', { selector: 'time' })).toBeVisible();
-    expect(sessionRequest).toHaveBeenNthCalledWith(2, 71, 'pre', expect.any(AbortSignal));
-    fireEvent.click(screen.getByRole('button', { name: '日线 / 小时线' }));
-    expect(await screen.findByRole('button', { name: '1小时' })).toBeVisible();
+    fireEvent.click(within(periods).getByRole('button', { name: '1小时' }));
+    expect(await screen.findByTestId('stock-technical-chart')).toHaveAttribute('data-chart-interval', '1h');
+    expect(hourReadout().getByText(/12:30–13:00 美东/)).toBeVisible();
+    fireEvent.click(within(periods).getByRole('button', { name: '日线' }));
+    expect((await screen.findByTestId('stock-technical-chart'))).toHaveAttribute('data-chart-interval', '1d');
+    expect(request).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(['transport error', 'mismatched report'] as const)(
+    'retains scoped partial 5-minute data after a background %s', async (failure) => {
+      vi.useFakeTimers();
+      request.mockResolvedValue(daily);
+      sessionRequest.mockResolvedValueOnce({ ...fullDay, status: 'partial', reason: 'provider_pending' });
+      if (failure === 'transport error') sessionRequest.mockRejectedValueOnce(new Error('503'));
+      else sessionRequest.mockResolvedValueOnce({ ...fullDay, reportId: 72 });
+      render(<ReportTechnicalChart meta={meta} />);
+      await act(async () => openChart());
+      await act(async () => fireEvent.click(screen.getByRole('button', { name: '5分钟' })));
+      expect(candles()).toHaveLength(3);
+      await act(async () => vi.advanceTimersByTimeAsync(1_000));
+      expect(sessionRequest).toHaveBeenCalledTimes(2);
+      expect(candles()).toHaveLength(3);
+      expect(screen.getByText('正在读取当天的 5 分钟行情。')).toBeVisible();
+    },
+  );
+
+  it.each([
+    [time('13:20'), 4],
+    ['2026-12-04T13:20:00-05:00', 3],
+  ])('bounds pending rechecks at %s', async (now, expectedCalls) => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(now));
+    request.mockResolvedValue(daily);
+    sessionRequest.mockResolvedValue({ ...fullDay, status: 'partial', reason: 'provider_pending' });
+    render(<ReportTechnicalChart meta={meta} />);
+    await act(async () => openChart());
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: '5分钟' })));
+    expect(candles()).toHaveLength(3);
+    await act(async () => vi.advanceTimersByTimeAsync(15_999));
+    expect(sessionRequest).toHaveBeenCalledTimes(3);
+    await act(async () => vi.advanceTimersByTimeAsync(501));
+    expect(sessionRequest).toHaveBeenCalledTimes(expectedCalls);
+    await act(async () => vi.advanceTimersByTimeAsync(60_000));
+    expect(sessionRequest).toHaveBeenCalledTimes(expectedCalls);
   });
 
   it('preserves same-day hours, aligned indicators and playback scope while caching both intervals', async () => {

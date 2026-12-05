@@ -6,7 +6,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-from src.services import report_hourly_chart as hourly, us_chart_archive as archive
+from src.services import report_hourly_chart as hourly, report_technical_chart as technical, us_chart_archive as archive
 from src.services.report_chart_price_cache import CachedChartPrices, claim_chart_prices, finish_chart_prices
 from src.storage import DatabaseManager, ReportChartPriceWindow
 
@@ -118,3 +118,66 @@ def test_cached_edition_retains_reported_unadjusted_basis_without_stitching(stor
     key = hourly._cache_key("AAPL", _SLOTS)
     restored = hourly._cached(CachedChartPrices(hourly._encode(selected, key), _FIRST.timestamp(), None), key, _SLOTS)
     assert restored.price_basis == "unadjusted" and restored.bars == selected.bars
+
+
+def test_watchlist_technical_chart_http_uses_completed_archives_without_a_report(storage, monkeypatch):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from api.deps import get_database_manager
+    from api.v1.endpoints import stocks
+
+    db, _ = storage
+    at = datetime(2026, 11, 27, 13, 40, tzinfo=_ET)  # Black Friday: 13:00 close.
+    anchor = technical._anchor("us", at - timedelta(minutes=30), None)
+    raw_day_candles = [
+        (day, {"open": 100 + i, "high": 103 + i, "low": 99 + i, "close": 101 + i, "volume": 600 + i})
+        for i, day in enumerate(anchor.sessions)
+    ]
+    days = archive.daily_chart_archive_bars(raw_day_candles, source="Yahoo Finance", adjustment="split_dividend", fetched_at=at)
+    slots = hourly._slots(at - timedelta(minutes=16))
+    hours = tuple(_bar(slot, at, value=200 + i) for i, slot in enumerate(slots))
+    assert archive.save_us_chart_bars(db, "1d", {"AAPL": days})
+    assert archive.save_us_chart_bars(db, "1h", {"AAPL": hours})
+
+    fetches = []
+
+    def reject_provider(*args, **kwargs):
+        fetches.append((args, kwargs))
+        raise AssertionError("complete saved watchlist charts should not fetch from an upstream provider")
+
+    monkeypatch.setattr(technical, "_provider_window", reject_provider)
+    monkeypatch.setattr(hourly, "_download", reject_provider)
+    monkeypatch.setattr(
+        stocks, "load_watchlist_technical_chart",
+        lambda *a, **kw: technical.load_watchlist_technical_chart(*a, now=at, **kw),
+    )
+    app = FastAPI()
+    app.include_router(stocks.router, prefix="/api/v1/stocks")
+    app.dependency_overrides[get_database_manager] = lambda: db
+    route = "/api/v1/stocks/watchlist/technical-chart"
+    with TestClient(app) as client:
+        day = client.get(route, params={"code": "AAPL.US"})
+        hour = client.get(route, params={"code": "AAPL", "interval": "1h", "limit": 20})
+        unknown = client.get(route, params={"code": "0700.HK", "interval": "1h"})
+        assert client.get(route, params={"code": "AAPL", "interval": "5m"}).status_code == 422
+        assert client.get(route, params={"code": "AAPL", "limit": 1}).status_code == 422
+
+    assert day.status_code == hour.status_code == unknown.status_code == 200
+    day, hour, unknown = day.json(), hour.json(), unknown.json()
+    for payload in (day, hour):
+        assert payload["stock_code"] == "AAPL" and payload["market"] == "us"
+        assert payload["source"] == "Yahoo Finance" and payload["price_cache"] == "reused"
+        assert payload["as_of_session"] == "2026-11-27"
+        assert "report_id" not in payload and "report_at" not in payload and "warmup_bars" not in payload
+        assert payload["indicators"]["ema"]["periods"] == [20, 50]
+        assert payload["bars"][-1]["ema50"] is not None
+    assert day["interval"] == "1d" and len(day["bars"]) == 60
+    assert day["bars"][-1]["date"] == day["as_of_session"]
+    assert hour["interval"] == "1h" and len(hour["bars"]) == 20
+    assert hour["as_of_at"] == "2026-11-27T13:00:00-05:00"
+    assert hour["bars"][-1]["timestamp"] == "2026-11-27T12:30:00-05:00"
+    assert hour["bars"][-1]["ended_at"] == hour["as_of_at"] and hour["bars"][-1]["shortened"]
+    assert hour["momentum_indicators"]["points"][-1]["timestamp"] == hour["bars"][-1]["timestamp"]
+    assert unknown["reason"] == "unsupported_asset" and unknown["bars"] == []
+    assert fetches == []

@@ -71,6 +71,22 @@ def _provider(calls, *, skip=(), volume=5):
     return fetch
 
 
+def _day_provider(calls, *, alternate_phase=None):
+    def fetch(symbol, *, sessions, now, provider_order):
+        assert provider_order[0] == "yfinance"
+        calls.append((symbol, tuple(session.phase for session in sessions)))
+        prices = _provider([])
+        result = {}
+        for session in sessions:
+            frame = prices([symbol], session=session, now=now, interval_minutes=5, provider_order=provider_order)[symbol]
+            if session.phase == alternate_phase:
+                frame.source = "alpaca_sip_delayed"
+            result[session.phase] = frame
+        return result
+
+    return fetch
+
+
 def test_same_session_cache_is_shared_across_report_live_route_and_restart(db, monkeypatch):
     calls = []
     monkeypatch.setattr(charts.extended, "fetch_watchlist_session_bars", _provider(calls))
@@ -241,6 +257,148 @@ def test_actual_routes_validate_session_query_and_keep_report_identifier(db, mon
     assert "report_id" not in live.json()
     assert report.json()["report_id"] == record
     assert report.json()["bars"] == live.json()["bars"][:6]
+
+
+@pytest.mark.parametrize(("day", "count", "end"), [(DAY, 192, "20:00"), (date(2026, 11, 27), 156, "17:00")])
+def test_full_day_returns_three_ordered_windows_and_reuses_individual_phase_cache(db, monkeypatch, day, count, end):
+    grouped_calls, single_calls = [], []
+    monkeypatch.setattr(charts.extended, "fetch_watchlist_day_bars", _day_provider(grouped_calls))
+    monkeypatch.setattr(charts.extended, "fetch_watchlist_session_bars", _provider(single_calls))
+    payload = charts.load_stock_session_chart(db, "AAPL", session="all", session_date=day, now=NOW)
+    assert payload["market_session"] == "all"
+    assert payload["session_starts_at"] == f"{day}T04:00:00-05:00"
+    assert payload["session_ends_at"] == f"{day}T{end}:00-05:00"
+    assert payload["as_of_at"] == payload["session_ends_at"]
+    assert [segment["market_session"] for segment in payload["segments"]] == ["pre", "regular", "post"]
+    assert all(segment["status"] == "available" for segment in payload["segments"])
+    assert len(payload["bars"]) == len({bar["timestamp"] for bar in payload["bars"]}) == count
+    assert [bar["timestamp"] for bar in payload["bars"]] == sorted(bar["timestamp"] for bar in payload["bars"])
+    assert not any(bar["session_break"] for bar in payload["bars"])
+    assert payload["source"] == "Yahoo Finance"
+    assert payload["mixed_price_basis"] is False
+    assert grouped_calls == [("AAPL", ("premarket", "regular", "postmarket"))]
+
+    DatabaseManager.reset_instance()
+    reloaded = DatabaseManager.get_instance()
+    single = charts.load_stock_session_chart(reloaded, "AAPL.US", session="post", session_date=day, now=NOW)
+    assert single["price_cache"] == "reused"
+    assert len(single["bars"]) == 48
+    assert not single_calls
+
+
+def test_full_day_report_api_excludes_later_bars_and_never_requests_a_future_phase(db, monkeypatch):
+    calls = []
+    monkeypatch.setattr(charts.extended, "fetch_watchlist_day_bars", _day_provider(calls))
+    monkeypatch.setattr(charts.extended, "fetch_watchlist_session_bars", _provider([]))
+    monkeypatch.setattr(charts, "_now", lambda: NOW)
+    app = FastAPI()
+    app.include_router(history.router, prefix="/api/v1/history")
+    app.include_router(stocks.router, prefix="/api/v1/stocks")
+    app.dependency_overrides[get_database_manager] = lambda: db
+    record = _record(db, _stamp(12, 7))
+    with TestClient(app) as client:
+        report = client.get(f"/api/v1/history/{record}/technical-chart", params={"interval": "5m", "session": "all"})
+        assert report.status_code == 200
+        body = report.json()
+        assert body["report_id"] == record
+        assert body["market_session"] == "all"
+        assert body["status"] == "available"
+        assert body["as_of_at"] == "2026-12-04T12:05:00-05:00"
+        assert body["bars"][-1]["ended_at"] == body["as_of_at"]
+        assert all(bar["market_session"] != "post" for bar in body["bars"])
+        assert body["segments"][-1]["reason"] == "session_not_started"
+        assert body["segments"][-1]["as_of_at"] is None
+        assert calls == [("AAPL", ("premarket", "regular"))]
+        weekend = client.get("/api/v1/stocks/watchlist/session-chart", params={"code": "AAPL", "session": "all", "session_date": "2026-12-05"})
+        assert weekend.json()["reason"] == "non_trading_day"
+        undated = client.get("/api/v1/stocks/watchlist/session-chart", params={"code": "AAPL", "session": "all"})
+        assert undated.status_code == 200
+        assert undated.json()["session_date"] == str(DAY)
+        assert undated.json()["bars"][-1]["market_session"] == "post"
+
+
+def test_full_day_keeps_complete_pre_market_visible_while_regular_refresh_is_pending(db, monkeypatch):
+    calls = []
+    monkeypatch.setattr(charts.extended, "fetch_watchlist_session_bars", _provider(calls))
+    charts.load_stock_session_chart(db, "AAPL", session="pre", now=_stamp(9, 31))
+    started, released = Event(), Event()
+    delegate = _provider(calls)
+
+    def slow(*args, **kwargs):
+        started.set()
+        return delegate(*args, **kwargs) if released.wait(3) else {}
+
+    monkeypatch.setattr(charts, "_DAY_WAIT_SECONDS", .02)
+    monkeypatch.setattr(charts.extended, "fetch_watchlist_session_bars", slow)
+    try:
+        pending = charts.load_stock_session_chart(db, "AAPL", session="all", now=_stamp(10, 6))
+        assert started.wait(2)
+        assert pending["reason"] == "provider_pending"
+        assert pending["segments"][0]["status"] == "available"
+        assert len(pending["bars"]) == 66
+        assert pending["segments"][1]["reason"] == "provider_pending"
+        assert pending["segments"][2]["reason"] == "session_not_started"
+        assert charts.load_stock_session_chart(db, "AAPL", session="all", now=_stamp(10, 6))["reason"] == "provider_pending"
+    finally:
+        released.set()
+    with charts._LOCK:
+        future, = list(charts._JOBS.values())
+    future.result(timeout=3)
+    ready = charts.load_stock_session_chart(db, "AAPL", session="all", now=_stamp(10, 6))
+    assert ready["status"] == "available"
+    assert ready["bars"][-1]["market_session"] == "regular"
+    assert [call[1] for call in calls] == ["premarket", "regular"]
+
+
+def test_full_day_labels_mixed_adjustment_and_never_connects_the_two_scales(db, monkeypatch):
+    monkeypatch.setattr(charts.extended, "fetch_watchlist_day_bars", _day_provider([], alternate_phase="postmarket"))
+    complete = charts.load_stock_session_chart(db, "AAPL", session="all", now=NOW)
+    assert complete["mixed_price_basis"] is True
+    assert complete["source"] is complete["price_basis"] is None
+    assert [segment["price_basis"] for segment in complete["segments"]] == ["provider_adjusted", "provider_adjusted", "unadjusted"]
+    first_post = next(bar for bar in complete["bars"] if bar["market_session"] == "post")
+    assert first_post["timestamp"] == "2026-12-04T16:00:00-05:00"
+    assert first_post["session_break"]
+
+
+def test_full_day_database_lease_prevents_a_concurrent_phase_worker_from_refetching(db, monkeypatch, request):
+    started, released = Event(), Event()
+    calls = []
+    provider = _day_provider(calls)
+
+    def slow(*args, **kwargs):
+        started.set()
+        if not released.wait(15):
+            pytest.fail("The test did not release its chart provider")
+        return provider(*args, **kwargs)
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("A different handler already holds the symbol and date lease")
+
+    monkeypatch.setattr(charts, "_DAY_WAIT_SECONDS", .02)
+    monkeypatch.setattr(charts.extended, "fetch_watchlist_day_bars", slow)
+    monkeypatch.setattr(charts.extended, "fetch_watchlist_session_bars", unexpected)
+    try:
+        first = charts.load_stock_session_chart(db, "AAPL", session="all", session_date=DAY, now=NOW)
+        assert started.wait(5)
+        assert first["reason"] == "provider_pending"
+        with charts._LOCK:
+            owner = charts._JOBS[(db, "AAPL", DAY)]
+        # A second engine models another process without disposing the
+        # first worker's engine while it is about to publish the cache.
+        peer = object.__new__(DatabaseManager)
+        peer._initialize_database(db._db_url, is_candidate=True)
+        request.addfinalizer(peer._engine.dispose)
+        assert peer is not db
+        second = charts.load_stock_session_chart(peer, "AAPL", session="post", session_date=DAY, now=NOW)
+        assert second["reason"] == "provider_pending"
+    finally:
+        released.set()
+    edition, pending = owner.result(timeout=10)["postmarket"]
+    assert edition and len(edition.bars) == 48 and not pending
+    ready = charts.load_stock_session_chart(peer, "AAPL", session="post", session_date=DAY, now=NOW)
+    assert ready.get("price_cache") == "reused", ready
+    assert len(calls) == 1
 
 
 def test_provider_pending_does_not_duplicate_or_discard_shared_fetch(db, monkeypatch):

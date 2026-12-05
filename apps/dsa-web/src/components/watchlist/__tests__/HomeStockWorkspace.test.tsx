@@ -2,6 +2,8 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { earningsCalendarApi } from '../../../api/earningsCalendar';
 import { watchlistQuotesApi } from '../../../api/watchlistQuotes';
+import { watchlistSessionChartApi } from '../../../api/watchlistSessionChart';
+import { watchlistTechnicalChartApi } from '../../../api/watchlistTechnicalChart';
 import { UiLanguageProvider } from '../../../contexts/UiLanguageContext';
 import { UI_LANGUAGE_STORAGE_KEY } from '../../../utils/uiLanguage';
 import { HomeStockWorkspace } from '../HomeStockWorkspace';
@@ -14,6 +16,8 @@ vi.mock('../../../api/watchlistQuotes', () => ({
 vi.mock('../../../api/earningsCalendar', () => ({
   earningsCalendarApi: { getSnapshot: vi.fn() },
 }));
+vi.mock('../../../api/watchlistSessionChart', () => ({ watchlistSessionChartApi: { getChart: vi.fn() } }));
+vi.mock('../../../api/watchlistTechnicalChart', () => ({ watchlistTechnicalChartApi: { getChart: vi.fn() } }));
 
 const WATCHLIST_SORT_STORAGE_KEY = 'dsa.watchlist.sort';
 
@@ -98,6 +102,8 @@ describe('HomeStockWorkspace', () => {
     vi.mocked(watchlistQuotesApi.getSnapshot).mockImplementation(() => new Promise(() => undefined));
     vi.mocked(earningsCalendarApi.getSnapshot).mockReset();
     vi.mocked(earningsCalendarApi.getSnapshot).mockImplementation(() => new Promise(() => undefined));
+    vi.mocked(watchlistTechnicalChartApi.getChart).mockReset().mockImplementation(() => new Promise(() => undefined));
+    vi.mocked(watchlistSessionChartApi.getChart).mockReset().mockImplementation(() => new Promise(() => undefined));
   });
 
   afterEach(() => window.localStorage.removeItem(WATCHLIST_SORT_STORAGE_KEY));
@@ -357,7 +363,15 @@ describe('HomeStockWorkspace', () => {
     expect(renderedWatchlistOrder()).toEqual(['NVDA', 'AAPL']);
     expect(screen.getByText('$140.00')).toBeVisible();
     expect(within(screen.getByTestId('watchlist-row-AAPL')).queryByText('0.00%')).not.toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'View NVDA chart' })).toBeEnabled();
+    const openChart = screen.getByRole('button', { name: 'View NVDA candlestick chart' });
+    expect(openChart).toHaveAttribute('aria-haspopup', 'dialog');
+    fireEvent.click(openChart);
+    const dialog = screen.getByRole('dialog', { name: 'Candlestick chart · NVDA' });
+    expect(watchlistTechnicalChartApi.getChart).toHaveBeenLastCalledWith('NVDA', '1d', expect.any(AbortSignal));
+    fireEvent.click(within(dialog).getByRole('button', { name: '5 minutes' }));
+    expect(watchlistSessionChartApi.getChart).toHaveBeenLastCalledWith('NVDA', null, 'all', expect.any(AbortSignal));
+    fireEvent.keyDown(dialog, { key: 'Escape' });
+    expect(screen.getByRole('button', { name: 'After hours' })).toHaveAttribute('aria-pressed', 'true');
     expect(watchlistQuotesApi.getSnapshot).toHaveBeenCalledOnce();
   });
 

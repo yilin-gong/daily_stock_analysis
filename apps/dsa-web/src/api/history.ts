@@ -12,7 +12,7 @@ import type {
 } from '../types/analysis';
 import type { RunFlowSnapshot } from '../types/runFlow';
 import type { StockTechnicalChartData, StockTechnicalInterval } from '../types/stockTechnicalChart';
-import type { ReportSessionChartData, WatchlistMarketSession } from './watchlistSessionChart';
+import type { CandleMarketSession, ReportSessionChartData } from './watchlistSessionChart';
 
 // ============ API 接口 ============
 
@@ -77,7 +77,7 @@ export const historyApi = {
   },
 
   getSessionTechnicalChart: async (
-    recordId: number, session: WatchlistMarketSession, signal?: AbortSignal,
+    recordId: number, session: CandleMarketSession, signal?: AbortSignal,
   ): Promise<ReportSessionChartData> => {
     const response = await apiClient.get(`/api/v1/history/${recordId}/technical-chart`, {
       params: { interval: '5m', session }, signal,

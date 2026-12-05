@@ -1,4 +1,5 @@
 export type StockTechnicalInterval = '1d' | '1h';
+export type StockTechnicalViewInterval = StockTechnicalInterval | '5m';
 
 export type StockTechnicalChartLoadPhase = 'loading' | 'error' | 'ready';
 
@@ -14,6 +15,7 @@ export interface StockTechnicalBar {
   low: number;
   close: number;
   volume: number | null;
+  marketSession?: 'pre' | 'regular' | 'post' | null;
   sessionBreak?: boolean | null;
   ema20?: number | null;
   ema50?: number | null;
@@ -55,11 +57,9 @@ export interface StockTechnicalMomentumIndicators {
   points: StockTechnicalMomentumPoint[];
 }
 
-export interface StockTechnicalChartData {
-  reportId: number;
+export interface StockTechnicalPlotData {
   stockCode: string;
   market: string | null;
-  reportAt: string | null;
   interval?: StockTechnicalInterval;
   asOfAt?: string | null;
   sessionTimezone?: string | null;
@@ -86,4 +86,9 @@ export interface StockTechnicalChartData {
     volumeSma?: { period: number; average: 'sma' };
   };
   momentumIndicators?: StockTechnicalMomentumIndicators | null;
+}
+
+export interface StockTechnicalChartData extends StockTechnicalPlotData {
+  reportId: number;
+  reportAt: string | null;
 }

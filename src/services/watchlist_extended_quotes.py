@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, datetime, time, timedelta, timezone
 from math import isfinite
 from typing import Iterable, Literal, Mapping, Sequence
@@ -360,6 +360,44 @@ def fetch_watchlist_session_bars(
     if not codes or now <= session.starts_at:
         return {}
     return asyncio.run(_with_chart_clients(codes, session, now, timedelta(minutes=interval_minutes), provider_order))
+
+
+def fetch_watchlist_day_bars(
+    symbol: str, *, sessions: Sequence[ExtendedSession], now: datetime,
+    provider_order: Sequence[ChartSource] = _DEFAULT_PROVIDERS,
+) -> dict[SessionPhase, WatchlistSessionSeries]:
+    """Fetch one 5-minute window per provider and split it into verified phases."""
+    code = alpaca_volume_symbol(symbol)
+    ordered = sorted(sessions, key=lambda session: session.starts_at)
+    if code is None or now.utcoffset() is None or not 1 <= len(ordered) <= 3:
+        return {}
+    if len({session.phase for session in ordered}) != len(ordered) or any(
+        session.session_date != ordered[0].session_date or extended_session_for_date(session.session_date, session.phase) != session
+        for session in ordered
+    ):
+        return {}
+
+    async def fetch() -> dict[SessionPhase, WatchlistSessionSeries]:
+        result: dict[SessionPhase, WatchlistSessionSeries] = {}
+        interval = timedelta(minutes=5)
+        for provider in provider_order:
+            missing = [session for session in ordered if session.phase not in result]
+            if not missing:
+                break
+            # This temporary envelope only coalesces the call. The actual
+            # session boundaries and quote volume semantics are applied below.
+            envelope = replace(missing[0], phase="regular", ends_at=missing[-1].ends_at)
+            series = (await _with_chart_clients((code,), envelope, now, interval, (provider,))).get(code)
+            if series is None:
+                continue
+            rows = tuple((bar.starts_at, {field: getattr(bar, field) for field in _BAR_FIELDS}) for bar in series.bars)
+            for session in missing:
+                bars = _parse_bars(rows, session=session, through=now, interval=interval, source=series.source)
+                if bars:
+                    result[session.phase] = replace(series, bars=bars)
+        return result
+
+    return asyncio.run(fetch())
 
 
 async def _alpaca_latest(client: httpx.AsyncClient, codes: tuple[str, ...], session: ExtendedSession, now: datetime):

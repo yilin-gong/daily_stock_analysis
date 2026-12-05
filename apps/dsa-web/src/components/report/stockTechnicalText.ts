@@ -1,12 +1,13 @@
 export const STOCK_TECHNICAL_TEXT = {
   zh: {
-    title: '技术走势', intervalGroup: 'K线周期', interval: '日线', exchangeTime: '美东', shortened: '该段不足 1 小时',
+    title: '技术走势', intervalGroup: 'K线周期', interval: '日线', fiveMinuteInterval: '5分钟', exchangeTime: '美东', shortened: '该段不足 1 小时',
     hourly: {
       interval: '1小时', chart: '1 小时 K 线图', selectDate: '选择K线时段', values: '所选时段行情', inspect: '查看图上K线时段',
       sample: (n: number) => `${n} 根K线`, lastBar: '最新可用时段', empty: '暂无可用的已完成 1 小时K线。',
       warmup: '该时段暂无可用指标', missingValue: '该时段暂无数值', volumeAverage: '20 根K线均量',
       bandMethod: (period: number, multiplier: number) => `布林带以最近 ${period} 根K线收盘价均值为中轨，上下轨各相距 ${multiplier} 个总体标准差。`,
       methodology: '只显示报告时点前已结束的美股常规交易时段K线。盘尾不足 1 小时按实际区间显示，指标按该周期计算。',
+      watchlistMethodology: '仅使用已结束并可核实的美股常规交易时段。盘尾不足 1 小时按实际区间显示。',
     },
     hourlyReasons: {
       no_hourly_bars: '报告时点前暂无可用的 1 小时K线。', provider_pending: '正在读取 1 小时历史行情，请稍后重试。',
@@ -30,7 +31,7 @@ export const STOCK_TECHNICAL_TEXT = {
       insufficient_history: '可用日线不足，部分指标仍在预热。', missing_sessions: '部分交易日缺少行情。',
       indicator_warmup: '历史样本不足，部分指标仍在预热。',
     },
-    partial: '部分数据可用', through: '报告行情截止', lastBar: '最新可用日线', sample: (n: number) => `${n} 个交易日`,
+    partial: '部分数据可用', through: '报告行情截止', marketThrough: '行情截止', lastBar: '最新可用日线', sample: (n: number) => `${n} 个交易日`,
     cacheSaved: '历史行情已保存', cacheReused: '已复用历史行情',
     source: '行情来源', snapshot: '报告快照', local: '由已保存日线重建', provider: '按报告时点重建 · 历史数据取自供应商',
     adjusted: '供应商复权', raw: '未复权', unknownBasis: '价格口径未记录',
@@ -50,15 +51,17 @@ export const STOCK_TECHNICAL_TEXT = {
     settings: '指标参数', length: '周期', factor: '系数', neighbors: 'KNN 近邻', dataPoints: '样本点',
     priceLength: '价格平滑', predictionLength: '趋势平滑', average: '均线方式',
     methodology: 'K 线使用报告日期前可确认的收盘行情。规则指标用于观察行情，个股 AI 建议独立生成。',
+    watchlistMethodology: '日线和指标使用已核实的美股常规收盘行情。',
   },
   en: {
-    title: 'Technical chart', intervalGroup: 'Candle interval', interval: 'Daily', exchangeTime: 'ET', shortened: 'Shortened interval',
+    title: 'Technical chart', intervalGroup: 'Candle interval', interval: 'Daily', fiveMinuteInterval: '5 minutes', exchangeTime: 'ET', shortened: 'Shortened interval',
     hourly: {
       interval: '1 hour', chart: '1-hour candlestick chart', selectDate: 'Select candle interval', values: 'Selected interval data', inspect: 'Inspect a candle interval',
       sample: (n: number) => `${n} ${n === 1 ? 'candle' : 'candles'}`, lastBar: 'Last available interval', empty: 'No completed 1-hour candles are available.',
       warmup: 'No indicator values are available for this interval', missingValue: 'No value for this interval', volumeAverage: '20-candle average volume',
       bandMethod: (period: number, multiplier: number) => `Bollinger Bands use the average of the last ${period} candle closes plus and minus ${multiplier} population standard deviations.`,
       methodology: 'Only completed U.S. regular-session candles through the report cutoff are shown. Shortened intervals use their actual bounds. Indicators use the selected interval.',
+      watchlistMethodology: 'Uses completed, verified U.S. regular-session candles. Shortened intervals show their actual times.',
     },
     hourlyReasons: {
       no_hourly_bars: 'No 1-hour candles are available at the report cutoff.', provider_pending: 'Hourly prices are being retrieved. Try again shortly.',
@@ -82,7 +85,7 @@ export const STOCK_TECHNICAL_TEXT = {
       insufficient_history: 'Only some indicators have enough historical data.', missing_sessions: 'Prices are missing for some trading sessions.',
       indicator_warmup: 'Some indicators need more trading history to finish warming up.',
     },
-    partial: 'Partial coverage', through: 'Report cutoff', lastBar: 'Last available candle', sample: (n: number) => `${n} sessions`,
+    partial: 'Partial coverage', through: 'Report cutoff', marketThrough: 'Data cutoff', lastBar: 'Last available candle', sample: (n: number) => `${n} sessions`,
     cacheSaved: 'Historical prices saved', cacheReused: 'Using saved historical prices',
     source: 'Price source', snapshot: 'Saved report snapshot', local: 'Reconstructed from stored daily bars', provider: 'Reconstructed at report cutoff with provider history',
     adjusted: 'Provider-adjusted', raw: 'Unadjusted', unknownBasis: 'Price basis unavailable',
@@ -102,15 +105,17 @@ export const STOCK_TECHNICAL_TEXT = {
     settings: 'Indicator parameters', length: 'Length', factor: 'Factor', neighbors: 'KNN neighbors', dataPoints: 'Data points',
     priceLength: 'Price smoothing', predictionLength: 'Trend smoothing', average: 'Moving average',
     methodology: 'Candles use verified daily closes through the report cutoff. These rules describe price action. AI stock recommendations are generated independently.',
+    watchlistMethodology: 'Daily candles and indicators use verified U.S. regular-session closes.',
   },
   ko: {
-    title: '기술 차트', intervalGroup: '캔들 간격', interval: '일봉', exchangeTime: '미 동부', shortened: '단축 구간',
+    title: '기술 차트', intervalGroup: '캔들 간격', interval: '일봉', fiveMinuteInterval: '5분', exchangeTime: '미 동부', shortened: '단축 구간',
     hourly: {
       interval: '1시간', chart: '1시간봉 차트', selectDate: '캔들 구간 선택', values: '선택 구간 시세', inspect: '차트에서 캔들 구간 확인',
       sample: (n: number) => `캔들 ${n}개`, lastBar: '최근 구간', empty: '사용 가능한 완료된 1시간봉이 없습니다.',
       warmup: '해당 구간에 사용 가능한 지표가 없습니다', missingValue: '해당 구간의 값 없음', volumeAverage: '최근 20봉 평균 거래량',
       bandMethod: (period: number, multiplier: number) => `볼린저 밴드는 최근 ${period}개 캔들의 평균 종가에 모집단 표준편차의 ${multiplier}배를 더하고 뺀 값입니다.`,
       methodology: '리포트 시각 전까지 종료된 미국 정규장 캔들만 표시합니다. 단축 구간은 실제 시각을 표시하며 지표는 선택한 간격으로 계산합니다.',
+      watchlistMethodology: '확인된 미국 정규장 종료 캔들을 사용합니다. 단축 구간은 실제 시간을 표시합니다.',
     },
     hourlyReasons: {
       no_hourly_bars: '리포트 기준까지 사용 가능한 1시간봉이 없습니다.', provider_pending: '과거 시간봉 시세를 조회하고 있습니다. 잠시 후 다시 시도하세요.',
@@ -134,7 +139,7 @@ export const STOCK_TECHNICAL_TEXT = {
       insufficient_history: '일부 지표를 계산할 이력이 부족합니다.', missing_sessions: '일부 거래일의 시세가 누락되었습니다.',
       indicator_warmup: '일부 지표 계산에 추가 거래 이력이 필요합니다.',
     },
-    partial: '일부 데이터 사용 가능', through: '리포트 기준일', lastBar: '최근 일봉', sample: (n: number) => `거래일 ${n}일`,
+    partial: '일부 데이터 사용 가능', through: '리포트 기준일', marketThrough: '시세 기준', lastBar: '최근 일봉', sample: (n: number) => `거래일 ${n}일`,
     cacheSaved: '과거 시세 저장됨', cacheReused: '저장된 과거 시세 사용',
     source: '시세 출처', snapshot: '저장된 리포트 스냅샷', local: '저장된 일봉으로 재구성', provider: '공급자 일봉으로 리포트 기준 재구성',
     adjusted: '공급자 수정주가', raw: '미수정 주가', unknownBasis: '가격 기준 미확인',
@@ -154,5 +159,6 @@ export const STOCK_TECHNICAL_TEXT = {
     settings: '지표 매개변수', length: '기간', factor: '배수', neighbors: 'KNN 이웃', dataPoints: '데이터 점',
     priceLength: '가격 평활', predictionLength: '추세 평활', average: '이동평균 유형',
     methodology: '리포트 기준일까지 확인된 종가를 사용합니다. 지표는 가격 움직임을 관찰하며 AI 종목 의견은 별도로 생성됩니다.',
+    watchlistMethodology: '일봉과 지표는 확인된 미국 정규장 종가를 사용합니다.',
   },
 };

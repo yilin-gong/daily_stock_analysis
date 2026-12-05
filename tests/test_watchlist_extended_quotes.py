@@ -192,3 +192,30 @@ def test_yahoo_fallback_rotates_43_symbols_across_three_bounded_slots():
     slots = [quotes._rotated_yahoo(codes, start + timedelta(minutes=5 * index)) for index in range(3)]
     assert all(len(chunk) == 16 for chunk in slots)
     assert set.union(*map(set, slots)) == set(codes)
+
+
+def test_full_day_uses_one_provider_call_and_reapplies_phase_volume_and_cutoff(monkeypatch):
+    requests = []
+
+    def handler(request):
+        requests.append(request)
+        assert request.url.host == "query1.finance.yahoo.com"
+        assert request.url.params["includePrePost"] == "true"
+        assert request.url.params["interval"] == "5m"
+        return httpx.Response(200, json=_yahoo_series([
+            ("2026-11-27T04:00", 100, 0), ("2026-11-27T09:30", 101, 600),
+            ("2026-11-27T13:00", 102, 0), ("2026-11-27T16:50", 103, 0), ("2026-11-27T16:55", 104, 0),
+        ]))
+
+    _mock_network(monkeypatch, handler, allow_alpaca=False)
+    day = date(2026, 11, 27)
+    sessions = [quotes.extended_session_for_date(day, phase) for phase in ("premarket", "regular", "postmarket")]
+    clock = at("2026-11-27T16:57")
+    result = quotes.fetch_watchlist_day_bars("AAPL", sessions=sessions, now=clock, provider_order=("yfinance",))
+    assert len(requests) == 1
+    assert requests[0].url.params["period1"] == str(int(at("2026-11-27T04:00").timestamp()))
+    assert requests[0].url.params["period2"] == str(int(clock.timestamp()))
+    assert [row.close for row in result["premarket"].bars] == [100]
+    assert [row.close for row in result["regular"].bars] == [101]
+    assert [row.close for row in result["postmarket"].bars] == [102, 103]
+    assert [row.volume for series in result.values() for row in series.bars] == [None, 600, None, None]

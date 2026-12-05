@@ -234,6 +234,7 @@ def _was_complete_when_stored(market: str, day: date, updated_at: Any) -> bool:
 
 def _local_window(
     db: DatabaseManager, identity: DailyStockIdentity, anchor: _Anchor, *, legacy_saved_at: datetime | None = None,
+    known_at: datetime | None = None,
 ) -> _Window | None:
     stock_repo = StockRepository(db)
     allowed = set(anchor.sessions)
@@ -244,6 +245,8 @@ def _local_window(
         for row in rows.values():
             revision = getattr(row, "updated_at", None)
             if legacy_saved_at is not None and not _usable_revision(revision, legacy_saved_at):
+                continue
+            if known_at is not None and (not isinstance(revision, datetime) or revision.astimezone(timezone.utc) > known_at):
                 continue
             source = getattr(row, "data_source", None)
             source = source if isinstance(source, str) and source.strip() else None
@@ -261,13 +264,15 @@ def _local_window(
     return best
 
 
-def _archived_daily_window(db: DatabaseManager, identity: DailyStockIdentity, anchor: _Anchor, limit: int) -> _Window | None:
+def _archived_daily_window(
+    db: DatabaseManager, identity: DailyStockIdentity, anchor: _Anchor, limit: int, *, now: datetime | None = None,
+) -> _Window | None:
     if identity.market != "us":
         return None
     archived = read_us_chart_bars(db, identity.refill_code, "1d", anchor.sessions[0], anchor.sessions[-1])
-    now = datetime.now(timezone.utc)
+    stamp = now or datetime.now(timezone.utc)
     best = None
-    for cohort in chart_archive_editions(bar for bar in archived if bar.fetched_at <= now):
+    for cohort in chart_archive_editions(bar for bar in archived if bar.fetched_at <= stamp):
         bars = _ordered_candles([{"date": bar.session, **bar.values()} for bar in cohort], anchor.sessions)
         candidate = _Window(bars, cohort[0].source, "unadjusted" if cohort[0].adjustment == "unadjusted" else "provider_adjusted",
                             "provider_reconstruction", "reused")
@@ -654,6 +659,10 @@ def _load_hourly_technical_chart(
     hourly = load_report_hourly_chart(report_id, db_manager=db_manager, limit=limit)
     if hourly is None:
         return None
+    return _with_hourly_indicators(hourly, limit, cutoff=_aware_time(hourly.get("report_at")))
+
+
+def _with_hourly_indicators(hourly: dict[str, Any], limit: int, *, cutoff: datetime | None) -> dict[str, Any]:
     payload = dict(hourly)
     expected = payload.pop("expected_timestamps", ())
     warmup = payload.pop("warmup_bars", ())
@@ -663,12 +672,12 @@ def _load_hourly_technical_chart(
     # Distinct exchange slots can share a NY session date. Actual slot order
     # keeps both repeated-date candles and scheduled overnight jumps causal.
     position = {_aware_time(value): index for index, value in enumerate(expected)}
-    report_at, as_of_at = (_aware_time(payload.get(key)) for key in ("report_at", "as_of_at"))
+    as_of_at = _aware_time(payload.get("as_of_at"))
     starts = [_aware_time(bar.get("timestamp")) for bar in warmup]
     ends = [_aware_time(bar.get("ended_at")) for bar in warmup]
     if (
         not warmup or None in position or len(position) != len(expected)
-        or report_at is None or as_of_at is None or as_of_at > report_at
+        or cutoff is None or as_of_at is None or as_of_at > cutoff
         or any(
             start is None or start not in position or end is None or not start < end <= as_of_at
             for start, end in zip(starts, ends, strict=True)
@@ -683,13 +692,56 @@ def _load_hourly_technical_chart(
     return {**payload, **computed}
 
 
+def load_watchlist_technical_chart(
+    db_manager: DatabaseManager,
+    code: str,
+    *,
+    limit: int = DEFAULT_VISIBLE_BARS,
+    interval: Literal["1d", "1h"] = "1d",
+    now: datetime | None = None,
+) -> dict[str, Any]:
+    """Load completed regular-session candles without requiring an analysis report."""
+    stamp = now or datetime.now(timezone.utc)
+    if interval == "1h":
+        from src.services.report_hourly_chart import load_watchlist_hourly_chart
+
+        hourly = load_watchlist_hourly_chart(db_manager, code, limit=limit, now=stamp)
+        return _with_hourly_indicators(hourly, limit, cutoff=stamp)
+
+    result = {
+        "stock_code": code, "interval": interval, "market": None, "as_of_session": None,
+        "status": "unavailable", "reason": "unsupported_asset", "bars": [],
+    }
+    from src.services.alpaca_volume_data import alpaca_volume_symbol
+
+    identity = _identity(code, None)
+    if identity is None or identity.market != "us" or (symbol := alpaca_volume_symbol(identity.refill_code)) is None:
+        return result
+    result.update(stock_code=symbol, market="us")
+    anchor = _anchor("us", stamp - _SESSION_SETTLEMENT_DELAY, None)
+    if anchor is None:
+        return {**result, "reason": "calendar_unavailable"}
+    result["as_of_session"] = anchor.session.isoformat()
+    window = _archived_daily_window(db_manager, identity, anchor, limit, now=stamp)
+    if _coverage(window, anchor, with_volume=True)[0] < limit + _WARMUP_BARS:
+        local = _local_window(db_manager, identity, anchor, known_at=stamp)
+        if _window_quality(local, anchor, limit) > _window_quality(window, anchor, limit):
+            window = local
+    pending = False
+    if _coverage(window, anchor, with_volume=True)[0] < limit + _WARMUP_BARS:
+        provider, pending = _provider_window(identity, anchor, db_manager=db_manager)
+        if _window_quality(provider, anchor, limit) > _window_quality(window, anchor, limit):
+            window = provider
+    return _daily_chart_result(result, window, anchor, limit, pending)
+
+
 def load_report_technical_chart(
     db_manager: DatabaseManager,
     report_id: int,
     *,
     limit: int = DEFAULT_VISIBLE_BARS,
     interval: Literal["1d", "1h", "5m"] = "1d",
-    session: Literal["pre", "regular", "post"] = "regular",
+    session: Literal["pre", "regular", "post", "all"] = "regular",
 ) -> dict[str, Any] | None:
     """Read exactly one report and reconstruct only its eligible window when needed."""
     if interval == "1h":
@@ -755,6 +807,12 @@ def load_report_technical_chart(
         provider, pending = _provider_window(identity, anchor, db_manager=db_manager)
         if _window_quality(provider, anchor, limit) > _window_quality(window, anchor, limit):
             window = provider
+    return _daily_chart_result(result, window, anchor, limit, pending)
+
+
+def _daily_chart_result(
+    result: dict[str, Any], window: _Window | None, anchor: _Anchor, limit: int, pending: bool,
+) -> dict[str, Any]:
     if window is None:
         return {**result, "reason": "provider_pending" if pending else "no_daily_bars"}
 

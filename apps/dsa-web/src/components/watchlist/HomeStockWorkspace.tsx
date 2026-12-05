@@ -23,7 +23,6 @@ import type { StockBarItem, TaskInfo } from '../../types/analysis';
 import { buildDecisionActionLabelMap, getDecisionActionLabel, getDecisionActionTone, getLegacyDecisionAction } from '../../utils/decisionAction';
 import { formatDateTime } from '../../utils/format';
 import { areAssetAwareCodesEquivalent, toAssetAwareCodeKey, type AssetAwareAssetType } from '../../utils/stockCode';
-import { easternSessionDate } from '../../utils/stockTechnicalTime';
 import { truncateStockName } from '../../utils/stockName';
 import { useUiLanguage } from '../../contexts/UiLanguageContext';
 import type { UiTextKey, UiTextParams } from '../../i18n/uiText';
@@ -502,7 +501,7 @@ const WatchlistRowItem: React.FC<{
         <div className={styles.rowActions}>
           {onOpenChart ? (
             <button type="button" className={styles.openChart} onClick={onOpenChart}
-              aria-label={adviceText.chartFor(row.code)}>
+              aria-label={adviceText.chartFor(row.code)} aria-haspopup="dialog">
               <ChartCandlestick size={15} aria-hidden="true" />
               <span>{adviceText.chart}</span>
             </button>
@@ -580,7 +579,7 @@ export const HomeStockWorkspace: React.FC<HomeStockWorkspaceProps> = ({
   const ledgerText = WATCHLIST_LEDGER_TEXT[language];
   const [draftCode, setDraftCode] = useState('');
   const [session, setSession] = useState<WatchlistSession>('regular');
-  const [chart, setChart] = useState<{ code: string; date: string; name?: string } | null>(null);
+  const [chart, setChart] = useState<{ code: string; name?: string } | null>(null);
   const [sort, setSort] = useState(readWatchlistSort);
   const [manageOpen, setManageOpen] = useState(false);
   const [scheduleOpen, setScheduleOpen] = useState(false);
@@ -668,14 +667,6 @@ export const HomeStockWorkspace: React.FC<HomeStockWorkspaceProps> = ({
     if (!code) return;
     setWorkspaceNotice(null);
     void onAddToWatchlist(code).then(() => setDraftCode(''));
-  };
-
-  const openSessionChart = (row: HomeWatchlistRow) => {
-    const selectedQuote = quotesByCode.get(getUsQuoteKey(row.code));
-    setChart({
-      code: row.code, name: row.latestItem?.stockName ?? row.stockName,
-      date: selectedQuote?.providerDate ?? sessionDate ?? easternSessionDate(Date.now()),
-    });
   };
 
   const handleWatchlistRowOpen = (row: HomeWatchlistRow) => {
@@ -978,7 +969,7 @@ export const HomeStockWorkspace: React.FC<HomeStockWorkspaceProps> = ({
                     quote={quotesByCode.get(getUsQuoteKey(row.code))}
                     session={session}
                     onOpenChart={getUsQuoteKey(row.code) && row.assetType !== 'index' && !US_INDEX_CODES.has(getUsQuoteKey(row.code))
-                      ? () => openSessionChart(row) : undefined}
+                      ? () => setChart({ code: row.code, name: row.latestItem?.stockName ?? row.stockName }) : undefined}
                     quotesPending={quotesPending}
                     quotesUnavailable={quotesState.isError}
                     onRemove={async (code) => {
@@ -1055,9 +1046,7 @@ export const HomeStockWorkspace: React.FC<HomeStockWorkspaceProps> = ({
         </ScrollArea>
       )}
       {chart ? (
-        <WatchlistSessionChart stockCode={chart.code} stockName={chart.name} session={session}
-          sessionDate={chart.date} onSessionChange={setSession}
-          onDateChange={(date) => setChart({ ...chart, date })} onClose={() => setChart(null)} />
+        <WatchlistSessionChart key={chart.code} stockCode={chart.code} stockName={chart.name} onClose={() => setChart(null)} />
       ) : null}
     </aside>
   );

@@ -1,4 +1,4 @@
-.panel {
+.panel, .plot {
   min-width: 0;
   color: hsl(var(--foreground));
   --trend-up: #127454;
@@ -14,7 +14,9 @@
 }
 
 :global(.dark) .panel,
-:global([data-theme="dark"]) .panel {
+:global(.dark) .plot,
+:global([data-theme="dark"]) .panel,
+:global([data-theme="dark"]) .plot {
   --trend-up: #69d6a6;
   --trend-down: #ff969c;
   --chart-signal: #fbb665;
@@ -95,10 +97,16 @@
 .plot:focus-visible { outline: 2px solid var(--chart-primary); outline-offset: 2px; }
 .subplot { border-top: 1px solid var(--border-subtle); }
 .axis { fill: hsl(var(--secondary-text)); font-size: 10px; font-variant-numeric: tabular-nums; }
+.sessionBand { fill: hsl(var(--muted-text) / .04); }
+[data-session-band="pre"] .sessionBand { fill: hsl(var(--primary) / .10); }
+[data-session-band="post"] .sessionBand { fill: hsl(38 83% 52% / .10); }
+.sessionBoundary { stroke: hsl(var(--muted-text) / .55); stroke-dasharray: 3 3; }
+.sessionLabel { fill: hsl(var(--secondary-text)); font-size: 10px; font-weight: 600; }
 .gridLine { stroke: hsl(var(--muted-text) / .28); stroke-dasharray: 3 3; stroke-width: 1; }
 .cursor { stroke: hsl(var(--muted-text) / .75); stroke-dasharray: 4 3; stroke-width: 1; }
 .plot [data-direction="bullish"], .readout [data-direction="bullish"], .events [data-direction="bullish"] { --chart-direction: var(--trend-up); }
 .plot [data-direction="bearish"], .readout [data-direction="bearish"], .events [data-direction="bearish"] { --chart-direction: var(--trend-down); }
+.plot [data-direction="neutral"] { --chart-direction: var(--trend-mixed); }
 .wick { stroke: var(--chart-direction, var(--trend-mixed)); stroke-width: 1; }
 .candle, .volume { fill: var(--chart-direction, var(--trend-mixed)); }
 .volume { opacity: .52; }

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type KeyboardEvent, type PointerEvent } from 'react';
 import type { StockTechnicalBar, StockTechnicalInterval, StockTechnicalMomentumPoint } from '../../types/stockTechnicalChart';
-import { chartBarKey } from '../../utils/stockTechnicalTime';
+import { chartBarKey, hourTimestamp } from '../../utils/stockTechnicalTime';
 import styles from './StockTechnicalPanel.module.css';
 import layersCss from './StockTechnicalLayers.module.css';
 
@@ -65,6 +65,79 @@ type NumberSeries = (number | null | undefined)[];
 
 type OverlayName = 'ema20' | 'ema50' | 'bbUpper' | 'bbMiddle' | 'bbLower'
   | 'volumeSma20' | 'macd' | 'macdSignal' | 'macdHistogram';
+
+const FIVE_MINUTES = 5 * 60_000;
+const SESSION_PHASES = ['pre', 'regular', 'post'] as const;
+type SessionPhase = typeof SESSION_PHASES[number];
+
+interface FiveMinuteTimeScale {
+  startsAt: string | null;
+  endsAt: string | null;
+  asOfAt: string | null;
+  segments?: readonly {
+    marketSession: SessionPhase;
+    sessionStartsAt: string | null;
+    sessionEndsAt: string | null;
+    label: string;
+  }[];
+}
+
+function fiveMinuteDomain(bars: StockTechnicalBar[], scale?: FiveMinuteTimeScale) {
+  const starts = bars.map((bar) => hourTimestamp(bar.timestamp));
+  if (starts.some((stamp, i) => !Number.isFinite(stamp) || (i > 0 && stamp < starts[i - 1] + FIVE_MINUTES))) return null;
+  const first = starts[0];
+  const last = starts[starts.length - 1] + FIVE_MINUTES;
+  const sessionStart = hourTimestamp(scale?.startsAt);
+  const cutoff = Math.min(hourTimestamp(scale?.endsAt), hourTimestamp(scale?.asOfAt));
+  // Keep leading/trailing price gaps in the verified session without plotting unfinished intervals.
+  const completedThrough = sessionStart + Math.floor((cutoff - sessionStart) / FIVE_MINUTES) * FIVE_MINUTES;
+  const hasBounds = sessionStart <= first && completedThrough >= last && cutoff - sessionStart <= 24 * 60 * 60_000;
+  return { starts, start: hasBounds ? sessionStart : first, end: hasBounds ? completedThrough : last };
+}
+
+function clockTicks(start: number, end: number, left: number, right: number, toX: (stamp: number) => number, segments?: FiveMinuteTimeScale['segments']) {
+  const minimumGap = 58;
+  const step = [5, 15, 30, 60, 120, 180, 240, 360, 720].map((minutes) => minutes * 60_000)
+    .find((interval) => interval / (end - start) * (right - left) >= minimumGap);
+  const ticks = [{ stamp: start, x: left }, { stamp: end, x: right }];
+  const addTick = (stamp: number) => {
+    if (!(stamp > start && stamp < end)) return;
+    const x = toX(stamp);
+    if (ticks.every((tick) => Math.abs(tick.x - x) >= minimumGap)) ticks.push({ stamp, x });
+  };
+  segments?.forEach((segment) => addTick(hourTimestamp(segment.sessionStartsAt)));
+  if (step) {
+    for (let stamp = Math.ceil(start / step) * step; stamp < end; stamp += step) addTick(stamp);
+  }
+  return ticks.sort((a, b) => a.stamp - b.stamp);
+}
+
+function SessionBands({ scale, start, end, top, bottom, toX }: {
+  scale?: FiveMinuteTimeScale;
+  start: number;
+  end: number;
+  top: number;
+  bottom: number;
+  toX: (stamp: number) => number;
+}) {
+  return scale?.segments?.map((segment) => {
+    const from = Math.max(start, hourTimestamp(segment.sessionStartsAt));
+    const through = Math.min(end, hourTimestamp(segment.sessionEndsAt));
+    if (!(through > from) || !SESSION_PHASES.includes(segment.marketSession)) return null;
+    const left = toX(from);
+    const width = toX(through) - left;
+    return (
+      <g key={segment.marketSession} data-session-band={segment.marketSession}>
+        <title>{segment.label}</title>
+        <rect className={styles.sessionBand} x={left} y={top} width={width} height={bottom - top} />
+        {from > start && <line className={styles.sessionBoundary} x1={left} x2={left} y1={top} y2={bottom} />}
+        {width >= Math.max(58, segment.label.length * 6 + 12) && (
+          <text className={styles.sessionLabel} x={left + 5} y={top + 12}>{segment.label}</text>
+        )}
+      </g>
+    );
+  });
+}
 
 interface PlotGeometry {
   width: number;
@@ -195,18 +268,28 @@ interface StockTechnicalChartProps {
   momentum: (StockTechnicalMomentumPoint | undefined)[];
   priceAxis: AxisFormat;
   dateAxis: (date: string, bar?: StockTechnicalBar) => string;
+  timeAxis?: (timestamp: string) => string;
+  timeScale?: FiveMinuteTimeScale;
   labels: ChartLabels;
 }
 
-export function StockTechnicalChart({ bars, interval, index, inspect, pin, clearInspection, inspectLabel, hintId, layers, momentum, priceAxis, dateAxis, labels }: StockTechnicalChartProps) {
+export function StockTechnicalChart({
+  bars, interval, index, inspect, pin, clearInspection, inspectLabel, hintId,
+  layers, momentum, priceAxis, dateAxis, timeAxis, timeScale, labels,
+}: StockTechnicalChartProps) {
   const { container, width } = useChartWidth();
   if (!bars.length) return null;
 
   const left = 9;
   const right = width - 55;
-  const slot = (right - left) / bars.length;
-  const x = (i: number) => left + slot * (i + .5);
-  const plot: PlotGeometry = { width, left, right, index, cursorDate: bars[index].date, cursorTimestamp: bars[index].timestamp, slot, x, breaks: bars.map((bar) => bar.sessionBreak === true) };
+  const domain = interval === '5m' ? fiveMinuteDomain(bars, timeScale) : null;
+  const toX = (stamp: number) => domain ? left + (stamp - domain.start) * (right - left) / (domain.end - domain.start) : left;
+  const slot = domain ? toX(domain.start + FIVE_MINUTES) - left : (right - left) / bars.length;
+  const x = (i: number) => domain ? toX(domain.starts[i] + FIVE_MINUTES / 2) : left + slot * (i + .5);
+  const plot: PlotGeometry = {
+    width, left, right, index, cursorDate: bars[index].date, cursorTimestamp: bars[index].timestamp, slot, x,
+    breaks: bars.map((bar, i) => bar.sessionBreak === true || Boolean(domain && i > 0 && domain.starts[i] - domain.starts[i - 1] > FIVE_MINUTES)),
+  };
   const visibleMomentum = bars.map((bar, i) => {
     const point = momentum[i];
     return point && chartBarKey(point) === chartBarKey(bar) ? point : undefined;
@@ -224,7 +307,7 @@ export function StockTechnicalChart({ bars, interval, index, inspect, pin, clear
   const hasVolume = layers.volume || volumeSma20.some(finite);
   const bodyWidth = Math.min(15, slot * .65);
   const chartBottom = hasVolume ? 260 : 210;
-  const priceTop = 15;
+  const priceTop = domain && timeScale?.segments?.length ? 25 : 15;
   const priceBottom = 186;
   const volumeTop = priceBottom + 26;
   const volumeBottom = chartBottom - 17;
@@ -243,6 +326,7 @@ export function StockTechnicalChart({ bars, interval, index, inspect, pin, clear
   const biggestVolume = Math.max(1, ...[...volumeValues, ...volumeSma20].filter(finite));
   const volumeY = scaleFrom(0, biggestVolume, volumeTop, volumeBottom);
   const dateTicks = [...new Set(width < 320 ? [0, bars.length - 1] : [0, Math.floor((bars.length - 1) / 2), bars.length - 1])];
+  const timeTicks = domain && timeAxis ? clockTicks(domain.start, domain.end, left, right, toX, timeScale?.segments) : null;
   const tsi = visibleMomentum.map((point) => point?.tsi);
   const tsiSignal = visibleMomentum.map((point) => point?.tsiSignal);
   const rsi = visibleMomentum.map((point) => point?.rsi);
@@ -253,6 +337,10 @@ export function StockTechnicalChart({ bars, interval, index, inspect, pin, clear
     if (!bounds || bounds.width <= 0) return null;
     const position = (event.clientX - bounds.left) / bounds.width * width;
     if (!Number.isFinite(position) || position < left || position > right) return null;
+    if (domain) {
+      const hit = domain.starts.findIndex((_, i) => Math.abs(x(i) - position) <= slot / 2);
+      return hit >= 0 ? hit : null;
+    }
     return Math.min(bars.length - 1, Math.floor((position - left) / slot));
   };
 
@@ -285,6 +373,8 @@ export function StockTechnicalChart({ bars, interval, index, inspect, pin, clear
       }}>
       <svg data-testid="stock-technical-chart" data-chart-interval={interval ?? (bars[0].timestamp ? '1h' : '1d')} role="img" aria-label={labels.price}
         width="100%" height={chartBottom + 4} viewBox={`0 0 ${width} ${chartBottom + 4}`}>
+        {domain && <SessionBands scale={timeScale} start={domain.start} end={domain.end}
+          top={4} bottom={chartBottom - 17} toX={toX} />}
         <ScaleGuides ticks={priceTicks} y={y} plot={plot} format={priceAxis} />
         <BollingerBand upper={bbUpper} lower={bbLower} plot={plot} y={y} />
         {bars.map((bar, i) => {
@@ -293,7 +383,8 @@ export function StockTechnicalChart({ bars, interval, index, inspect, pin, clear
           const volumeHeight = finite(bar.volume) ? volumeBottom - volumeY(Math.max(0, bar.volume)) : 0;
           return (
             <g key={chartBarKey(bar)} data-candle-date={bar.date} data-candle-timestamp={bar.timestamp ?? undefined}
-              data-candle-ended-at={bar.endedAt ?? undefined} data-direction={bar.close < bar.open ? 'bearish' : bar.close > bar.open ? 'bullish' : 'neutral'}>
+              data-candle-ended-at={bar.endedAt ?? undefined} data-candle-session={bar.marketSession ?? undefined}
+              data-direction={bar.close < bar.open ? 'bearish' : bar.close > bar.open ? 'bullish' : 'neutral'}>
               <line className={styles.wick} x1={x(i)} x2={x(i)} y1={y(bar.high)} y2={y(bar.low)} />
               <rect className={styles.candle} x={x(i) - bodyWidth / 2} y={top} width={bodyWidth} height={bodyHeight} />
               {layers.volume && volumeHeight > 0 && <rect className={styles.volume} data-volume-bar="true" x={x(i) - bodyWidth / 2} y={volumeBottom - volumeHeight} width={bodyWidth} height={volumeHeight} />}
@@ -312,7 +403,12 @@ export function StockTechnicalChart({ bars, interval, index, inspect, pin, clear
         <PlotLine values={volumeSma20} overlay="volumeSma20" label={labels.volumeAverage} plot={plot} y={volumeY} />
         <TimeProjection plot={plot} top={priceTop} bottom={chartBottom - 17} />
         {layers.trend && <TrendMarkers bars={bars} plot={plot} y={y} top={priceTop} bottom={priceBottom} />}
-        {dateTicks.map((i) => (
+        {timeTicks && timeAxis ? timeTicks.map(({ stamp, x }) => (
+          <text key={stamp} className={styles.axis} data-axis-time={new Date(stamp).toISOString()}
+            textAnchor={x === left ? 'start' : x === right ? 'end' : 'middle'} x={x} y={chartBottom - 3}>
+            {timeAxis(new Date(stamp).toISOString())}
+          </text>
+        )) : dateTicks.map((i) => (
           <text key={i} className={styles.axis} textAnchor={i === 0 ? 'start' : i === bars.length - 1 ? 'end' : 'middle'} x={i === 0 ? left : i === bars.length - 1 ? right : x(i)} y={chartBottom - 3}>
             {dateAxis(bars[i].date, bars[i])}
           </text>

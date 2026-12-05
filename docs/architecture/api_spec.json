@@ -471,14 +471,15 @@
               "enum": [
                 "pre",
                 "regular",
-                "post"
+                "post",
+                "all"
               ],
               "type": "string",
-              "description": "5m 图使用的美股交易时段",
+              "description": "5m 图使用的美股交易时段，all 返回盘前、常规盘和盘后",
               "default": "regular",
               "title": "Session"
             },
-            "description": "5m 图使用的美股交易时段"
+            "description": "5m 图使用的美股交易时段，all 返回盘前、常规盘和盘后"
           }
         ],
         "responses": {
@@ -3660,12 +3661,15 @@
               "enum": [
                 "pre",
                 "regular",
-                "post"
+                "post",
+                "all"
               ],
               "type": "string",
+              "description": "all 返回盘前、常规盘和盘后",
               "default": "regular",
               "title": "Session"
-            }
+            },
+            "description": "all 返回盘前、常规盘和盘后"
           },
           {
             "name": "session_date",
@@ -3681,10 +3685,10 @@
                   "type": "null"
                 }
               ],
-              "description": "美东交易日期，默认纽约今日",
+              "description": "美东交易日期；all 默认最近交易日，其余默认纽约今日",
               "title": "Session Date"
             },
-            "description": "美东交易日期，默认纽约今日"
+            "description": "美东交易日期；all 默认最近交易日，其余默认纽约今日"
           }
         ],
         "responses": {
@@ -3694,6 +3698,78 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/StockSessionChart"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/stocks/watchlist/technical-chart": {
+      "get": {
+        "tags": [
+          "Stocks"
+        ],
+        "summary": "获取自选美股的日线或小时线与技术指标",
+        "operationId": "get_watchlist_technical_chart_api_v1_stocks_watchlist_technical_chart_get",
+        "parameters": [
+          {
+            "name": "code",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 32,
+              "title": "Code"
+            }
+          },
+          {
+            "name": "interval",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "enum": [
+                "1d",
+                "1h"
+              ],
+              "type": "string",
+              "description": "日线 1d 或常规交易时段小时线 1h",
+              "default": "1d",
+              "title": "Interval"
+            },
+            "description": "日线 1d 或常规交易时段小时线 1h"
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 120,
+              "minimum": 20,
+              "default": 60,
+              "title": "Limit"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WatchlistTechnicalChart"
                 }
               }
             }
@@ -12494,7 +12570,8 @@
                 "enum": [
                   "pre",
                   "regular",
-                  "post"
+                  "post",
+                  "all"
                 ]
               },
               {
@@ -12624,6 +12701,37 @@
             "type": "array",
             "title": "Bars"
           },
+          "segments": {
+            "items": {
+              "$ref": "#/components/schemas/ReportTechnicalChartSegment"
+            },
+            "type": "array",
+            "title": "Segments"
+          },
+          "mixed_price_basis": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Mixed Price Basis"
+          },
+          "indicators": {
+            "$ref": "#/components/schemas/ReportTechnicalChartIndicators"
+          },
+          "momentum_indicators": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ReportTechnicalChartMomentum"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "report_id": {
             "type": "integer",
             "title": "Report Id"
@@ -12639,19 +12747,6 @@
               }
             ],
             "title": "Report At"
-          },
-          "indicators": {
-            "$ref": "#/components/schemas/ReportTechnicalChartIndicators"
-          },
-          "momentum_indicators": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/ReportTechnicalChartMomentum"
-              },
-              {
-                "type": "null"
-              }
-            ]
           }
         },
         "type": "object",
@@ -12694,6 +12789,22 @@
             ],
             "title": "Ended At",
             "description": "End of the intraday bar"
+          },
+          "market_session": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "pre",
+                  "regular",
+                  "post"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Market Session"
           },
           "shortened": {
             "anyOf": [
@@ -16002,7 +16113,8 @@
             "enum": [
               "pre",
               "regular",
-              "post"
+              "post",
+              "all"
             ],
             "title": "Market Session"
           },
@@ -16126,6 +16238,24 @@
             },
             "type": "array",
             "title": "Bars"
+          },
+          "segments": {
+            "items": {
+              "$ref": "#/components/schemas/ReportTechnicalChartSegment"
+            },
+            "type": "array",
+            "title": "Segments"
+          },
+          "mixed_price_basis": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Mixed Price Basis"
           }
         },
         "type": "object",
@@ -16238,6 +16368,388 @@
           "fetched_at"
         ],
         "title": "WatchlistExtendedQuote"
+      },
+      "WatchlistTechnicalChart": {
+        "properties": {
+          "stock_code": {
+            "type": "string",
+            "title": "Stock Code"
+          },
+          "market": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Market"
+          },
+          "interval": {
+            "type": "string",
+            "enum": [
+              "1d",
+              "1h"
+            ],
+            "title": "Interval",
+            "default": "1d"
+          },
+          "as_of_session": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "As Of Session"
+          },
+          "as_of_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "As Of At",
+            "description": "End of the latest eligible intraday bar"
+          },
+          "session_timezone": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Session Timezone",
+            "description": "IANA timezone of the intraday market session"
+          },
+          "provider_fetched_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Provider Fetched At",
+            "description": "When intraday provider data was retrieved"
+          },
+          "market_session": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "pre",
+                  "regular",
+                  "post",
+                  "all"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Market Session"
+          },
+          "session_date": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Session Date"
+          },
+          "session_starts_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Session Starts At"
+          },
+          "session_ends_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Session Ends At"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "available",
+              "partial",
+              "unavailable"
+            ],
+            "title": "Status"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "source": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source"
+          },
+          "price_basis": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "unadjusted",
+                  "provider_adjusted",
+                  "unknown"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Price Basis"
+          },
+          "data_mode": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "report_snapshot",
+                  "local_reconstruction",
+                  "provider_reconstruction"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Data Mode"
+          },
+          "price_cache": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "saved",
+                  "reused"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Price Cache"
+          },
+          "bars": {
+            "items": {
+              "$ref": "#/components/schemas/ReportTechnicalChartBar"
+            },
+            "type": "array",
+            "title": "Bars"
+          },
+          "segments": {
+            "items": {
+              "$ref": "#/components/schemas/ReportTechnicalChartSegment"
+            },
+            "type": "array",
+            "title": "Segments"
+          },
+          "mixed_price_basis": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Mixed Price Basis"
+          },
+          "indicators": {
+            "$ref": "#/components/schemas/ReportTechnicalChartIndicators"
+          },
+          "momentum_indicators": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ReportTechnicalChartMomentum"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "type": "object",
+        "required": [
+          "stock_code",
+          "status"
+        ],
+        "title": "WatchlistTechnicalChart"
+      },
+      "ReportTechnicalChartSegment": {
+        "properties": {
+          "market_session": {
+            "type": "string",
+            "enum": [
+              "pre",
+              "regular",
+              "post"
+            ],
+            "title": "Market Session"
+          },
+          "session_starts_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Session Starts At"
+          },
+          "session_ends_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Session Ends At"
+          },
+          "as_of_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "As Of At"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "available",
+              "partial",
+              "unavailable"
+            ],
+            "title": "Status"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "source": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source"
+          },
+          "price_basis": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "unadjusted",
+                  "provider_adjusted",
+                  "unknown"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Price Basis"
+          },
+          "provider_fetched_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Provider Fetched At"
+          },
+          "price_cache": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "saved",
+                  "reused"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Price Cache"
+          }
+        },
+        "type": "object",
+        "required": [
+          "market_session",
+          "status"
+        ],
+        "title": "ReportTechnicalChartSegment"
       }
     },
     "securitySchemes": {

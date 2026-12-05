@@ -1,7 +1,7 @@
 import { useEffect, useId, useState } from 'react';
 import { ChartCandlestick, ChevronDown, Pause, Play, RefreshCw, RotateCcw, SlidersHorizontal } from 'lucide-react';
 import type { ReportLanguage } from '../../types/analysis';
-import type { StockTechnicalBar, StockTechnicalChartData, StockTechnicalChartLoadPhase, StockTechnicalInterval } from '../../types/stockTechnicalChart';
+import type { StockTechnicalBar, StockTechnicalChartData, StockTechnicalChartLoadPhase, StockTechnicalInterval, StockTechnicalPlotData, StockTechnicalViewInterval } from '../../types/stockTechnicalChart';
 import { normalizeReportLanguage } from '../../utils/reportLanguage';
 import { chartBarKey, hourTimestamp, NEW_YORK, sessionTimestamp } from '../../utils/stockTechnicalTime';
 import { StockTechnicalChart, type StockTechnicalChartLayers } from './StockTechnicalChart';
@@ -10,13 +10,28 @@ import styles from './StockTechnicalPanel.module.css';
 
 export interface StockTechnicalPanelProps {
   stockCode: string;
-  data: StockTechnicalChartData | null;
+  data: (StockTechnicalPlotData & Partial<Pick<StockTechnicalChartData, 'reportId' | 'reportAt'>>) | null;
   phase: StockTechnicalChartLoadPhase;
   onRetry: () => void;
   language?: ReportLanguage;
   interval?: StockTechnicalInterval;
   playbackScope?: number;
-  onIntervalChange?: (interval: StockTechnicalInterval) => void;
+}
+
+export function StockTechnicalIntervalSelector({ interval, language, onIntervalChange }: {
+  interval: StockTechnicalViewInterval;
+  language: ReportLanguage;
+  onIntervalChange: (interval: StockTechnicalViewInterval) => void;
+}) {
+  const text = STOCK_TECHNICAL_TEXT[language];
+  const choices = [['1d', text.interval], ['1h', text.hourly.interval], ['5m', text.fiveMinuteInterval]] as const;
+  return (
+    <div className={`${styles.groups} ${styles.intervals} mb-4`} role="group" aria-label={text.intervalGroup}>
+      {choices.map(([value, label]) => (
+        <button key={value} type="button" aria-pressed={interval === value} onClick={() => onIntervalChange(value)}>{label}</button>
+      ))}
+    </div>
+  );
 }
 
 const NUMBER_LOCALES = { zh: 'zh-CN', en: 'en-US', ko: 'ko-KR' } as const;
@@ -36,7 +51,7 @@ type Playback = { scope: string; barKey: string; playing: boolean };
 type Inspection = { scope: string; through: string; hover: string | null; pinned: string | null };
 type Reading = { label: string; value: string; direction?: 'bullish' | 'bearish' | 'neutral' };
 
-function observedBars(data: StockTechnicalChartData, cutoff: string | null) {
+function observedBars(data: StockTechnicalPlotData, cutoff: string | null) {
   const hourly = data.interval === '1h';
   const hourlyCutoff = hourTimestamp(data.asOfAt);
   const distinct = new Map<string, StockTechnicalBar>();
@@ -57,6 +72,7 @@ function observedBars(data: StockTechnicalChartData, cutoff: string | null) {
 function sourceLabel(source: string) {
   const token = source.trim().toLowerCase();
   if (token.includes('yfinance') || token.includes('yahoo')) return 'Yahoo Finance';
+  if (token.includes('alpaca') && token.includes('sip')) return 'Alpaca SIP';
   if (token.includes('alpaca')) return 'Alpaca';
   if (token.includes('akshare')) return 'AKShare';
   if (token.includes('tushare')) return 'Tushare';
@@ -92,7 +108,7 @@ function indicatorLegend(layers: StockTechnicalChartLayers, text: Omit<Text, 'vo
 }
 
 export function StockTechnicalPanel({
-  stockCode, data, phase, onRetry, language, interval = data?.interval ?? '1d', playbackScope = 0, onIntervalChange,
+  stockCode, data, phase, onRetry, language, interval = data?.interval ?? '1d', playbackScope = 0,
 }: StockTechnicalPanelProps) {
   const id = useId();
   const [layers, setLayers] = useState<StockTechnicalChartLayers>(DEFAULT_LAYERS);
@@ -105,7 +121,8 @@ export function StockTechnicalPanel({
   const periodText = hourly ? text.hourly : text;
   const asOfSession = Number.isFinite(sessionTimestamp(data?.asOfSession)) ? data?.asOfSession ?? null : null;
   const timeline = data && data.status !== 'unavailable' ? observedBars(data, asOfSession) : [];
-  const scope = data ? `${data.reportId}:${interval}:${playbackScope}` : undefined;
+  const fromReport = data?.reportId !== undefined;
+  const scope = data ? `${data.reportId ?? stockCode}:${interval}:${playbackScope}` : undefined;
   const scopedPlayback = playback?.scope === scope ? playback : null;
   const pickedIndex = scopedPlayback ? timeline.findIndex((bar) => chartBarKey(bar) === scopedPlayback.barKey) : -1;
   const selectedIndex = pickedIndex >= 0 ? pickedIndex : timeline.length - 1;
@@ -165,10 +182,13 @@ export function StockTechnicalPanel({
   const currency = market === 'US' ? 'USD' : null;
   const priceBasis = data?.priceBasis === 'provider_adjusted' ? text.adjusted : data?.priceBasis === 'unadjusted' ? text.raw : text.unknownBasis;
   const provenanceByMode = { report_snapshot: text.snapshot, local_reconstruction: text.local, provider_reconstruction: text.provider };
-  const provenance = data?.dataMode ? provenanceByMode[data.dataMode] : undefined;
-  const reason = (data?.reason && hourly && Object.hasOwn(text.hourlyReasons, data.reason)
-    ? text.hourlyReasons[data.reason as keyof Text['hourlyReasons']] : null)
-    ?? (data?.reason && Object.hasOwn(text.reasons, data.reason) ? text.reasons[data.reason as keyof Text['reasons']] : null);
+  const provenance = fromReport && data?.dataMode ? provenanceByMode[data.dataMode] : undefined;
+  const reasonCode = data?.reason;
+  const noBars = reasonCode === 'no_daily_bars' || reasonCode === 'no_hourly_bars';
+  const reason = !fromReport && noBars ? periodText.empty
+    : (reasonCode && hourly && Object.hasOwn(text.hourlyReasons, reasonCode)
+      ? text.hourlyReasons[reasonCode as keyof Text['hourlyReasons']] : null)
+      ?? (reasonCode && Object.hasOwn(text.reasons, reasonCode) ? text.reasons[reasonCode as keyof Text['reasons']] : null);
   const hasVolume = bars.some(({ volume }) => volume !== null && Number.isFinite(volume) && volume >= 0);
   const hasAverageVolume = bars.some(({ volumeSma20 }) => typeof volumeSma20 === 'number' && Number.isFinite(volumeSma20));
   const showVolume = layers.volume && (hasVolume || (layers.volumeAverage && hasAverageVolume));
@@ -283,26 +303,19 @@ export function StockTechnicalPanel({
         </div>
         {selected && <span className={styles.coverage}>{periodText.sample(bars.length)}</span>}
       </header>
-      {onIntervalChange && (
-        <div className={`${styles.groups} ${styles.intervals}`} role="group" aria-label={text.intervalGroup}>
-          <button type="button" aria-pressed={!hourly} onClick={() => onIntervalChange('1d')}>{text.interval}</button>
-          <button type="button" aria-pressed={hourly} onClick={() => onIntervalChange('1h')}>{text.hourly.interval}</button>
-        </div>
-      )}
-
       {phase === 'loading' && <p className={styles.notice} role="status">{text.loading}</p>}
       {phase === 'error' && <div className={styles.notice} role="alert"><p>{text.error}</p>{retry}</div>}
       {phase === 'ready' && !selected && (
         <div className={styles.notice} role="status">
           <p>{reason ?? periodText.empty}</p>
-          {(providerPending || data?.reason === 'no_daily_bars' || data?.reason === 'no_hourly_bars') && retry}
+          {(providerPending || noBars) && retry}
         </div>
       )}
       {selected && (
         <>
           <div className={styles.provenance}>
             {atEnd && asOfSession && (!hourly || asOfAt) && (
-              <span>{text.through} <time dateTime={hourly && asOfAt ? asOfAt : asOfSession}>
+              <span>{fromReport ? text.through : text.marketThrough} <time dateTime={hourly && asOfAt ? asOfAt : asOfSession}>
                 {hourly && asOfAt ? `${intradayDateFormatter.format(hourTimestamp(asOfAt))} ${text.exchangeTime}` : labelDate(asOfSession)}
               </time></span>
             )}
@@ -423,7 +436,7 @@ export function StockTechnicalPanel({
               </>
             )}
           </details>
-          <p className={styles.method}>{periodText.methodology}</p>
+          <p className={styles.method}>{fromReport ? periodText.methodology : periodText.watchlistMethodology}</p>
         </>
       )}
     </section>

@@ -25,13 +25,16 @@ from src.services.us_volume_profile_evidence import is_valid_us_volume_profile
 
 ChartDirection = Literal["bullish", "bearish"]
 ReportTechnicalChartInterval = Literal["1d", "1h", "5m"]
-ReportTechnicalChartSession = Literal["pre", "regular", "post"]
+WatchlistTechnicalChartInterval = Literal["1d", "1h"]
+ReportTechnicalChartPhase = Literal["pre", "regular", "post"]
+ReportTechnicalChartSession = Literal["pre", "regular", "post", "all"]
 
 
 class ReportTechnicalChartBar(BaseModel):
     date: date
     timestamp: Optional[AwareDatetime] = Field(None, description="Start of the intraday bar")
     ended_at: Optional[AwareDatetime] = Field(None, description="End of the intraday bar")
+    market_session: Optional[ReportTechnicalChartPhase] = None
     shortened: Optional[bool] = Field(None, description="Regular-session interval shorter than one hour")
     open: float
     high: float
@@ -111,6 +114,19 @@ class ReportTechnicalChartIndicators(TypedDict, total=False):
     volume_sma: ReportTechnicalVolumeSmaParameters
 
 
+class ReportTechnicalChartSegment(BaseModel):
+    market_session: ReportTechnicalChartPhase
+    session_starts_at: Optional[AwareDatetime] = None
+    session_ends_at: Optional[AwareDatetime] = None
+    as_of_at: Optional[AwareDatetime] = None
+    status: Literal["available", "partial", "unavailable"]
+    reason: Optional[str] = None
+    source: Optional[str] = None
+    price_basis: Optional[Literal["unadjusted", "provider_adjusted", "unknown"]] = None
+    provider_fetched_at: Optional[AwareDatetime] = None
+    price_cache: Optional[Literal["saved", "reused"]] = None
+
+
 class _TechnicalChartPriceWindow(BaseModel):
     stock_code: str
     market: Optional[str] = None
@@ -130,13 +146,22 @@ class _TechnicalChartPriceWindow(BaseModel):
     data_mode: Optional[Literal["report_snapshot", "local_reconstruction", "provider_reconstruction"]] = None
     price_cache: Optional[Literal["saved", "reused"]] = None
     bars: List[ReportTechnicalChartBar] = Field(default_factory=list)
+    segments: List[ReportTechnicalChartSegment] = Field(default_factory=list)
+    mixed_price_basis: Optional[bool] = None
 
 
-class ReportTechnicalChart(_TechnicalChartPriceWindow):
-    report_id: int
-    report_at: Optional[AwareDatetime] = None
+class _TechnicalStudyWindow(_TechnicalChartPriceWindow):
     indicators: ReportTechnicalChartIndicators = Field(default_factory=dict)
     momentum_indicators: Optional[ReportTechnicalChartMomentum] = None
+
+
+class ReportTechnicalChart(_TechnicalStudyWindow):
+    report_id: int
+    report_at: Optional[AwareDatetime] = None
+
+
+class WatchlistTechnicalChart(_TechnicalStudyWindow):
+    interval: WatchlistTechnicalChartInterval = "1d"
 
 
 class StockSessionChart(_TechnicalChartPriceWindow):
