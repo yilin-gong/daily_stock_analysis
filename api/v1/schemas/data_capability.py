@@ -44,6 +44,11 @@ class DataProviderCapability(BaseModel):
     warnings: List[str] = Field(default_factory=list, description="Stable warning codes")
     last_error: Optional[str] = Field(None, description="Last known non-sensitive error summary")
     cooldown: Optional[bool] = Field(None, description="Whether the provider is currently in cooldown")
+    last_success: Optional[str] = Field(None, description="Most recent successful request observed across markets")
+    observed_markets: Dict[str, str] = Field(
+        default_factory=dict,
+        description="Latest successful request timestamp for each market with recorded evidence",
+    )
 
 
 class DataDatasetQuality(BaseModel):

@@ -70,7 +70,6 @@ from src.llm.usage import (
     attach_message_hmacs,
     extract_usage_payload,
     normalize_litellm_usage,
-    should_persist_usage_telemetry,
 )
 from src.llm.local_cli_backend import redact_diagnostic_text
 from src.llm.provider_cache import (
@@ -95,7 +94,12 @@ from src.report_language import (
     localize_trend_prediction,
     normalize_report_language,
 )
-from src.schemas.decision_action import build_action_fields
+from src.schemas.decision_action import (
+    DecisionActionSource,
+    build_action_fields,
+    localize_action_label,
+    normalize_decision_action,
+)
 from src.schemas.decision_scale import (
     CANONICAL_DECISION_SCALE_PROMPT_EN,
     CANONICAL_DECISION_SCALE_PROMPT_ZH,
@@ -375,7 +379,7 @@ def check_content_integrity(
     if result.sentiment_score is None:
         missing.append("sentiment_score")
     advice = result.operation_advice
-    if not advice or not isinstance(advice, str) or _is_blank_text(advice):
+    if _is_blank_text(advice):
         missing.append("operation_advice")
     summary = result.analysis_summary
     if not summary or not isinstance(summary, str) or _is_blank_text(summary):
@@ -1067,7 +1071,7 @@ def stabilize_decision_with_structure(
     such as 震荡/洗盘观察 when support, resistance, and fund flow do not confirm
     an immediate buy/sell action.
     """
-    if not result:
+    if not result or getattr(result, "decision_action_source", None) in {"missing", "failed"}:
         return
 
     try:
@@ -1482,6 +1486,8 @@ def _apply_hold_watch_dashboard(
         core["position_advice"] = position_advice
     position_advice["no_position"] = no_position
     position_advice["has_position"] = has_position
+    if getattr(result, "decision_action_source", None) in {"model_action", "model_advice", "position_advice"}:
+        result.decision_position_advice_sources = {"has_position": "guardrail", "no_position": "guardrail"}
 
     stability = {
         "applied": True,
@@ -1788,6 +1794,7 @@ class AnalysisResult:
     # 旧历史记录未持久化 news_result_count，重建时必须与明确的 None 区分，
     # 否则会把未知旧数据误报成「未配置搜索渠道」。实时分析默认值始终可信。
     news_result_count_known: bool = True
+    news_search_status: Optional[str] = None
     # 本次分析实际收到的消息面证据（news_context）是否非空。
     # news_result_count 只是「实时搜索命中了几条」，而披露断言的是「结论有没有用到
     # 新闻面证据」——两者是不同命题：news_context 还可能来自社交情绪或本地已落库的
@@ -1804,6 +1811,11 @@ class AnalysisResult:
 
     # ========== 模型标记（Issue #528）==========
     model_used: Optional[str] = None  # 分析使用的 LLM 模型（完整名，如 gemini/gemini-3.6-flash）
+    requested_model: Optional[str] = None
+    response_model: Optional[str] = None
+    decision_action_source: Optional[DecisionActionSource] = None
+    decision_initial_action: Optional[str] = None
+    decision_position_advice_sources: Optional[Dict[str, str]] = None
 
     # ========== 历史对比（Report Engine P0）==========
     query_id: Optional[str] = None  # 本次分析 query_id，用于历史对比时排除本次记录
@@ -1825,6 +1837,9 @@ class AnalysisResult:
             'report_language': self.report_language,
             'action': self.action,
             'action_label': self.action_label,
+            'decision_action_source': self.decision_action_source,
+            'decision_initial_action': self.decision_initial_action,
+            'decision_position_advice_sources': self.decision_position_advice_sources,
             'dashboard': self.dashboard,  # 决策仪表盘数据
             'trend_analysis': self.trend_analysis,
             'short_term_outlook': self.short_term_outlook,
@@ -1847,12 +1862,15 @@ class AnalysisResult:
             'search_performed': self.search_performed,
             'news_result_count': self.news_result_count,
             'news_result_count_known': self.news_result_count_known,
+            'news_search_status': self.news_search_status,
             'news_evidence_present': self.news_evidence_present,
             'success': self.success,
             'error_message': self.error_message,
             'current_price': self.current_price,
             'change_pct': self.change_pct,
             'model_used': self.model_used,
+            'requested_model': self.requested_model,
+            'response_model': self.response_model,
             'market_structure_context': self.market_structure_context,
         }
 
@@ -1911,6 +1929,70 @@ class AnalysisResult:
         return star_map.get(str(self.confidence_level or "").strip().lower(), "⭐⭐")
 
 
+def known_report_position(portfolio_context: Any, code: str) -> Optional[bool]:
+    """Return held/empty only for a known quantity scoped to this report."""
+    if not isinstance(portfolio_context, dict):
+        return None
+    symbol = portfolio_context.get("symbol")
+    if isinstance(symbol, str) and symbol.strip():
+        match = symbol.strip().upper().removesuffix(".US").replace("-", ".")
+        if match != str(code).strip().upper().removesuffix(".US").replace("-", "."):
+            return None
+    quantity = portfolio_context.get("quantity")
+    if isinstance(quantity, bool):
+        return None
+    try:
+        number = float(quantity)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return number != 0 if math.isfinite(number) else None
+
+
+def _report_position_advice(dashboard: Any) -> Any:
+    core = dashboard.get("core_conclusion") if isinstance(dashboard, dict) else None
+    return core.get("position_advice") if isinstance(core, dict) else None
+
+
+def model_position_advice_sources(raw_advice: Any, dashboard: Any) -> Dict[str, str]:
+    """Record which branch advice actually appeared before dashboard defaults."""
+    branches = _report_position_advice(dashboard)
+    placeholders = {"n/a", "na", "none", "null", "unknown", "tbd", "无", "数据缺失"}
+    for language in ("zh", "en", "ko"):
+        placeholders.update((get_placeholder_text(language).casefold(), get_unknown_text(language).casefold(),
+                             get_no_data_text(language).casefold()))
+    sources = {}
+    for key in ("has_position", "no_position"):
+        values = (choices.get(key) for choices in (branches, raw_advice) if isinstance(choices, dict))
+        observed = any(isinstance(value, str) and value.strip() and value.strip().casefold() not in placeholders
+                       for value in values)
+        sources[key] = "model" if observed else "missing"
+    return sources
+
+
+def read_model_decision(
+    explicit_action: Any,
+    raw_advice: Any,
+    dashboard: Any,
+    *,
+    has_position: Optional[bool] = None,
+) -> tuple[Optional[str], str, DecisionActionSource]:
+    """Resolve decision evidence from the model before applying presentation defaults."""
+    advice = raw_advice.strip() if isinstance(raw_advice, str) else ""
+    if isinstance(explicit_action, str):
+        if action := normalize_decision_action(explicit_action):
+            return action, advice, "model_action"
+    if action := normalize_decision_action(advice):
+        return action, advice, "model_advice"
+    if has_position is not None:
+        branches = _report_position_advice(dashboard)
+        key = "has_position" if has_position else "no_position"
+        for choices in (raw_advice, branches):
+            selected = choices.get(key) if isinstance(choices, dict) else None
+            if isinstance(selected, str) and (action := normalize_decision_action(selected)):
+                return action, selected.strip(), "position_advice"
+    return None, advice, "missing"
+
+
 def populate_decision_action_fields(
     result: AnalysisResult,
     *,
@@ -1932,6 +2014,7 @@ def populate_decision_action_fields(
         report_language=getattr(result, "report_language", "zh"),
         sentiment_score=getattr(result, "sentiment_score", None),
         guardrail_reason=getattr(result, "guardrail_reason", None),
+        decision_action_source=getattr(result, "decision_action_source", None),
         align_with_score=align_with_score,
     )
     result.action = fields["action"]
@@ -3628,6 +3711,11 @@ Output strictly in the following JSON format. This is a complete Decision Dashbo
                     },
                 ) from fallback_exc
             used_fallback_backend = True
+        diagnostics = getattr(result, "diagnostics", None) or {}
+        if requested_model := diagnostics.get("requested_model"):
+            result.usage["requested_model"] = requested_model
+        if response_model := diagnostics.get("response_model"):
+            result.usage.setdefault("response_model", response_model)
         if used_fallback_backend:
             # A generation backend fallback is distinct from a model alias.
             result.usage = {**result.usage, "route_model": result.usage.get("route_model") or result.model}
@@ -3685,6 +3773,7 @@ Output strictly in the following JSON format. This is a complete Decision Dashbo
         last_model: Optional[str] = None
         last_provider: Optional[str] = None
         last_usage: Dict[str, Any] = {}
+        observe_response = (audit_context or {}).get("model_response_observer")
         effective_system_prompt = system_prompt or self.TEXT_SYSTEM_PROMPT
         router_model_names = set(get_configured_llm_models(config.llm_model_list))
         for model in models_to_try:
@@ -3835,7 +3924,10 @@ Output strictly in the following JSON format. This is a complete Decision Dashbo
                     if usage_provider:
                         _stream_usage.setdefault("provider", usage_provider)
                     _stream_usage["route_model"] = model
+                    _stream_usage["requested_model"] = model
                     last_usage = _stream_usage
+                    if callable(observe_response):
+                        observe_response(_stream_usage, actual_model)
                     if response_validator is not None:
                         response_validator(_stream_text)
                     return _stream_text, actual_model, _stream_usage
@@ -3866,7 +3958,7 @@ Output strictly in the following JSON format. This is a complete Decision Dashbo
                 if response_provider:
                     last_provider = response_provider
                 content = self._extract_completion_text(response)
-                if content:
+                if content or (response is not None and callable(observe_response)):
                     usage_messages = None if audit_context is not None else call_kwargs["messages"]
                     usage = self._normalize_usage(
                         extract_usage_payload(response),
@@ -3882,15 +3974,19 @@ Output strictly in the following JSON format. This is a complete Decision Dashbo
                         usage.setdefault("response_model", response_model)
                     if response_provider or usage_provider:
                         usage.setdefault("provider", response_provider or usage_provider)
-                    last_response_text = content
-                    last_model = actual_model
-                    if response_provider:
-                        last_provider = response_provider
                     usage["route_model"] = model
-                    last_usage = usage
-                    if response_validator is not None:
-                        response_validator(content)
-                    return (content, actual_model, usage)
+                    usage["requested_model"] = model
+                    if callable(observe_response):
+                        observe_response(usage, actual_model)
+                    if content:
+                        last_response_text = content
+                        last_model = actual_model
+                        if response_provider:
+                            last_provider = response_provider
+                        last_usage = usage
+                        if response_validator is not None:
+                            response_validator(content)
+                        return (content, actual_model, usage)
                 raise ValueError("LLM returned empty response")
 
             except Exception as e:
@@ -3944,8 +4040,11 @@ Output strictly in the following JSON format. This is a complete Decision Dashbo
             )
             if isinstance(result, tuple):
                 text, model_used, usage = result
-                if should_persist_usage_telemetry(usage):
-                    persist_llm_usage(usage, model_used, call_type="market_review")
+                backend, _ = self._resolve_generation_backend_config()
+                persist_llm_usage(
+                    usage, model_used, call_type="market_review", attempt_kind="initial",
+                    backend=(usage or {}).get("backend") or backend,
+                )
                 return text
             return result
         except GenerationError:
@@ -3977,13 +4076,19 @@ Output strictly in the following JSON format. This is a complete Decision Dashbo
             )
             if not isinstance(result, GenerationResult):
                 raise TypeError("generation backend returned an invalid result")
-            if should_persist_usage_telemetry(result.usage):
-                persist_llm_usage(result.usage, result.model, call_type="market_review")
+            persist_llm_usage(
+                result.usage, result.model, call_type="market_review", attempt_kind="initial", backend=result.backend,
+            )
             return result
         except GenerationError:
             raise
         except _AllModelsFailedError as exc:
             backend_id, fallback_backend_id = self._resolve_generation_backend_config()
+            if exc.last_response_text is not None:
+                persist_llm_usage(
+                    exc.last_usage, exc.last_model, call_type="market_review", attempt_kind="initial",
+                    backend=fallback_backend_id or backend_id,
+                )
             if not fallback_backend_id and backend_id == LITELLM_BACKEND_ID:
                 logger.warning(
                     "[generate_text_with_metadata] Primary LiteLLM exhausted all configured models; "
@@ -4123,6 +4228,7 @@ Output strictly in the following JSON format. This is a complete Decision Dashbo
                 analysis_summary=summary,
                 risk_warning=risk_warning,
                 success=False,
+                decision_action_source="failed",
                 error_message=(
                     f"{backend_error.error_code.value}: {field}={requested_backend}"
                 ),
@@ -4152,6 +4258,7 @@ Output strictly in the following JSON format. This is a complete Decision Dashbo
                     ko='LLM API 키(GEMINI_API_KEY/ANTHROPIC_API_KEY/OPENAI_API_KEY)를 설정한 뒤 다시 시도하세요.',
                 ),
                 success=False,
+                decision_action_source="failed",
                 error_message=_localized_text(
                     report_language,
                     en='LLM API key is not configured',
@@ -4223,11 +4330,24 @@ Output strictly in the following JSON format. This is a complete Decision Dashbo
 
             # 使用 litellm 调用（支持完整性校验重试）
             current_prompt = prompt
+            has_position = known_report_position(context.get("portfolio_context"), code)
             retry_count = 0
             max_retries = config.report_integrity_retry if config.report_integrity_enabled else 0
 
             while True:
                 start_time = time.time()
+                attempted_backend_id = backend_id
+                attempt_kind = "integrity_retry" if retry_count else "initial"
+                observed_response = False
+
+                def record_litellm_response(usage, model) -> None:
+                    nonlocal observed_response
+                    persist_llm_usage(
+                        usage, model, call_type="analysis", stock_code=code,
+                        attempt_kind=attempt_kind, backend=LITELLM_BACKEND_ID,
+                    )
+                    observed_response = True
+
                 try:
                     response_text, model_used, llm_usage = self._call_litellm(
                         current_prompt,
@@ -4236,7 +4356,7 @@ Output strictly in the following JSON format. This is a complete Decision Dashbo
                         stream=True,
                         stream_progress_callback=stream_progress_callback,
                         response_validator=self._validate_json_response,
-                        audit_context=legacy_audit_context,
+                        audit_context={**legacy_audit_context, "model_response_observer": record_litellm_response},
                     )
                 except _AllModelsFailedError as exc:
                     if exc.last_response_text is not None:
@@ -4248,9 +4368,17 @@ Output strictly in the following JSON format. This is a complete Decision Dashbo
                         response_text = exc.last_response_text
                         model_used = exc.last_model
                         llm_usage = exc.last_usage
+                        attempted_backend_id = LITELLM_BACKEND_ID
                     else:
                         raise
                 elapsed = time.time() - start_time
+                # Count each completed model request even if the report needs
+                # another attempt to fill required fields or cannot be parsed.
+                if not observed_response:
+                    persist_llm_usage(
+                        llm_usage, model_used, call_type="analysis", stock_code=code, attempt_kind=attempt_kind,
+                        backend=(llm_usage or {}).get("backend") or attempted_backend_id,
+                    )
 
                 # 记录响应信息
                 logger.info(
@@ -4271,11 +4399,16 @@ Output strictly in the following JSON format. This is a complete Decision Dashbo
                 _emit_progress(parse_progress, f"{name}：LLM 返回完成，正在解析 JSON")
 
                 # 解析响应
-                result = self._parse_response(response_text, code, name)
+                if has_position is None:
+                    result = self._parse_response(response_text, code, name)
+                else:
+                    result = self._parse_response(response_text, code, name, has_position=has_position)
                 result.raw_response = response_text
                 result.search_performed = bool(news_context)
                 result.market_snapshot = self._build_market_snapshot(context)
                 result.model_used = model_used
+                result.requested_model = llm_usage.get("requested_model")
+                result.response_model = llm_usage.get("response_model")
                 result.report_language = report_language
                 normalize_chip_structure_availability(result, context.get("chip"))
 
@@ -4315,9 +4448,6 @@ Output strictly in the following JSON format. This is a complete Decision Dashbo
                     )
                     break
 
-            if should_persist_usage_telemetry(llm_usage):
-                persist_llm_usage(llm_usage, model_used, call_type="analysis", stock_code=code)
-
             logger.info(f"[LLM解析] {name}({code}) 分析完成: {result.trend_prediction}, 评分 {result.sentiment_score}")
 
             return result
@@ -4345,6 +4475,7 @@ Output strictly in the following JSON format. This is a complete Decision Dashbo
                     ko='분석에 실패했습니다. 잠시 후 다시 시도하거나 수동으로 검토하세요.',
                 ),
                 success=False,
+                decision_action_source="failed",
                 error_message=safe_error,
                 model_used=None,
                 report_language=report_language,
@@ -4464,6 +4595,18 @@ Output strictly in the following JSON format. This is a complete Decision Dashbo
             prompt += market_structure_section
         if isinstance(analysis_context_pack_summary, str) and analysis_context_pack_summary:
             prompt += analysis_context_pack_summary
+        has_position = known_report_position(context.get("portfolio_context"), code)
+        if has_position is not None:
+            branch = "has_position" if has_position else "no_position"
+            prompt += _localized_text(
+                report_language,
+                en=f"\n\nUse `position_advice.{branch}` for this portfolio report’s top-level "
+                   "`operation_advice` and `action`. Keep both position advice branches in the dashboard.",
+                zh=f"\n\n本次持仓报告的顶层 `operation_advice` 和 `action` 请使用 `position_advice.{branch}` "
+                   "对应的建议，同时保留仪表盘中的两类持仓建议。",
+                ko=f"\n\n이 포트폴리오 보고서의 최상위 `operation_advice`와 `action`은 `position_advice.{branch}`를 "
+                   "기준으로 작성하고 대시보드에는 두 가지 조언을 모두 유지하세요.",
+            )
         if english:
             prompt += f"""
 
@@ -5241,8 +5384,11 @@ Output the complete Decision Dashboard in JSON format."""
         *,
         require_phase_decision: bool = False,
     ) -> Tuple[bool, List[str]]:
-        """Delegate to module-level check_content_integrity."""
-        return check_content_integrity(result, require_phase_decision=require_phase_decision)
+        """Check presentation and request repair for missing model advice."""
+        _, missing = check_content_integrity(result, require_phase_decision=require_phase_decision)
+        if getattr(result, "decision_action_source", None) == "missing" and "operation_advice" not in missing:
+            missing.append("operation_advice")
+        return not missing, missing
 
     def _build_integrity_complement_prompt(self, missing_fields: List[str], report_language: str = "zh") -> str:
         """Build complement instruction for missing mandatory fields."""
@@ -5468,7 +5614,9 @@ Output the complete Decision Dashboard in JSON format."""
         self, 
         response_text: str, 
         code: str, 
-        name: str
+        name: str,
+        *,
+        has_position: Optional[bool] = None,
     ) -> AnalysisResult:
         """
         解析 Gemini 响应（决策仪表盘版）
@@ -5504,16 +5652,16 @@ Output the complete Decision Dashboard in JSON format."""
             if ai_stock_name and (name.startswith('股票') or name == code or 'Unknown' in name):
                 name = ai_stock_name
 
-            # 解析所有字段，使用默认值防止缺失
-            # 解析 decision_type，如果没有则根据 operation_advice 推断
-            decision_type = data.get('decision_type', '')
-            if not decision_type:
-                op = data.get('operation_advice', localize_operation_advice('持有', report_language))
-                decision_type = infer_decision_type_from_advice(op, default='hold')
-
             explicit_action = data.get("action")
-            if explicit_action is None and isinstance(dashboard, dict):
+            if (not isinstance(explicit_action, str) or normalize_decision_action(explicit_action) is None) and isinstance(dashboard, dict):
                 explicit_action = dashboard.get("action")
+            action, advice, action_source = read_model_decision(
+                explicit_action, data.get("operation_advice"), dashboard, has_position=has_position,
+            )
+            operation_advice = advice or localize_action_label(action, report_language) or get_placeholder_text(report_language)
+            decision_type = data.get("decision_type")
+            if not decision_type or action_source == "position_advice":
+                decision_type = infer_decision_type_from_advice(operation_advice, default="hold")
 
             result = AnalysisResult(
                 code=code,
@@ -5521,8 +5669,11 @@ Output the complete Decision Dashboard in JSON format."""
                 # 核心指标
                 sentiment_score=int(data.get('sentiment_score', 50)),
                 trend_prediction=data.get('trend_prediction', localize_trend_prediction('震荡', report_language)),
-                operation_advice=data.get('operation_advice', localize_operation_advice('持有', report_language)),
+                operation_advice=operation_advice,
                 decision_type=decision_type,
+                decision_action_source=action_source,
+                decision_initial_action=action,
+                decision_position_advice_sources=model_position_advice_sources(data.get("operation_advice"), dashboard),
                 confidence_level=localize_confidence_level(
                     data.get('confidence_level', localize_confidence_level('中', report_language)),
                     report_language,
@@ -5561,7 +5712,7 @@ Output the complete Decision Dashboard in JSON format."""
             )
             return populate_decision_action_fields(
                 result,
-                explicit_action=explicit_action,
+                explicit_action=action,
                 align_with_score=False,
             )
                 
@@ -5693,6 +5844,7 @@ Output the complete Decision Dashboard in JSON format."""
             ),
             raw_response=response_text,
             success=False,
+            decision_action_source="failed",
             error_message='LLM response is not valid JSON; analysis result will not be persisted',
             report_language=report_language,
         )

@@ -214,6 +214,7 @@ class AnalysisService:
             sentiment_score=getattr(result, "sentiment_score", None),
             guardrail_reason=getattr(result, "guardrail_reason", None),
             align_with_score=True,
+            decision_action_source=getattr(result, "decision_action_source", None),
         )
         diagnostic_context = get_current_diagnostic_context()
         trace_id = diagnostic_context.trace_id if diagnostic_context is not None else query_id
@@ -248,6 +249,8 @@ class AnalysisService:
                 "current_price": result.current_price,
                 "change_pct": result.change_pct,
                 "model_used": getattr(result, "model_used", None),
+                "requested_model": getattr(result, "requested_model", None),
+                "response_model": getattr(result, "response_model", None),
                 "market_phase_summary": market_phase_summary,
                 "asset_type": asset_type_from_canonical_code(result.code),
             },

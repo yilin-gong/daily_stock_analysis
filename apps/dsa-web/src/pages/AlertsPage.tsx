@@ -32,8 +32,21 @@ const ALERTS_TEXT = {
   zh: {
     title: '告警中心',
     description: '管理事件告警、日线技术指标、自选股、持仓/账户联动和大盘红绿灯规则，执行一次性测试，并查看后台评估任务记录的触发历史。',
-    testResult: '测试结果',
+    testResult: '模拟评估结果',
     testRuleName: '规则',
+    testNote: '本次仅评估规则，不发送通知，也不写入触发历史。',
+    crossTestNote: '模拟检查当前价格是否达到阈值。后台监控还会检查价格是否从阈值另一侧穿过。',
+    testMatched: '条件满足',
+    testUnmatched: '条件未满足',
+    testSkipped: '数据不足，已跳过',
+    testFailed: '评估失败',
+    testCounts: (evaluated: number, matched: number, degraded: number, skipped: number) =>
+      `评估 ${evaluated} · 满足 ${matched} · 降级 ${degraded} · 跳过 ${skipped}`,
+    observed: '观察值',
+    quoteTime: '行情时间',
+    monitor: { running: '后台告警监控运行中', stopped: '后台告警监控尚未运行', disabled: '后台告警监控已关闭' },
+    monitorDisabledHint: '请在设置中开启事件监控，启用的规则才会定期评估。',
+    monitorStoppedHint: '事件监控已配置，当前服务尚未开始轮询。',
     notificationTitle: '通知尝试记录',
     notificationLoading: '正在加载通知尝试记录',
     notificationEmpty: '暂无通知尝试记录',
@@ -49,8 +62,21 @@ const ALERTS_TEXT = {
   en: {
     title: 'Alert center',
     description: 'Manage alert rules, run one-off tests, and review background evaluation and delivery records.',
-    testResult: 'Test result',
+    testResult: 'Simulation result',
     testRuleName: 'Rule',
+    testNote: 'This evaluation sends no notification and creates no trigger history.',
+    crossTestNote: 'The simulation checks the current price against the threshold. Monitoring also checks for a crossing from the other side.',
+    testMatched: 'Condition met',
+    testUnmatched: 'Condition not met',
+    testSkipped: 'Skipped due to missing or stale data',
+    testFailed: 'Evaluation failed',
+    testCounts: (evaluated: number, matched: number, degraded: number, skipped: number) =>
+      `${evaluated} evaluated · ${matched} matched · ${degraded} degraded · ${skipped} skipped`,
+    observed: 'Observed value',
+    quoteTime: 'Quote time',
+    monitor: { running: 'Background alert monitoring is running', stopped: 'Background alert monitoring is not running', disabled: 'Background alert monitoring is off' },
+    monitorDisabledHint: 'Enable event monitoring in Settings to poll enabled rules.',
+    monitorStoppedHint: 'Event monitoring is configured, but this server has not started polling.',
     notificationTitle: 'Notification attempts',
     notificationLoading: 'Loading notification attempts',
     notificationEmpty: 'No notification attempts',
@@ -165,23 +191,24 @@ function testVariant(result: AlertRuleTestResponse): 'success' | 'warning' | 'da
   return result.triggered ? 'success' : 'warning';
 }
 
-function renderTestResultMessage(result: AlertRuleTestResponse): React.ReactNode {
+function renderTestResultMessage(result: AlertRuleTestResponse, language: UiLanguage, ruleType: AlertType): React.ReactNode {
   const targetResults = result.targetResults ?? [];
+  const text = ALERTS_TEXT[language];
+  const status = result.status === 'evaluation_error' ? text.testFailed
+    : result.triggered ? text.testMatched : result.skippedCount ? text.testSkipped : text.testUnmatched;
   return (
     <div className="space-y-2">
-      <div>
-        {result.message}
-        {' · 状态：'}
-        {result.status}
-        {' · 触发：'}
-        {result.triggered ? '是' : '否'}
-        {' · 观察值：'}
-        {result.observedValue == null ? '--' : String(result.observedValue)}
-      </div>
+      <p>{text.testNote}</p>
+      {ruleType === 'price_cross' ? <p>{text.crossTestNote}</p> : null}
+      <p>{status}{result.observedValue == null ? '' : ` · ${text.observed} ${String(result.observedValue)}`}</p>
+      {result.dataTimestamp ? (
+        <p>{text.quoteTime} <time dateTime={result.dataTimestamp}>{formatDateTime(result.dataTimestamp)}</time></p>
+      ) : null}
+      <p className="text-xs">{result.message}</p>
       {result.evaluatedCount != null && result.evaluatedCount > 1 ? (
-        <div className="text-xs">
-          评估 {result.evaluatedCount} · 触发 {result.triggeredCount ?? 0} · 降级 {result.degradedCount ?? 0} · 跳过 {result.skippedCount ?? 0}
-        </div>
+        <p className="text-xs">{text.testCounts(
+          result.evaluatedCount, result.triggeredCount ?? 0, result.degradedCount ?? 0, result.skippedCount ?? 0,
+        )}</p>
       ) : null}
       {targetResults.length > 1 ? (
         <div className="grid gap-1 text-xs">
@@ -237,6 +264,7 @@ const AlertsPage: React.FC = () => {
   const [rules, setRules] = useState<AlertRuleItem[]>([]);
   const [rulesTotal, setRulesTotal] = useState(0);
   const [ruleSources, setRuleSources] = useState<AlertRuleListResponse['ruleSources']>(null);
+  const [monitorStatus, setMonitorStatus] = useState<AlertRuleListResponse['monitorStatus']>(null);
   const [rulesPage, setRulesPage] = useState(1);
   const [enabledFilter, setEnabledFilter] = useState<AlertRuleEnabledFilter>('all');
   const [alertTypeFilter, setAlertTypeFilter] = useState<AlertTypeFilter>('all');
@@ -252,7 +280,7 @@ const AlertsPage: React.FC = () => {
   const [createError, setCreateError] = useState<ParsedApiError | null>(null);
   const [createSuccess, setCreateSuccess] = useState<string | null>(null);
   const [busyRule, setBusyRule] = useState<AlertRuleBusyState | null>(null);
-  const [testResult, setTestResult] = useState<{ ruleName: string; data: AlertRuleTestResponse } | null>(null);
+  const [testResult, setTestResult] = useState<{ ruleName: string; ruleType: AlertType; data: AlertRuleTestResponse } | null>(null);
   const rulesRequestIdRef = useRef(0);
 
   const loadRules = useCallback(async () => {
@@ -279,6 +307,7 @@ const AlertsPage: React.FC = () => {
       setRules(response.items);
       setRulesTotal(response.total);
       setRuleSources(response.ruleSources ?? null);
+      setMonitorStatus(response.monitorStatus ?? null);
       return response;
     } catch (error) {
       if (!isLatestRequest()) return null;
@@ -350,7 +379,7 @@ const AlertsPage: React.FC = () => {
     setTestResult(null);
     try {
       const result = await alertsApi.testRule(rule.id);
-      setTestResult({ ruleName: rule.name, data: result });
+      setTestResult({ ruleName: rule.name, ruleType: rule.alertType, data: result });
     } catch (error) {
       setRulesError(getParsedApiError(error));
     } finally {
@@ -379,6 +408,16 @@ const AlertsPage: React.FC = () => {
         />
       ) : null}
       {rulesError ? <ApiErrorAlert error={rulesError} onDismiss={() => setRulesError(null)} /> : null}
+      {!rulesLoading && !rulesLoadError && monitorStatus === 'running' ? (
+        <p role="status" className="text-sm text-secondary-text">{text.monitor.running}</p>
+      ) : null}
+      {!rulesLoading && !rulesLoadError && monitorStatus && monitorStatus !== 'running' ? (
+        <InlineAlert
+          title={text.monitor[monitorStatus]}
+          message={monitorStatus === 'disabled' ? text.monitorDisabledHint : text.monitorStoppedHint}
+          variant="warning"
+        />
+      ) : null}
       {!rulesLoading && !rulesLoadError && ruleSources && ruleSources.legacyConfigured > 0 ? (
         <InlineAlert
           title="存在环境变量告警规则"
@@ -422,7 +461,7 @@ const AlertsPage: React.FC = () => {
               message={(
                 <div className="space-y-2">
                   <p>{text.testRuleName}: {testResult.ruleName}</p>
-                  {renderTestResultMessage(testResult.data)}
+                  {renderTestResultMessage(testResult.data, language, testResult.ruleType)}
                 </div>
               )}
             />

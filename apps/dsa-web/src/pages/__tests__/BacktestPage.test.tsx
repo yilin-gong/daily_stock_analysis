@@ -1,7 +1,8 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { UiLanguageProvider } from '../../contexts/UiLanguageContext';
 import { UI_LANGUAGE_STORAGE_KEY } from '../../utils/uiLanguage';
+import type { BacktestRunResponse, PerformanceMetrics } from '../../types/backtest';
 import BacktestPage from '../BacktestPage';
 
 const {
@@ -71,7 +72,7 @@ const baseResultItem = {
 };
 
 beforeEach(() => {
-  vi.clearAllMocks();
+  vi.resetAllMocks();
   window.localStorage.clear();
   mockGetOverallPerformance.mockResolvedValue(basePerformance);
   mockGetStockPerformance.mockResolvedValue(null);
@@ -104,7 +105,7 @@ describe('BacktestPage', () => {
     render(<BacktestPage />);
 
     const filterInput = await screen.findByPlaceholderText('按股票代码筛选（留空表示全部）');
-    const windowInput = screen.getByPlaceholderText('10');
+    const windowInput = screen.getByRole('spinbutton', { name: '评估窗口' });
 
     expect(filterInput).toHaveClass('input-surface');
     expect(filterInput).toHaveClass('input-focus-glow');
@@ -113,7 +114,7 @@ describe('BacktestPage', () => {
     expect(screen.getByRole('heading', { level: 1, name: '回测' })).toBeInTheDocument();
     expect(screen.getByRole('textbox', { name: '股票' })).toBe(filterInput);
     expect(screen.getByRole('spinbutton', { name: '评估窗口' })).toBe(windowInput);
-    expect(screen.getByRole('combobox', { name: '阶段' })).toBeInTheDocument();
+    expect(screen.getByRole('combobox', { name: '结果阶段' })).toBeInTheDocument();
 
     expect(await screen.findByText('盈利')).toBeInTheDocument();
     expect(screen.getByText('已完成')).toBeInTheDocument();
@@ -165,33 +166,99 @@ describe('BacktestPage', () => {
     expect(mockGetResults).toHaveBeenCalledTimes(1);
   });
 
+  it('shows saved results while metrics load without replacing a draft window', async () => {
+    let resolveMetrics!: (value: PerformanceMetrics) => void;
+    mockGetOverallPerformance.mockReturnValueOnce(new Promise<PerformanceMetrics>((resolve) => {
+      resolveMetrics = resolve;
+    }));
+
+    render(<BacktestPage />);
+
+    expect(await screen.findByText('贵州茅台')).toBeVisible();
+    expect(screen.getByText('正在加载指标…')).toBeVisible();
+    const input = screen.getByRole('spinbutton', { name: '评估窗口' });
+    fireEvent.change(input, { target: { value: '15' } });
+    await act(async () => resolveMetrics(basePerformance));
+
+    expect(input).toHaveValue(15);
+    expect(await screen.findByText('方向准确率')).toBeVisible();
+    expect(mockGetResults).toHaveBeenCalledExactlyOnceWith({ page: 1, limit: 20 });
+    expect(screen.getByText('全部股票 · 所有窗口')).toBeVisible();
+  });
+
+  it('distinguishes a failed results request from a successful empty result and retries the read', async () => {
+    mockGetResults.mockRejectedValueOnce(new Error('Results unavailable'));
+    render(<BacktestPage />);
+
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent('Results unavailable');
+    expect(screen.queryByText('暂无结果')).not.toBeInTheDocument();
+    fireEvent.click(within(alert).getByRole('button', { name: '重试' }));
+
+    expect(await screen.findByText('贵州茅台')).toBeVisible();
+    expect(mockRun).not.toHaveBeenCalled();
+  });
+
+  it('shows the applied scope on a filtered empty result and clears the scope without running a backtest', async () => {
+    mockGetResults.mockImplementation(async ({ code }: { code?: string }) => ({
+      total: code ? 0 : 1, page: 1, limit: 20, items: code ? [] : [baseResultItem],
+    }));
+    render(<BacktestPage />);
+    expect(await screen.findByText('贵州茅台')).toBeVisible();
+
+    const input = screen.getByRole('textbox', { name: '股票' });
+    fireEvent.change(input, { target: { value: 'DEMO' } });
+    fireEvent.click(screen.getByRole('button', { name: '应用筛选' }));
+
+    expect(await screen.findByText('没有符合筛选条件的结果')).toBeVisible();
+    expect(screen.getByText('当前结果范围为 筛选 DEMO · 所有窗口。')).toBeVisible();
+    expect(screen.getByText('暂无 DEMO 的匹配指标')).toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: '清除筛选' }));
+
+    expect(await screen.findByText('贵州茅台')).toBeVisible();
+    expect(input).toHaveValue('');
+    expect(mockRun).not.toHaveBeenCalled();
+  });
+
   it('keeps draft filters out of the loaded result headings and pagination', async () => {
     const result = { total: 21, page: 1, limit: 20, items: [baseResultItem] };
     mockGetResults.mockResolvedValueOnce(result).mockResolvedValueOnce({ ...result, page: 2 });
 
     render(<BacktestPage />);
 
-    expect(await screen.findByText('全部股票 · 10 日窗口')).toBeInTheDocument();
+    expect(await screen.findByText('全部股票 · 所有窗口')).toBeInTheDocument();
     fireEvent.change(screen.getByPlaceholderText('按股票代码筛选（留空表示全部）'), { target: { value: 'aapl' } });
-    fireEvent.change(screen.getByPlaceholderText('10'), { target: { value: '1' } });
+    fireEvent.change(screen.getByRole('spinbutton', { name: '评估窗口' }), { target: { value: '1' } });
     fireEvent.change(screen.getByDisplayValue('全部阶段'), { target: { value: 'intraday' } });
     fireEvent.change(screen.getByLabelText('分析开始日期'), { target: { value: '2026-03-01' } });
 
-    expect(screen.getByText('全部股票 · 10 日窗口')).toBeInTheDocument();
+    expect(screen.getByText('全部股票 · 所有窗口')).toBeInTheDocument();
     expect(screen.getByRole('columnheader', { name: '窗口收益' })).toBeInTheDocument();
     expect(screen.queryByRole('columnheader', { name: '实际表现' })).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: '2' }));
 
     expect(await screen.findByText('共 21 条结果 · 第 2 / 2 页')).toBeInTheDocument();
-    expect(mockGetResults).toHaveBeenLastCalledWith({ evalWindowDays: 10, page: 2, limit: 20 });
+    expect(mockGetResults).toHaveBeenLastCalledWith({ page: 2, limit: 20 });
 
-    fireEvent.click(screen.getByRole('button', { name: '筛选' }));
+    fireEvent.click(screen.getByRole('button', { name: '应用筛选' }));
 
     expect(await screen.findByRole('columnheader', { name: '实际表现' })).toBeInTheDocument();
     expect(screen.getByText('筛选 AAPL · 1 日窗口 · 盘中 · 自 2026-03-01')).toBeInTheDocument();
     expect(mockGetResults).toHaveBeenLastCalledWith({
       code: 'AAPL', evalWindowDays: 1, analysisDateFrom: '2026-03-01', analysisPhase: 'intraday', page: 1, limit: 20,
     });
+  });
+
+  it('labels a phase-filtered blank window as server-selected instead of all windows', async () => {
+    render(<BacktestPage />);
+    expect(await screen.findByText('全部股票 · 所有窗口')).toBeVisible();
+    fireEvent.change(screen.getByRole('combobox', { name: '结果阶段' }), { target: { value: 'intraday' } });
+    fireEvent.click(screen.getByRole('button', { name: '应用筛选' }));
+
+    expect(await screen.findByText('全部股票 · 自动选择评估窗口 · 盘中')).toBeVisible();
+    expect(screen.getByText('可填写评估窗口，查看指定交易日数的结果。')).toBeVisible();
+    expect(within(screen.getByRole('region', { name: '结果集' })).getByText('10 日窗口')).toBeVisible();
+    expect(mockGetResults).toHaveBeenLastCalledWith({ analysisPhase: 'intraday', page: 1, limit: 20 });
   });
 
   it('falls back to the taxonomy label when backtest actionLabel is missing', async () => {
@@ -290,7 +357,7 @@ describe('BacktestPage', () => {
     render(<BacktestPage />);
 
     const filterInput = await screen.findByPlaceholderText('按股票代码筛选（留空表示全部）');
-    const windowInput = screen.getByPlaceholderText('10');
+    const windowInput = screen.getByRole('spinbutton', { name: '评估窗口' });
     const phaseSelect = screen.getByDisplayValue('全部阶段');
     const fromInput = screen.getByLabelText('分析开始日期');
     const toInput = screen.getByLabelText('分析结束日期');
@@ -300,7 +367,7 @@ describe('BacktestPage', () => {
     fireEvent.change(phaseSelect, { target: { value: 'intraday' } });
     fireEvent.change(fromInput, { target: { value: '2026-03-01' } });
     fireEvent.change(toInput, { target: { value: '2026-03-31' } });
-    fireEvent.click(screen.getByRole('button', { name: '筛选' }));
+    fireEvent.click(screen.getByRole('button', { name: '应用筛选' }));
 
     await waitFor(() => {
       expect(mockGetResults).toHaveBeenLastCalledWith({
@@ -334,7 +401,7 @@ describe('BacktestPage', () => {
     render(<BacktestPage />);
 
     const filterInput = await screen.findByPlaceholderText('按股票代码筛选（留空表示全部）');
-    const windowInput = screen.getByPlaceholderText('10');
+    const windowInput = screen.getByRole('spinbutton', { name: '评估窗口' });
     const fromInput = screen.getByLabelText('分析开始日期');
     const toInput = screen.getByLabelText('分析结束日期');
 
@@ -347,8 +414,6 @@ describe('BacktestPage', () => {
     await waitFor(() => {
       expect(mockRun).toHaveBeenCalledWith({
         code: '600519.SH',
-        force: undefined,
-        minAgeDays: undefined,
         evalWindowDays: 15,
         analysisDateFrom: '2026-03-01',
         analysisDateTo: '2026-03-31',
@@ -375,7 +440,7 @@ describe('BacktestPage', () => {
 
     expect(await screen.findByText('已处理:')).toBeInTheDocument();
     expect(screen.getByText('已保存:')).toBeInTheDocument();
-    expect(screen.getByText('未找到符合条件的历史分析记录')).toBeInTheDocument();
+    expect(screen.getByText('没有符合本次回测条件的历史分析。')).toBeInTheDocument();
   });
 
   it('uses backend-applied eval window when run input is empty', async () => {
@@ -392,7 +457,7 @@ describe('BacktestPage', () => {
     render(<BacktestPage />);
 
     const filterInput = await screen.findByPlaceholderText('按股票代码筛选（留空表示全部）');
-    const windowInput = screen.getByPlaceholderText('10');
+    const windowInput = screen.getByRole('spinbutton', { name: '评估窗口' });
     const fromInput = screen.getByLabelText('分析开始日期');
     const toInput = screen.getByLabelText('分析结束日期');
 
@@ -405,8 +470,6 @@ describe('BacktestPage', () => {
     await waitFor(() => {
       expect(mockRun).toHaveBeenCalledWith({
         code: '600519.SH',
-        force: undefined,
-        minAgeDays: undefined,
         evalWindowDays: undefined,
         analysisDateFrom: '2026-03-01',
         analysisDateTo: '2026-03-31',
@@ -438,35 +501,98 @@ describe('BacktestPage', () => {
       });
     });
 
-    expect(await screen.findByText('未找到符合条件的历史分析记录')).toBeInTheDocument();
+    expect(await screen.findByText('没有符合本次回测条件的历史分析。')).toBeInTheDocument();
   });
 
-  it('switches to next-day validation with the 1D shortcut', async () => {
+  it('runs single-session validation once in the selected scope without force', async () => {
+    let resolveRun!: (value: BacktestRunResponse) => void;
+    mockRun.mockReturnValueOnce(new Promise<BacktestRunResponse>((resolve) => { resolveRun = resolve; }));
     render(<BacktestPage />);
 
-    await screen.findByPlaceholderText('按股票代码筛选（留空表示全部）');
-    fireEvent.click(screen.getByRole('button', { name: '1 日验证' }));
+    await screen.findByText('贵州茅台');
+    fireEvent.change(screen.getByRole('textbox', { name: '股票' }), { target: { value: 'demo' } });
+    fireEvent.change(screen.getByRole('spinbutton', { name: '评估窗口' }), { target: { value: '10' } });
+    fireEvent.change(screen.getByLabelText('分析开始日期'), { target: { value: '2026-06-08' } });
+    fireEvent.change(screen.getByLabelText('分析结束日期'), { target: { value: '2026-06-09' } });
+    fireEvent.change(screen.getByRole('combobox', { name: '结果阶段' }), { target: { value: 'intraday' } });
+    fireEvent.click(screen.getByRole('button', { name: '重新计算已有结果' }));
+
+    const nextDay = screen.getByRole('button', { name: '运行次日验证' });
+    const run = screen.getByRole('button', { name: '运行回测' });
+    act(() => {
+      nextDay.click();
+      run.click();
+    });
+
+    expect(mockRun.mock.calls).toStrictEqual([[{
+      code: 'DEMO', evalWindowDays: 1, analysisDateFrom: '2026-06-08', analysisDateTo: '2026-06-09',
+    }]]);
+    expect(run).toBeDisabled();
+    expect(screen.getByText('阶段只筛选已保存的结果和指标。')).toBeVisible();
+    await act(async () => resolveRun({
+      processed: 6, saved: 1, completed: 0, insufficient: 1, errors: 0,
+      waitingForTradingDays: 2, unusableAnchorOrCalendar: 3, appliedEvalWindowDays: 1,
+      diagnostics: { emptyReason: 'waiting_for_trading_days' },
+    }));
 
     await waitFor(() => {
       expect(mockGetResults).toHaveBeenLastCalledWith({
-        code: undefined,
+        code: 'DEMO',
         evalWindowDays: 1,
-        analysisDateFrom: undefined,
-        analysisDateTo: undefined,
-        analysisPhase: undefined,
+        analysisDateFrom: '2026-06-08',
+        analysisDateTo: '2026-06-09',
+        analysisPhase: 'intraday',
         page: 1,
         limit: 20,
       });
       expect(mockGetOverallPerformance).toHaveBeenLastCalledWith({
         evalWindowDays: 1,
-        analysisDateFrom: undefined,
-        analysisDateTo: undefined,
-        analysisPhase: undefined,
+        analysisDateFrom: '2026-06-08',
+        analysisDateTo: '2026-06-09',
+        analysisPhase: 'intraday',
       });
     });
 
     expect(screen.getByText('实际表现')).toBeInTheDocument();
     expect(screen.getByText('准确性')).toBeInTheDocument();
-    expect(screen.getByText('1 日验证模式会用下一个交易日收盘表现校验 AI 预测。')).toBeInTheDocument();
+    expect(screen.getByText('次日验证比较报告参考交易日收盘与随后第一个交易日收盘。')).toBeInTheDocument();
+    expect(screen.getByText('等待交易日')).toHaveTextContent('等待交易日 2');
+    expect(screen.getByText('缺少日线')).toHaveTextContent('缺少日线 1');
+    expect(screen.getByText('锚点或日历不可用')).toHaveTextContent('锚点或日历不可用 3');
+    expect(screen.getByText('所需交易日尚未收盘，暂缓验证。')).toBeVisible();
+  });
+
+  it('rejects invalid evaluation windows and reversed dates before issuing a run', async () => {
+    render(<BacktestPage />);
+    const window = screen.getByRole('spinbutton', { name: '评估窗口' });
+    fireEvent.change(window, { target: { value: '1.5' } });
+    fireEvent.click(screen.getByRole('button', { name: '运行回测' }));
+    expect(screen.getByRole('alert')).toHaveTextContent('评估窗口须为 1 至 120 的整数。');
+    expect(window).toHaveAttribute('aria-invalid', 'true');
+    expect(mockRun).not.toHaveBeenCalled();
+
+    fireEvent.change(screen.getByLabelText('分析开始日期'), { target: { value: '2026-06-09' } });
+    fireEvent.change(screen.getByLabelText('分析结束日期'), { target: { value: '2026-06-01' } });
+    fireEvent.click(screen.getByRole('button', { name: '运行次日验证' }));
+    expect(screen.getByRole('alert')).toHaveTextContent('分析开始日期不能晚于结束日期。');
+    expect(mockRun).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { code: 'ECONNABORTED', message: 'timeout of 300000ms exceeded' },
+    { response: { status: 504, data: '' } },
+  ])('refreshes saved results for an unconfirmed run without resubmitting the backtest (%j)', async (error) => {
+    mockRun.mockRejectedValueOnce(error);
+    render(<BacktestPage />);
+    fireEvent.change(screen.getByRole('textbox', { name: '股票' }), { target: { value: 'DEMO' } });
+    fireEvent.click(screen.getByRole('button', { name: '运行次日验证' }));
+
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent('服务器可能仍在计算。');
+    fireEvent.change(screen.getByRole('textbox', { name: '股票' }), { target: { value: 'OTHER' } });
+    fireEvent.click(within(alert).getByRole('button', { name: '刷新结果' }));
+
+    expect(mockGetResults).toHaveBeenLastCalledWith(expect.objectContaining({ code: 'DEMO', evalWindowDays: 1 }));
+    expect(mockRun).toHaveBeenCalledTimes(1);
   });
 });

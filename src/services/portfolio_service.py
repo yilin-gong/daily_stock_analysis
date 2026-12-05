@@ -14,10 +14,12 @@ from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
 
 from data_provider.base import canonical_stock_code, normalize_stock_code
 from src.config import get_config
+from src.core.trading_calendar import get_market_now
 from src.repositories.portfolio_repo import (
     DuplicateTradeDedupHashError,
     DuplicateTradeUidError,
     PortfolioBusyError as RepoPortfolioBusyError,
+    PortfolioReplayEvents,
     PortfolioRepository,
 )
 from src.services.portfolio_market_quotes import UsPortfolioPrice, completed_us_session, get_us_portfolio_prices
@@ -32,6 +34,7 @@ except Exception:  # pragma: no cover - optional dependency path
     yf = None
 
 EPS = 1e-8
+_FX_MAX_AGE_DAYS = 3
 VALID_MARKETS = {"cn", "hk", "us", "jp", "kr", "tw"}
 PARTIAL_VALUATION_MARKETS = {"jp", "kr", "tw"}
 VALID_COST_METHODS = {"fifo", "avg"}
@@ -478,12 +481,23 @@ class PortfolioService:
         cost_method: str = "fifo",
         include_realtime: bool = True,
         read_only: bool = False,
+        historical_us_prices: Optional[Dict[str, UsPortfolioPrice]] = None,
+        snapshot_only: bool = False,
+        risk_replay_events: Optional[Dict[int, PortfolioReplayEvents]] = None,
     ) -> Dict[str, Any]:
         """Replay holdings; read-only callers skip live quotes and snapshot writes."""
         as_of_date = as_of or date.today()
         method = self._normalize_cost_method(cost_method)
 
-        if account_id is not None:
+        if risk_replay_events is not None:
+            scope = self.repo.read_risk_replay_scope(
+                account_id, as_of=as_of_date, split_adjustments_through=get_market_now("us").date(),
+            )
+            if account_id is not None and not scope:
+                raise ValueError(f"Active account not found: {account_id}")
+            account_rows = [account for account, _ in scope]
+            risk_replay_events.update((account.id, events) for account, events in scope)
+        elif account_id is not None:
             account = self._require_active_account(account_id)
             account_rows = [account]
         else:
@@ -505,11 +519,16 @@ class PortfolioService:
         }
 
         for account in account_rows:
+            account_history = historical_us_prices
+            if account_history is None and read_only and as_of_date < date.today():
+                account_history = self._cached_us_snapshot_prices(account.id, as_of_date, method)
             account_snapshot = self._replay_account(
                 account=account,
                 as_of_date=as_of_date,
                 cost_method=method,
                 include_realtime=include_realtime and not read_only,
+                historical_us_prices=account_history,
+                ledger_events=risk_replay_events.get(account.id) if risk_replay_events is not None else None,
             )
 
             if not read_only:
@@ -530,6 +549,7 @@ class PortfolioService:
                     positions=account_snapshot["positions_cache"],
                     lots=account_snapshot["lots_cache"],
                     valuation_currency=account.base_currency,
+                    update_position_cache=not snapshot_only,
                 )
 
             accounts_payload.append(account_snapshot["public"])
@@ -577,6 +597,42 @@ class PortfolioService:
             "limitations": aggregate["limitations"],
             "accounts": accounts_payload,
         }
+
+    def _cached_us_snapshot_prices(
+        self, account_id: int, as_of_date: date, cost_method: str,
+    ) -> Dict[str, UsPortfolioPrice]:
+        stored = self.repo.get_daily_snapshot(
+            account_id=account_id, snapshot_date=as_of_date, cost_method=cost_method,
+        )
+        if stored is None or not stored.payload:
+            return {}
+        close_date = completed_us_session(as_of_date)
+        if close_date is None:
+            return {}
+        try:
+            payload = json.loads(stored.payload)
+        except (TypeError, ValueError):
+            return {}
+        positions = payload.get("positions") if isinstance(payload, dict) else None
+        if not isinstance(positions, list):
+            return {}
+        prices: Dict[str, UsPortfolioPrice] = {}
+        for position in positions:
+            if not isinstance(position, dict) or position.get("market") != "us":
+                continue
+            if (
+                position.get("price_available") is not True or position.get("price_stale") is not False
+                or position.get("price_source") != "history_close" or position.get("price_provider") != "yfinance"
+                or position.get("price_date") != close_date.isoformat()
+            ):
+                continue
+            symbol, price = position.get("symbol"), position.get("last_price")
+            if (
+                isinstance(symbol, str) and symbol
+                and isinstance(price, (int, float)) and not isinstance(price, bool) and isfinite(price) and price > 0
+            ):
+                prices[symbol] = UsPortfolioPrice(price, close_date, "history_close", "yfinance", False)
+        return prices
 
     def refresh_fx_rates(
         self,
@@ -749,10 +805,15 @@ class PortfolioService:
         as_of_date: date,
         cost_method: str,
         include_realtime: bool,
+        historical_us_prices: Optional[Dict[str, UsPortfolioPrice]] = None,
+        ledger_events: Optional[PortfolioReplayEvents] = None,
     ) -> Dict[str, Any]:
-        trades = self.repo.list_trades(account.id, as_of=as_of_date)
-        cash_ledger = self.repo.list_cash_ledger(account.id, as_of=as_of_date)
-        corporate_actions = self.repo.list_corporate_actions(account.id, as_of=as_of_date)
+        if ledger_events is None:
+            trades = self.repo.list_trades(account.id, as_of=as_of_date)
+            cash_ledger = self.repo.list_cash_ledger(account.id, as_of=as_of_date)
+            corporate_actions = self.repo.list_corporate_actions(account.id, as_of=as_of_date)
+        else:
+            trades, cash_ledger, corporate_actions = ledger_events.trades, ledger_events.cash, ledger_events.actions
 
         events = []
         for row in cash_ledger:
@@ -912,6 +973,7 @@ class PortfolioService:
             fifo_lots=fifo_lots,
             avg_state=avg_state,
             include_realtime=include_realtime,
+            historical_us_prices=historical_us_prices,
         )
         fx_stale = fx_stale or stale_pos
 
@@ -986,6 +1048,7 @@ class PortfolioService:
         fifo_lots: Dict[Tuple[str, str, str], List[Dict[str, Any]]],
         avg_state: Dict[Tuple[str, str, str], _AvgState],
         include_realtime: bool = True,
+        historical_us_prices: Optional[Dict[str, UsPortfolioPrice]] = None,
     ) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]], float, float, bool]:
         position_rows: List[Dict[str, Any]] = []
         lot_rows: List[Dict[str, Any]] = []
@@ -1020,7 +1083,9 @@ class PortfolioService:
             if active_symbols
             else None
         )
-        us_prices = get_us_portfolio_prices(active_us_symbols, us_close_date) if active_us_symbols and us_close_date else {}
+        us_prices = historical_us_prices or {}
+        if active_us_symbols and us_close_date and historical_us_prices is None:
+            us_prices = get_us_portfolio_prices(active_us_symbols, us_close_date)
 
         for key in sorted(keys):
             symbol, market, currency = key
@@ -1156,15 +1221,26 @@ class PortfolioService:
                 )
 
         expected_close = us_close_date or as_of_date
-        close = self.repo.get_latest_close_with_date(symbol=symbol, as_of=expected_close)
         if us_price is not None and (
-            us_price.source == "realtime_quote" or close is None or us_price.price_date >= close[1]
+            us_price.source == "realtime_quote" or us_price.price_date == expected_close
         ):
             return _ResolvedPositionPrice(
                 price=us_price.price,
                 source=us_price.source,
                 price_date=us_price.price_date,
                 is_stale=us_price.is_stale,
+                is_available=True,
+                provider=us_price.provider,
+            )
+        close = self.repo.get_latest_close_with_date(symbol=symbol, as_of=expected_close)
+        if us_price is not None and us_price.price_date <= expected_close and (
+            close is None or us_price.price_date >= close[1]
+        ):
+            return _ResolvedPositionPrice(
+                price=us_price.price,
+                source=us_price.source,
+                price_date=us_price.price_date,
+                is_stale=True,
                 is_available=True,
                 provider=us_price.provider,
             )
@@ -1454,18 +1530,21 @@ class PortfolioService:
             to_currency=to_norm,
             as_of=as_of_date,
         )
-        if direct is not None and isfinite(direct.rate) and direct.rate > 0:
-            return float(amount) * float(direct.rate), bool(direct.is_stale), "direct_rate"
-
         inverse = self.repo.get_latest_fx_rate(
             from_currency=to_norm,
             to_currency=from_norm,
             as_of=as_of_date,
         )
-        if inverse is not None and isfinite(inverse.rate) and inverse.rate > 0:
-            return float(amount) / float(inverse.rate), bool(inverse.is_stale), "inverse_rate"
-
-        return 0.0, True, "missing_rate"
+        valid_rates = [
+            (row, source, bool(row.is_stale) or (as_of_date - row.rate_date).days > _FX_MAX_AGE_DAYS)
+            for row, source in ((direct, "direct_rate"), (inverse, "inverse_rate"))
+            if row is not None and isfinite(row.rate) and row.rate > 0 and row.rate_date <= as_of_date
+        ]
+        if not valid_rates:
+            return 0.0, True, "missing_rate"
+        row, source, stale = max(valid_rates, key=lambda rate: (not rate[2], rate[0].rate_date))
+        converted = float(amount) * float(row.rate) if source == "direct_rate" else float(amount) / float(row.rate)
+        return converted, stale, source
 
     def convert_amount(
         self,
@@ -1548,16 +1627,17 @@ class PortfolioService:
         }
         for from_currency, to_currency in pairs:
             try:
-                rate = self._fetch_fx_rate_from_yfinance(
+                quote = self._fetch_fx_rate_from_yfinance(
                     from_currency=from_currency,
                     to_currency=to_currency,
                     as_of_date=as_of_date,
                 )
-                if rate is not None and isfinite(rate) and rate > 0:
+                if quote is not None:
+                    quote_date, rate = quote
                     self.repo.save_fx_rate(
                         from_currency=from_currency,
                         to_currency=to_currency,
-                        rate_date=as_of_date,
+                        rate_date=quote_date,
                         rate=rate,
                         source="yfinance",
                         is_stale=False,
@@ -1573,20 +1653,10 @@ class PortfolioService:
                     exc,
                 )
 
-            fallback = self.repo.get_latest_fx_rate(
-                from_currency=from_currency,
-                to_currency=to_currency,
-                as_of=as_of_date,
+            _, _, source = self._convert_amount(
+                amount=1.0, from_currency=from_currency, to_currency=to_currency, as_of_date=as_of_date,
             )
-            if fallback is not None and isfinite(fallback.rate) and fallback.rate > 0:
-                self.repo.save_fx_rate(
-                    from_currency=from_currency,
-                    to_currency=to_currency,
-                    rate_date=as_of_date,
-                    rate=float(fallback.rate),
-                    source=(fallback.source or "cache_fallback"),
-                    is_stale=True,
-                )
+            if source != "missing_rate":
                 summary["stale_count"] += 1
             else:
                 summary["error_count"] += 1
@@ -1598,7 +1668,7 @@ class PortfolioService:
         from_currency: str,
         to_currency: str,
         as_of_date: date,
-    ) -> Optional[float]:
+    ) -> Optional[Tuple[date, float]]:
         """Fetch latest available FX close rate around as_of date."""
         if yf is None:
             return None
@@ -1609,16 +1679,15 @@ class PortfolioService:
             end=(as_of_date + timedelta(days=1)).isoformat(),
             interval="1d",
             auto_adjust=False,
+            timeout=5,
         )
         if history is None or history.empty or "Close" not in history:
             return None
-        close = history["Close"].dropna()
-        if close.empty:
-            return None
-        value = float(close.iloc[-1])
-        if value <= 0:
-            return None
-        return value
+        for stamp, value in history["Close"].dropna().sort_index(ascending=False).items():
+            quote_date = stamp.date()
+            if quote_date <= as_of_date and isfinite(value) and value > 0:
+                return quote_date, float(value)
+        return None
 
     def _require_active_account(self, account_id: int) -> Any:
         account = self.repo.get_account(account_id, include_inactive=False)

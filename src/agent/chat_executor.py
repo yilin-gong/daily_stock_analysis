@@ -172,6 +172,7 @@ class AgentChatExecutor:
             backend=backend_result.backend,
             error_code=backend_result.error_code,
             usage=backend_result.usage,
+            metrics=backend_result.diagnostics.get("metrics") or {},
         )
 
         if result.success:

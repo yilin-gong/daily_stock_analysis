@@ -1,5 +1,6 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { earningsCalendarApi } from '../../../api/earningsCalendar';
 import { watchlistQuotesApi } from '../../../api/watchlistQuotes';
 import { UiLanguageProvider } from '../../../contexts/UiLanguageContext';
 import { UI_LANGUAGE_STORAGE_KEY } from '../../../utils/uiLanguage';
@@ -10,6 +11,10 @@ vi.mock('../../../api/watchlistQuotes', () => ({
   watchlistQuotesApi: { getSnapshot: vi.fn() },
 }));
 
+vi.mock('../../../api/earningsCalendar', () => ({
+  earningsCalendarApi: { getSnapshot: vi.fn() },
+}));
+
 function renderWorkspace({
   watchlistRows,
   selectedRecordId,
@@ -17,6 +22,8 @@ function renderWorkspace({
   selectedAssetType,
   activeTab = 'watchlist',
   language = 'zh',
+  watchlistLoaded = true,
+  watchlistRefreshFailed = false,
 }: {
   watchlistRows: HomeWatchlistRow[];
   selectedRecordId?: number;
@@ -24,9 +31,14 @@ function renderWorkspace({
   selectedAssetType?: 'stock' | 'index' | null;
   activeTab?: HomeWorkspaceTab;
   language?: 'zh' | 'en';
+  watchlistLoaded?: boolean;
+  watchlistRefreshFailed?: boolean;
 }) {
   const onHistoryItemClick = vi.fn();
   const onRemoveFromWatchlist = vi.fn().mockResolvedValue(undefined);
+  const onAddToWatchlist = vi.fn().mockResolvedValue(undefined);
+  const onRefreshWatchlist = vi.fn().mockResolvedValue(undefined);
+  const onAnalyzeWatchlist = vi.fn().mockResolvedValue(undefined);
   window.localStorage.setItem(UI_LANGUAGE_STORAGE_KEY, language);
 
   const renderView = (rows: HomeWatchlistRow[]) => (
@@ -36,12 +48,14 @@ function renderWorkspace({
         onTabChange={vi.fn()}
         watchlistRows={rows}
         watchlistLoading={false}
+        watchlistLoaded={watchlistLoaded}
+        watchlistRefreshFailed={watchlistRefreshFailed}
         watchlistActioning={false}
         watchlistMessage={null}
-        onAddToWatchlist={vi.fn().mockResolvedValue(undefined)}
+        onAddToWatchlist={onAddToWatchlist}
         onRemoveFromWatchlist={onRemoveFromWatchlist}
-        onRefreshWatchlist={vi.fn().mockResolvedValue(undefined)}
-        onAnalyzeWatchlist={vi.fn().mockResolvedValue(undefined)}
+        onRefreshWatchlist={onRefreshWatchlist}
+        onAnalyzeWatchlist={onAnalyzeWatchlist}
         isBatchAnalyzing={false}
         batchStatus={null}
         todayItems={[]}
@@ -61,6 +75,9 @@ function renderWorkspace({
 
   return {
     onHistoryItemClick,
+    onAddToWatchlist,
+    onRefreshWatchlist,
+    onAnalyzeWatchlist,
     onRemoveFromWatchlist,
     rerenderWatchlistRows: (rows: HomeWatchlistRow[]) => view.rerender(renderView(rows)),
   };
@@ -70,13 +87,43 @@ describe('HomeStockWorkspace', () => {
   beforeEach(() => {
     vi.mocked(watchlistQuotesApi.getSnapshot).mockReset();
     vi.mocked(watchlistQuotesApi.getSnapshot).mockImplementation(() => new Promise(() => undefined));
+    vi.mocked(earningsCalendarApi.getSnapshot).mockReset();
+    vi.mocked(earningsCalendarApi.getSnapshot).mockImplementation(() => new Promise(() => undefined));
+  });
+
+  it.each([['us', 'AAPL'], ['cn', '600519']])('uses a %s stock example for an empty watchlist', (market, ticker) => {
+    vi.stubEnv('VITE_DSA_DEFAULT_MARKET', market);
+    try {
+      renderWorkspace({ watchlistRows: [] });
+
+      expect(screen.getByRole('textbox', { name: `添加代码，如 ${ticker}` })).toHaveAttribute('placeholder', `添加代码，如 ${ticker}`);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it('loads the separate watchlist earnings calendar only on request and only for US equities', async () => {
+    renderWorkspace({
+      watchlistRows: [
+        { code: 'aapl.us', analyzedToday: false },
+        { code: 'BRK-B', analyzedToday: false },
+        { code: '600519', analyzedToday: false },
+        { code: 'NDX', assetType: 'index', analyzedToday: false },
+        { code: 'DJI', analyzedToday: false },
+      ],
+    });
+
+    expect(earningsCalendarApi.getSnapshot).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByText('更新安排与财报'));
+    expect(await screen.findByRole('region', { name: '财报日历' })).toBeVisible();
+    expect(earningsCalendarApi.getSnapshot).toHaveBeenCalledWith(['AAPL', 'BRK.B'], expect.any(AbortSignal));
   });
 
   it('uses the mobile scroll-shell contract for watchlist and today content', () => {
     renderWorkspace({ watchlistRows: [] });
 
     const workspace = screen.getByTestId('home-stock-workspace');
-    expect(workspace).toHaveClass('glass-card', 'home-stock-scroll-shell');
+    expect(workspace).toHaveClass('home-stock-scroll-shell');
     expect(workspace).not.toHaveClass('overflow-hidden');
     expect(screen.getByTestId('home-stock-workspace-scroll')).toHaveClass('overscroll-y-contain', 'touch-pan-y');
   });
@@ -126,7 +173,7 @@ describe('HomeStockWorkspace', () => {
       updatedAt: fetchedAt,
       nextRefreshAt: '2026-03-09T15:30:00Z',
       quotes: [
-        { stockCode: 'AAPL', currentPrice: 189.25, changePercent: 1.25, fetchedAt, stale: false },
+        { stockCode: 'AAPL', currentPrice: 189.25, changePercent: 1.25, fetchedAt, providerTimestamp: '2026-03-09T14:29:00Z', stale: false },
         { stockCode: 'MSFT', currentPrice: 440.10, changePercent: -0.98, fetchedAt, stale: true },
         { stockCode: 'NVDA', currentPrice: 0, changePercent: null, fetchedAt, stale: false },
       ],
@@ -142,14 +189,81 @@ describe('HomeStockWorkspace', () => {
     const appleRow = within(screen.getByTestId('watchlist-row-AAPL.US'));
     expect(appleRow.getByText('$189.25')).toBeVisible();
     expect(appleRow.getByText('+1.25%')).toBeVisible();
+    expect(appleRow.getByText(/Quote time .*10:29 ET/, { selector: 'time' })).toHaveAttribute('datetime', '2026-03-09T14:29:00Z');
     expect(appleRow.getByRole('button', { name: /No analysis details for AAPL/ })).toHaveAccessibleDescription(
       /Quote \$189\.25 · Daily change \+1\.25%/,
     );
     const microsoftRow = within(screen.getByTestId('watchlist-row-MSFT'));
     expect(microsoftRow.getByText('-0.98%')).toBeVisible();
     expect(microsoftRow.getByText('Older quote')).toBeVisible();
+    expect(microsoftRow.getByText(/Cache fetched .*10:31 ET/, { selector: 'time' })).toHaveAttribute('datetime', fetchedAt);
     expect(within(screen.getByTestId('watchlist-row-NVDA')).getByText('Quote unavailable')).toBeVisible();
     expect(within(screen.getByTestId('watchlist-row-600519')).queryByText('Quote unavailable')).not.toBeInTheDocument();
+  });
+
+  it('counts breadth only from finite, current changes for unique matching US symbols', async () => {
+    const fetchedAt = '2026-03-09T14:31:00Z';
+    vi.mocked(watchlistQuotesApi.getSnapshot).mockResolvedValue({
+      marketState: 'open', updatedAt: fetchedAt, nextRefreshAt: null,
+      quotes: [
+        { stockCode: 'AAPL', currentPrice: 180, changePercent: 1.2, fetchedAt, stale: false },
+        { stockCode: 'MSFT', currentPrice: 400, changePercent: -1.1, fetchedAt, stale: false },
+        { stockCode: 'NVDA', currentPrice: 120, changePercent: 0, fetchedAt, stale: false },
+        { stockCode: 'AMD', currentPrice: 110, changePercent: Number.NaN, fetchedAt, stale: false },
+        { stockCode: 'TSLA', currentPrice: 280, changePercent: 1.9, fetchedAt, stale: true },
+        { stockCode: 'AMZN', currentPrice: 201, changePercent: 9, fetchedAt, stale: false },
+      ],
+    });
+
+    renderWorkspace({ language: 'en', watchlistRows: ['AAPL', 'AAPL.US', 'MSFT', 'NVDA', 'AMD', 'TSLA', '600519']
+      .map((code) => ({ code, analyzedToday: false })) });
+
+    const breadth = within(await screen.findByRole('figure', { name: 'Watchlist breadth' }));
+    expect(breadth.getByText('Daily change coverage 3/5')).toBeVisible();
+    expect(breadth.getByText('Up 1')).toBeVisible();
+    expect(breadth.getByText('Flat 1')).toBeVisible();
+    expect(breadth.getByText('Down 1')).toBeVisible();
+    expect(within(screen.getByTestId('watchlist-row-NVDA')).getByRole('button')).toHaveAccessibleDescription(/Daily change 0\.00% · Flat/);
+    expect(within(screen.getByTestId('watchlist-row-AMD')).queryByText(/NaN/)).not.toBeInTheDocument();
+  });
+
+  it('expands more rows and management only when requested, keeping batch and refresh actions', async () => {
+    const { onAddToWatchlist, onAnalyzeWatchlist, onRefreshWatchlist } = renderWorkspace({
+      watchlistRows: ['AAPL', 'MSFT', 'NVDA', 'AMD', 'TSLA', 'META', 'GOOGL'].map((code) => ({ code, analyzedToday: false })),
+    });
+
+    expect(within(screen.getByRole('list', { name: '自选股' })).getAllByRole('listitem')).toHaveLength(6);
+    expect(screen.queryByRole('button', { name: '分析全部' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '从自选股移除 AAPL' })).not.toBeInTheDocument();
+    const expand = screen.getByRole('button', { name: '显示其余 1 只' });
+    fireEvent.click(expand);
+    expect(expand).toHaveAttribute('aria-expanded', 'true');
+    expect(screen.getByTestId('watchlist-row-GOOGL')).toBeVisible();
+
+    const manage = screen.getByRole('button', { name: '管理自选' });
+    fireEvent.click(manage);
+    expect(manage).toHaveAttribute('aria-expanded', 'true');
+    expect(screen.getByRole('button', { name: '从自选股移除 AAPL' })).toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: '分析全部' }));
+    fireEvent.click(screen.getByRole('button', { name: '仅未分析' }));
+    const input = screen.getByRole('textbox');
+    fireEvent.change(input, { target: { value: ' SPY ' } });
+    fireEvent.click(screen.getByRole('button', { name: '添加自选股' }));
+    fireEvent.click(screen.getByRole('button', { name: '刷新自选股列表' }));
+    expect(onAnalyzeWatchlist.mock.calls).toEqual([['all'], ['pending']]);
+    expect(onAddToWatchlist).toHaveBeenCalledWith('SPY');
+    expect(onRefreshWatchlist).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(input).toHaveValue(''));
+  });
+
+  it('offers retry for an initial watchlist failure without claiming the list is empty', () => {
+    const { onRefreshWatchlist } = renderWorkspace({ watchlistRows: [], watchlistLoaded: false, watchlistRefreshFailed: true });
+
+    expect(screen.getByText('暂时无法读取自选股')).toBeVisible();
+    expect(screen.queryByText('暂无自选股')).not.toBeInTheDocument();
+    expect(screen.queryByRole('textbox')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '重试' }));
+    expect(onRefreshWatchlist).toHaveBeenCalledOnce();
   });
 
   it('shows change state and next-action signals for watchlist rows', () => {
@@ -196,30 +310,22 @@ describe('HomeStockWorkspace', () => {
       ],
     });
 
+    fireEvent.click(screen.getByRole('button', { name: '管理自选' }));
     const analyzedRow = within(screen.getByTestId('watchlist-row-600519'));
-    expect(analyzedRow.getByText('变化')).toBeInTheDocument();
     expect(analyzedRow.getByText('今日已更新')).toBeInTheDocument();
-    expect(analyzedRow.getByText('已完成')).toBeInTheDocument();
-    expect(analyzedRow.getByText('打开最新报告')).toBeInTheDocument();
     const analyzedButton = analyzedRow.getByRole('button', { name: '打开 600519 最新分析详情' });
     expect(analyzedButton).toHaveAccessibleDescription('变化：今日已更新；状态：已完成；下一步：打开最新报告');
-    const signalGrid = analyzedRow.getByText('变化').parentElement?.parentElement;
-    expect(signalGrid).toHaveClass('col-span-full', 'grid-cols-3');
 
     const staleRow = within(screen.getByTestId('watchlist-row-00700'));
-    expect(staleRow.getByText('有历史报告')).toBeInTheDocument();
     expect(staleRow.getByText('待更新')).toBeInTheDocument();
-    expect(staleRow.getByText('运行今日分析')).toBeInTheDocument();
     expect(staleRow.getByRole('button', { name: '打开 00700 最新分析详情' })).toHaveAccessibleDescription(
       '变化：有历史报告；状态：待更新；下一步：运行今日分析',
     );
 
     const taskRow = within(screen.getByTestId('watchlist-row-AAPL'));
-    expect(taskRow.getByText('等待首次分析')).toBeInTheDocument();
-    expect(taskRow.getAllByText('任务分析中')).toHaveLength(2);
-    expect(taskRow.getByText('等待任务完成')).toBeInTheDocument();
+    expect(taskRow.getByText('任务分析中')).toBeVisible();
     expect(taskRow.getByRole('button', { name: '暂无 AAPL 的分析详情，可先分析' })).toHaveAccessibleDescription(
-      '变化：等待首次分析；状态：任务分析中；下一步：等待任务完成 暂无报价',
+      '变化：等待首次分析；状态：任务分析中；下一步：等待任务完成 等待报价',
     );
   });
 
@@ -234,7 +340,8 @@ describe('HomeStockWorkspace', () => {
             reportType: 'simple', createdAt: '2026-10-01T09:20:00+08:00' } },
       ],
     });
-    expect(screen.getByText('今日待分析 1')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '管理自选' }));
+    expect(screen.getByText('今日待分析 1')).toBeVisible();
     expect(screen.getByRole('button', { name: '暂无 000016 的分析详情，可先分析' })).toHaveAttribute('aria-pressed', 'true');
     expect(screen.getByRole('button', { name: '暂无 000016.SH 的分析详情，可先分析' })).toHaveAttribute('aria-pressed', 'false');
     expect(screen.getByRole('button', { name: '暂无 000016.SH 的分析详情，可先分析' })).toHaveAccessibleDescription(
@@ -261,7 +368,7 @@ describe('HomeStockWorkspace', () => {
     });
 
     expect(screen.getByRole('button', { name: 'Open the latest analysis details for AAPL' })).toHaveAccessibleDescription(
-      'Change: Has prior report; State: Pending update; Next action: Run today analysis Quote unavailable',
+      'Change: Has prior report; State: Pending update; Next action: Run today analysis Awaiting quote',
     );
   });
 
@@ -294,7 +401,6 @@ describe('HomeStockWorkspace', () => {
 
     expect(await screen.findByRole('alert')).toHaveTextContent('正在查找最新分析详情，请稍候。');
     expect(onHistoryItemClick).not.toHaveBeenCalled();
-    expect(screen.getByText('正在查找详情...')).toBeInTheDocument();
   });
 
   it('shows retry feedback instead of no-detail copy when the latest detail lookup failed', async () => {
@@ -311,7 +417,6 @@ describe('HomeStockWorkspace', () => {
 
     expect(await screen.findByRole('alert')).toHaveTextContent('最新分析详情暂时无法确认，请稍后重试。');
     expect(screen.queryByText('暂无分析详情，可先分析。')).not.toBeInTheDocument();
-    expect(screen.getByText('详情暂不可用')).toBeInTheDocument();
     expect(onHistoryItemClick).not.toHaveBeenCalled();
   });
 
@@ -459,6 +564,7 @@ describe('HomeStockWorkspace', () => {
       }],
     });
 
+    fireEvent.click(screen.getByRole('button', { name: '管理自选' }));
     fireEvent.click(screen.getByRole('button', { name: '从自选股移除 600519' }));
 
     expect(onRemoveFromWatchlist).toHaveBeenCalledWith('600519');

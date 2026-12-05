@@ -85,7 +85,7 @@ test('native reload cancellation preserves drafts and Reset releases the guard',
   await unload.dismiss();
   await triggerReload;
   await expect(input).toHaveValue('reload-draft');
-  await page.getByRole('button', { name: '重置', exact: true }).click();
+  await page.getByRole('button', { name: '撤销未保存修改', exact: true }).click();
   await expect(input).toHaveValue('saved');
   await page.reload();
   await expect(input).toHaveValue('saved');
@@ -104,7 +104,7 @@ test('invalid LLM drafts and scheduler overrides survive category changes and re
   await page.getByRole('button', { name: '取消', exact: true }).click();
   await categories.getByRole('button', { name: /AI 模型/ }).click();
   await expect(page.getByLabel('渠道名称', { exact: true })).toHaveValue('');
-  await page.getByRole('button', { name: '重置', exact: true }).click();
+  await page.getByRole('button', { name: '撤销未保存修改', exact: true }).click();
   await categories.getByRole('button', { name: /系统设置/ }).click();
   const enabled = page.getByTestId('scheduler-enabled-checkbox');
   await expect(enabled).toBeChecked();
@@ -115,7 +115,7 @@ test('invalid LLM drafts and scheduler overrides survive category changes and re
   await page.getByRole('button', { name: '取消', exact: true }).click();
   await categories.getByRole('button', { name: /系统设置/ }).click();
   await expect(enabled).not.toBeChecked();
-  await page.getByRole('button', { name: '重置', exact: true }).click();
+  await page.getByRole('button', { name: '撤销未保存修改', exact: true }).click();
   await expect(enabled).toBeChecked();
   await page.getByRole('link', { name: '告警', exact: true }).click();
   await expect(page).toHaveURL(/\/alerts$/);

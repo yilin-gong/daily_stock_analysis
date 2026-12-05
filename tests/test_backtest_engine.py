@@ -15,6 +15,7 @@ class Bar:
     high: float
     low: float
     close: float
+    open: float | None = None
 
 
 class BacktestEngineTestCase(unittest.TestCase):
@@ -282,6 +283,34 @@ class BacktestEngineTestCase(unittest.TestCase):
         )
         self.assertEqual(res["first_hit"], "ambiguous")
         self.assertEqual(res["simulated_exit_reason"], "ambiguous_stop_loss")
+
+    def test_opening_gap_determines_target_order_and_fill(self):
+        args = dict(operation_advice="买入", analysis_date=date(2024, 1, 2), start_price=100,
+                    stop_loss=95, take_profit=110, config=EvaluationConfig(1))
+        session = date(2024, 1, 3)
+        selloff = BacktestEngine.evaluate_single(
+            forward_bars=[Bar(session, high=85, low=75, close=82, open=80)], **args,
+        )
+        self.assertEqual(selloff["simulated_exit_price"], 80)
+        self.assertEqual(selloff["simulated_return_pct"], -20)
+        self.assertEqual(selloff["simulated_exit_reason"], "stop_loss_at_open")
+
+        gap_up = BacktestEngine.evaluate_single(
+            forward_bars=[Bar(session, high=123, low=92, close=100, open=120)], **args,
+        )
+        self.assertEqual(gap_up["first_hit"], "take_profit")
+        self.assertEqual(gap_up["simulated_exit_price"], 120)
+        self.assertFalse(gap_up["hit_stop_loss"])
+
+        unknown = BacktestEngine.evaluate_single(forward_bars=[Bar(session, high=85, low=75, close=82)], **args)
+        self.assertEqual(unknown["first_hit"], "stop_loss")
+        self.assertIsNone(unknown["simulated_return_pct"])
+
+    def test_chinese_advice_against_buying_is_not_a_long(self):
+        for advice in ("避免买入", "禁止买入", "不建议现在买入", "建议避免立即追高买入", "切忌盲目建仓"):
+            with self.subTest(advice=advice):
+                self.assertEqual(BacktestEngine.infer_direction_expected(advice), "flat")
+                self.assertEqual(BacktestEngine.infer_position_recommendation(advice), "cash")
 
     def test_buy_loss_when_down(self):
         cfg = EvaluationConfig(eval_window_days=3, neutral_band_pct=2.0)

@@ -550,6 +550,39 @@ class TestEnhanceContextRealtimeOverride(unittest.TestCase):
         self.assertEqual(snapshot["change_amount"], "-250.00")
         self.assertEqual(snapshot["amplitude"], "5.05%")
 
+    def test_us_context_uses_intraday_quotes_only_when_verified_and_enabled(self) -> None:
+        now = datetime(2026, 3, 27, 11, tzinfo=ZoneInfo("America/New_York"))
+        phase = build_market_phase_context(market="us", current_time=now).to_dict()
+        stored = {
+            "code": "AAPL",
+            "date": "2026-03-26",
+            "today": {"date": "2026-03-26", "close": 150.0, "data_source": "YfinanceFetcher"},
+            "yesterday": {"date": "2026-03-25", "close": 149.0},
+        }
+        trend = TrendAnalysisResult(code="AAPL", ma5=148.0, ma10=147.0, ma20=146.0)
+
+        with patch("src.core.pipeline.get_market_now", return_value=now):
+            for quote_date, enabled, expected_close in (
+                ("2026-03-26", True, 150.0),
+                ("2026-03-27", False, 150.0),
+                ("2026-03-27", True, 155.0),
+            ):
+                with self.subTest(quote_date=quote_date, enabled=enabled):
+                    quote = UnifiedRealtimeQuote(
+                        code="AAPL", source=RealtimeSource.YFINANCE, price=155.0, quote_date=quote_date,
+                    )
+                    with patch.object(self.pipeline.config, "enable_realtime_technical_indicators", enabled):
+                        enhanced = self.pipeline._enhance_context(
+                            stored, quote, None, trend, market_phase_context=phase,
+                        )
+                    self.assertEqual(enhanced["today"]["close"], expected_close)
+                    self.assertEqual(enhanced["realtime"]["price"], 155.0)
+                    if expected_close == 155.0:
+                        self.assertTrue(enhanced["today"]["is_estimated"])
+                        self.assertEqual(enhanced["yesterday"], stored["today"])
+                    else:
+                        self.assertEqual(enhanced["today"], stored["today"])
+
     def test_yfinance_kr_quote_date_reaches_pipeline_through_manager(self) -> None:
         now = datetime(2026, 11, 13, 14, 28, tzinfo=ZoneInfo("Asia/Seoul"))
         phase = build_market_phase_context(market="kr", current_time=now).to_dict()
@@ -607,7 +640,8 @@ class TestEnhanceContextRealtimeOverride(unittest.TestCase):
             )
         )
         quote_block = pack.blocks["quote"]
-        self.assertEqual(quote_block.status.value, "fallback")
+        self.assertEqual(quote_block.status.value, "available")
+        self.assertEqual(quote_block.source, "yfinance")
         self.assertEqual(quote_block.items["quote_date"].value, "2026-11-13")
         self.assertNotIn("quote_stale", quote_block.warnings)
         self.assertNotIn("provider_timestamp", quote_block.metadata)

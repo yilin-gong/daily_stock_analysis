@@ -19,6 +19,7 @@ from typing import Iterator, Literal, Optional
 
 from pydantic import BaseModel
 
+from data_provider.us_index_mapping import is_us_stock_code
 from src.core import trading_calendar
 
 try:
@@ -30,6 +31,7 @@ logger = logging.getLogger(__name__)
 _HOUR = timedelta(hours=1)
 _POLL_SECONDS = 30
 _MAX_WORKERS = 4
+_OBSERVED_PROVIDERS = frozenset({"yfinance", "finnhub", "alphavantage", "longbridge"})
 _MarketState = Literal["open", "closed", "unknown"]
 
 
@@ -48,6 +50,12 @@ class WatchlistQuotesResponse(BaseModel):
     updated_at: Optional[datetime] = None
     next_refresh_at: Optional[datetime] = None
     quotes: list[WatchlistQuote]
+
+
+@dataclass(frozen=True)
+class _FetchedQuote:
+    quote: WatchlistQuote
+    observed_provider: Optional[str] = None
 
 
 @dataclass(frozen=True)
@@ -159,8 +167,35 @@ def _as_utc(value: object) -> Optional[datetime]:
     try:
         parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
         return parsed.astimezone(timezone.utc) if parsed.tzinfo is not None else None
-    except ValueError:
+    except (ValueError, OverflowError, OSError):
         return None
+
+
+def _provider_success_times(snapshot: dict) -> dict[str, datetime]:
+    raw = snapshot.get("provider_successes")
+    if not isinstance(raw, dict):
+        return {}
+    return {
+        name: timestamp
+        for name in _OBSERVED_PROVIDERS
+        if (timestamp := _as_utc(raw.get(name))) is not None
+    }
+
+
+def read_watchlist_provider_successes(*, since: datetime, until: datetime) -> dict[str, datetime]:
+    """Read actual U.S. equity retrieval evidence without calling any provider."""
+    try:
+        if since.utcoffset() is None or until.utcoffset() is None:
+            return {}
+        start, end = since.astimezone(timezone.utc), until.astimezone(timezone.utc)
+        snapshot = _read_snapshot(_snapshot_path())
+        return {
+            provider: fetched_at
+            for provider, fetched_at in _provider_success_times(snapshot).items()
+            if start <= fetched_at <= end
+        }
+    except (AttributeError, OSError, OverflowError, RuntimeError, TypeError, ValueError):
+        return {}
 
 
 def _finite_float(value: object) -> Optional[float]:
@@ -182,23 +217,32 @@ def _quote_date(value: object) -> Optional[date]:
         return None
 
 
-def _fetch_quote(manager, stock_code: str, session_date: date) -> Optional[WatchlistQuote]:
+def _fetch_quote(manager, stock_code: str, session_date: date) -> Optional[_FetchedQuote]:
     try:
         quote = manager.get_realtime_quote(stock_code, log_final_failure=False)
         price = _finite_float(getattr(quote, "price", None))
         if price is None or price <= 0:
             return None
+        fetched_at = _as_utc(getattr(quote, "fetched_at", None))
+        source = getattr(quote, "source", None)
+        source = getattr(source, "value", source)
+        observed_provider = None
+        if (
+            fetched_at is not None and isinstance(source, str) and source in _OBSERVED_PROVIDERS
+            and is_us_stock_code(stock_code) and getattr(quote, "cache_hit", None) is not True
+        ):
+            observed_provider = source
         provider_timestamp = _as_utc(getattr(quote, "provider_timestamp", None))
         provider_date = _quote_date(getattr(quote, "quote_date", None))
         timestamp_date = (
             trading_calendar.get_market_now("us", current_time=provider_timestamp).date()
             if provider_timestamp is not None else None
         )
-        return WatchlistQuote(
+        result = WatchlistQuote(
             stock_code=stock_code,
             current_price=price,
             change_percent=_finite_float(getattr(quote, "change_pct", None)),
-            fetched_at=_as_utc(getattr(quote, "fetched_at", None)) or datetime.now(timezone.utc),
+            fetched_at=fetched_at or datetime.now(timezone.utc),
             provider_timestamp=provider_timestamp,
             provider_date=provider_date,
             stale=(
@@ -207,6 +251,7 @@ def _fetch_quote(manager, stock_code: str, session_date: date) -> Optional[Watch
                 or (timestamp_date is not None and timestamp_date < session_date)
             ),
         )
+        return _FetchedQuote(result, observed_provider)
     except Exception:
         # Provider errors can contain URLs and credentials. Report only aggregate results.
         return None
@@ -234,6 +279,12 @@ def _refresh_due(now: Optional[datetime] = None) -> None:
         config.refresh_stock_list()
         codes = _us_symbols(config.stock_list)
         previous = snapshot["quotes"]
+        refresh_started = datetime.now(timezone.utc)
+        provider_successes = {
+            provider: timestamp
+            for provider, timestamp in _provider_success_times(snapshot).items()
+            if timestamp <= refresh_started
+        }
         latest = {}
         updated = 0
         if codes:
@@ -241,10 +292,16 @@ def _refresh_due(now: Optional[datetime] = None) -> None:
             session_date = trading_calendar.get_market_now("us", current_time=slot.current).date()
             with ThreadPoolExecutor(max_workers=min(len(codes), _MAX_WORKERS)) as workers:
                 results = workers.map(lambda code: _fetch_quote(manager, code, session_date), codes)
-                for code, quote in zip(codes, results):
-                    if quote is not None:
+                for code, result in zip(codes, results):
+                    if result is not None:
+                        quote = result.quote
                         latest[code] = quote.model_dump(mode="json")
                         updated += 1
+                        provider = result.observed_provider
+                        if provider and slot.current <= quote.fetched_at <= datetime.now(timezone.utc):
+                            provider_successes[provider] = max(
+                                quote.fetched_at, provider_successes.get(provider, quote.fetched_at),
+                            )
                     elif isinstance(previous.get(code), dict):
                         latest[code] = {**previous[code], "stale": True}
 
@@ -252,6 +309,7 @@ def _refresh_due(now: Optional[datetime] = None) -> None:
             "last_slot": slot.current.isoformat(),
             "updated_at": datetime.now(timezone.utc).isoformat() if updated else snapshot.get("updated_at"),
             "quotes": latest,
+            "provider_successes": {provider: stamp.isoformat() for provider, stamp in provider_successes.items()},
         })
         logger.info(
             "US watchlist quote refresh slot=%s requested=%d updated=%d retained=%d",
@@ -259,9 +317,27 @@ def _refresh_due(now: Optional[datetime] = None) -> None:
         )
 
 
+def _refresh_completed_daily_coverage() -> None:
+    from src.config import get_config
+    from src.services.home_attention import refresh_home_daily_coverage
+    from src.storage import DatabaseManager
+
+    config = copy(get_config())
+    config.refresh_stock_list()
+    refresh_home_daily_coverage(DatabaseManager.get_instance(), config.stock_list, now=datetime.now(timezone.utc))
+
+
 async def run_watchlist_quote_worker() -> None:
     """Refresh independently of the browser, without blocking the event loop."""
+    loop = asyncio.get_running_loop()
+    next_daily_check = loop.time()
     while True:
+        if loop.time() >= next_daily_check:
+            try:
+                await asyncio.to_thread(_refresh_completed_daily_coverage)
+            except Exception:
+                logger.exception("Could not schedule US completed-session coverage")
+            next_daily_check = loop.time() + 15 * 60
         try:
             await asyncio.to_thread(_refresh_due)
         except Exception:

@@ -23,6 +23,7 @@ from src.services.stock_code_utils import resolve_daily_stock_identity
 from src.report_language import (
     get_bias_status_emoji,
     get_localized_stock_name,
+    get_no_data_text,
     get_report_labels,
     get_signal_level,
     get_chip_unavailable_reason,
@@ -40,12 +41,14 @@ from src.report_language import (
     strategy_invalid_opinion_count,
 )
 from src.storage import DatabaseManager
+from src.services.report_news_evidence import merge_report_news, report_news_published_at
 from src.services.run_diagnostics import build_run_diagnostic_summary
 from src.services.empty_news import (
     empty_news_disclosure,
     empty_news_disclosure_from_stored,
     persisted_news_evidence_present,
     persisted_news_result_state,
+    persisted_news_search_status,
 )
 from src.market_phase_summary import (
     extract_market_phase_summary,
@@ -550,7 +553,8 @@ class HistoryService:
             if not record:
                 logger.warning(f"resolve_and_get_news: record not found for {record_id}")
                 return []
-            return self.get_news_intel(query_id=record.query_id, limit=limit)
+            original = self.get_news_intel(query_id=record.query_id, limit=limit)
+            return merge_report_news(record, original, limit)
         except Exception as e:
             logger.error(f"resolve_and_get_news failed for {record_id}: {e}", exc_info=True)
             return []
@@ -746,6 +750,7 @@ class HistoryService:
 
         model_used = (raw_result or {}).get("model_used") if isinstance(raw_result, dict) else None
         model_used = normalize_model_used(model_used)
+        model_details = raw_result if isinstance(raw_result, dict) else {}
         sniper_points = self._get_display_sniper_points(record, raw_result)
 
         context_snapshot = None
@@ -785,6 +790,8 @@ class HistoryService:
             "report_type": record.report_type,
             "created_at": self._serialize_created_at(record.created_at),
             "model_used": model_used,
+            "requested_model": normalize_model_used(model_details.get("requested_model")),
+            "response_model": normalize_model_used(model_details.get("response_model")),
             "analysis_summary": analysis_summary,
             "operation_advice": record.operation_advice,
             "action": action_fields["action"],
@@ -798,6 +805,7 @@ class HistoryService:
             "take_profit": sniper_points.get("take_profit"),
             "news_content": market_review_content or record.news_content,
             "empty_news_disclosure": news_disclosure,
+            "news_search_status": persisted_news_search_status(raw_result, context_snapshot),
             "raw_result": raw_result,
             "context_snapshot": context_snapshot,
             "market_phase_summary": market_phase_summary,
@@ -813,6 +821,7 @@ class HistoryService:
             report_language=normalize_report_language(raw.get("report_language")),
             sentiment_score=getattr(record, "sentiment_score", None),
             guardrail_reason=extract_decision_guardrail_reason(raw),
+            decision_action_source=raw.get("decision_action_source"),
         )
 
     def delete_history_records(self, record_ids: List[int]) -> int:
@@ -857,6 +866,9 @@ class HistoryService:
                     "title": record.title,
                     "snippet": snippet,
                     "url": record.url,
+                    "publisher": (getattr(record, "source", None) or "").strip(),
+                    "published_at": report_news_published_at(getattr(record, "published_date", None)),
+                    "source_channel": (getattr(record, "provider", None) or "").strip(),
                 })
 
             return items
@@ -886,7 +898,8 @@ class HistoryService:
                 return []
 
             # Get query_id from record, then call original method
-            return self.get_news_intel(query_id=record.query_id, limit=limit)
+            original = self.get_news_intel(query_id=record.query_id, limit=limit)
+            return merge_report_news(record, original, limit)
 
         except Exception as e:
             logger.error(f"根据 record_id 查询新闻情报失败: {e}", exc_info=True)
@@ -1069,6 +1082,8 @@ class HistoryService:
                 report_language=normalize_report_language(raw_result.get("report_language")),
                 action=raw_result.get("action"),
                 action_label=raw_result.get("action_label"),
+                decision_action_source=raw_result.get("decision_action_source"),
+                decision_initial_action=raw_result.get("decision_initial_action"),
                 dashboard=dashboard,
                 trend_analysis=raw_result.get("trend_analysis", ""),
                 short_term_outlook=raw_result.get("short_term_outlook", ""),
@@ -1091,6 +1106,7 @@ class HistoryService:
                 search_performed=raw_result.get("search_performed", False),
                 news_result_count=news_result_count,
                 news_result_count_known=news_result_count_known,
+                news_search_status=persisted_news_search_status(raw_result, context_snapshot),
                 news_evidence_present=persisted_news_evidence_present(
                     raw_result, news_result_count
                 ),
@@ -1224,8 +1240,8 @@ class HistoryService:
             report_lines.extend([
                 f"| {labels['position_status_label']} | {labels['action_advice_label']} |",
                 "|---------|---------|",
-                f"| 🆕 **{labels['no_position_label']}** | {pos_advice.get('no_position', self._get_display_operation_advice(result, report_language))} |",
-                f"| 💼 **{labels['has_position_label']}** | {pos_advice.get('has_position', labels['continue_holding'])} |",
+                f"| 🆕 **{labels['no_position_label']}** | {pos_advice.get('no_position') or get_no_data_text(report_language)} |",
+                f"| 💼 **{labels['has_position_label']}** | {pos_advice.get('has_position') or get_no_data_text(report_language)} |",
                 "",
             ])
 

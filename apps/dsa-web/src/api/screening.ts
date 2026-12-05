@@ -314,6 +314,61 @@ export type ScreeningRunDetail = ScreeningRunSummary & {
   result: ScreeningScreenResponse;
 };
 
+export type ScreeningRunChange = {
+  code: string;
+  name: string | null;
+  status: 'entered' | 'exited' | 'retained';
+  rank: number | null;
+  previousRank: number | null;
+  rankChange: number | null;
+  factorChanges: { key: string; value: number | null; previousValue: number | null; change: number | null }[];
+};
+
+export type ScreeningScorecardWindow = {
+  horizonDays: 1 | 5 | 10;
+  targetDate: string | null;
+  status: 'completed' | 'partial' | 'waiting_for_trading_days' | 'missing_prices' | 'unavailable';
+  reason: string | null;
+  totalCount: number;
+  dueCount: number;
+  pricedCount: number;
+  missingPriceCount: number;
+  coveragePct: number | null;
+  equalWeightReturnPct: number | null;
+  benchmarkReturnPct: number | null;
+  excessReturnPct: number | null;
+};
+
+export type ScreeningRunScorecard = {
+  runId: string;
+  market: string;
+  strategy: string;
+  runCreatedAt: string | null;
+  status: 'ready' | 'unavailable';
+  reason: string | null;
+  candidateCount: number | null;
+  comparison: {
+    status: 'ready' | 'partial' | 'unavailable';
+    reason: string | null;
+    previousRunId: string | null;
+    previousRunCreatedAt: string | null;
+    currentCount: number | null;
+    previousCount: number | null;
+    selectionVariantEnabled?: boolean | null;
+    changes: ScreeningRunChange[];
+  };
+  performance: {
+    reason?: string | null;
+    baselineDate: string | null;
+    baseline: 'next_session_open';
+    priceBasis: 'split_dividend_adjusted';
+    benchmark: 'SPY';
+    refreshPending: boolean;
+    canRetry: boolean;
+    windows: ScreeningScorecardWindow[];
+  };
+};
+
 export type ScreeningSourceHistory = {
   enabled: boolean;
   runsAnalyzed: number;
@@ -421,6 +476,11 @@ export const screeningApi = {
   async getRun(runId: string): Promise<ScreeningRunDetail> {
     const response = await apiClient.get<Record<string, unknown>>(`/api/v1/screening/history/${encodeURIComponent(runId)}`);
     return toCamelCase<ScreeningRunDetail>(response.data);
+  },
+
+  async getRunScorecard(runId: string, signal?: AbortSignal): Promise<ScreeningRunScorecard> {
+    const response = await apiClient.get<Record<string, unknown>>(`/api/v1/screening/history/${encodeURIComponent(runId)}/scorecard`, { signal });
+    return toCamelCase<ScreeningRunScorecard>(response.data);
   },
 
   async getSourceHistory(limit = 100): Promise<ScreeningSourceHistory> {

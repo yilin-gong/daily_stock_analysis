@@ -637,7 +637,7 @@ class TestAgentExecutor(unittest.TestCase):
                 )
                 self.assertEqual(result.stock_scope.expected_stock_code, expected)
 
-    def test_run_agent_loop_does_not_persist_agent_usage_without_provider_usage(self):
+    def test_run_agent_loop_records_known_attempt_without_provider_usage(self):
         registry = _make_registry_with_echo()
         adapter = _make_mock_adapter()
         adapter.call_with_tools.return_value = LLMResponse(
@@ -658,9 +658,9 @@ class TestAgentExecutor(unittest.TestCase):
 
         self.assertTrue(result.success)
         self.assertEqual(result.total_tokens, 0)
-        persist_usage.assert_not_called()
+        persist_usage.assert_called_once_with({}, "openai/gpt-test", call_type="agent", attempt_kind="initial", backend="litellm")
 
-    def test_run_agent_loop_does_not_persist_metadata_only_provider_usage(self):
+    def test_run_agent_loop_records_metadata_only_usage_as_known_attempt(self):
         registry = _make_registry_with_echo()
         adapter = _make_mock_adapter()
         adapter.call_with_tools.return_value = LLMResponse(
@@ -684,7 +684,7 @@ class TestAgentExecutor(unittest.TestCase):
 
         self.assertTrue(result.success)
         self.assertEqual(result.total_tokens, 0)
-        persist_usage.assert_not_called()
+        persist_usage.assert_called_once_with(adapter.call_with_tools.return_value.usage, "openai/gpt-test", call_type="agent", attempt_kind="initial", backend="litellm")
 
     def test_run_agent_loop_persists_invalid_provider_usage_diagnostics(self):
         registry = _make_registry_with_echo()
@@ -709,7 +709,7 @@ class TestAgentExecutor(unittest.TestCase):
         self.assertTrue(result.success)
         self.assertEqual(result.total_tokens, 0)
         self.assertEqual(usage["cache_observation"], "invalid_provider_usage")
-        persist_usage.assert_called_once_with(usage, "openai/gpt-test", call_type="agent")
+        persist_usage.assert_called_once_with(usage, "openai/gpt-test", call_type="agent", attempt_kind="initial", backend="litellm")
 
     def test_run_agent_loop_persists_agent_usage_with_provider_usage(self):
         registry = _make_registry_with_echo()
@@ -733,7 +733,7 @@ class TestAgentExecutor(unittest.TestCase):
 
         self.assertTrue(result.success)
         self.assertEqual(result.total_tokens, 5)
-        persist_usage.assert_called_once_with(usage, "openai/gpt-test", call_type="agent")
+        persist_usage.assert_called_once_with(usage, "openai/gpt-test", call_type="agent", attempt_kind="initial", backend="litellm")
 
     def test_run_agent_loop_blocks_conflicting_stock_scoped_tool_and_keeps_tool_result(self):
         executed_calls = []

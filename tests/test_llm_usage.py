@@ -9,10 +9,11 @@ import sqlite3
 import sys
 import tempfile
 import unittest
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
+from zoneinfo import ZoneInfo
 
 from sqlalchemy.engine import Connection
 from sqlalchemy.exc import OperationalError
@@ -1549,12 +1550,76 @@ class TestGetLLMUsageSummary(unittest.TestCase):
         self.assertEqual(result["by_call_type"], [])
         self.assertEqual(result["by_model"], [])
 
+    def test_utc_calls_survive_fall_back_and_legacy_records_remain_readable(self):
+        ny = ZoneInfo("America/New_York")
+        earlier = datetime(2026, 11, 1, 5, 45)
+        later = datetime(2026, 11, 1, 6, 5)
+        end = datetime(2026, 11, 1, 6, 15, tzinfo=timezone.utc).astimezone(ny)
+        start = end.replace(hour=0, minute=0, fold=0)
+        with self.db.session_scope() as session:
+            for utc_stamp in (earlier, later):
+                wall_stamp = utc_stamp.replace(tzinfo=timezone.utc).astimezone(ny).replace(tzinfo=None)
+                session.add(LLMUsage(
+                    call_type="analysis", model="synthetic-utc", total_tokens=1,
+                    called_at=wall_stamp, called_at_utc=utc_stamp,
+                ))
+            session.add(LLMUsage(
+                call_type="analysis", model="synthetic-legacy", total_tokens=1,
+                called_at=datetime(2026, 11, 1, 0, 45),
+            ))
+
+        summary = self.db.get_llm_usage_summary(start, end)
+        rows = self.db.get_llm_usage_records(start, end)
+
+        self.assertEqual(summary["total_calls"], 3)
+        self.assertEqual([row["called_at"] for row in rows], [
+            later.replace(tzinfo=timezone.utc), earlier.replace(tzinfo=timezone.utc), datetime(2026, 11, 1, 0, 45),
+        ])
+
 
 class TestPersistUsageHelper(unittest.TestCase):
     """Test that _persist_usage swallows exceptions and writes correctly."""
 
     def setUp(self):
         self.db = _fresh_db()
+
+    def test_attempts_count_missing_receipts_and_retries_without_adding_tokens(self):
+        self.db.record_llm_usage("analysis", "legacy", 0, 0, 0)
+        persist_llm_usage({}, "codex", "analysis", attempt_kind="initial", backend="codex_cli")
+        persist_llm_usage(
+            {"prompt_tokens": 4, "completion_tokens": 7, "total_tokens": 11},
+            "codex", "analysis", attempt_kind="integrity_retry", backend="codex_cli",
+        )
+        now = datetime.now(timezone.utc)
+        summary = self.db.get_llm_usage_summary(now - timedelta(hours=1), now)
+        rows = self.db.get_llm_usage_records(now - timedelta(hours=1), now)
+
+        self.assertEqual(summary["total_calls"], 3)
+        self.assertEqual(summary["total_tokens"], 11)
+        self.assertEqual(summary["missing_receipt_calls"], 1)
+        self.assertEqual(summary["unknown_receipt_calls"], 1)
+        self.assertEqual(summary["integrity_retry_calls"], 1)
+        self.assertEqual([r["receipt_status"] for r in rows], ["recorded", "missing", "unknown"])
+        self.assertEqual(rows[0]["attempt_kind"], "integrity_retry")
+        self.assertEqual(rows[1]["backend"], "codex_cli")
+
+    def test_explicit_provider_zero_is_a_receipt_but_synthesized_zero_is_not(self):
+        native_zero = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
+        persist_llm_usage(normalize_litellm_usage(native_zero), "native-zero", "analysis", attempt_kind="initial")
+        persist_llm_usage(normalize_litellm_usage({}), "default-zero", "analysis", attempt_kind="initial")
+        persist_llm_usage(
+            {**native_zero, "usage_available": True}, "confirmed-zero", "analysis", attempt_kind="initial",
+        )
+        persist_llm_usage(
+            {**native_zero, "usage_available": False}, "codex-synthetic-zero", "analysis", attempt_kind="initial",
+        )
+        now = datetime.now(timezone.utc)
+        records = self.db.get_llm_usage_records(now - timedelta(hours=1), now)
+
+        self.assertEqual({row["model"]: row["receipt_status"] for row in records}, {
+            "native-zero": "recorded", "default-zero": "missing",
+            "confirmed-zero": "recorded", "codex-synthetic-zero": "missing",
+        })
 
     def tearDown(self):
         DatabaseManager.reset_instance()

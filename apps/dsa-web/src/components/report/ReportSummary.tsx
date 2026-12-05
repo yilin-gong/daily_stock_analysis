@@ -7,6 +7,8 @@ import { ReportDetails } from './ReportDetails';
 import { ReportDiagnostics } from './ReportDiagnostics';
 import { AnalysisContextSummary } from './AnalysisContextSummary';
 import { MarketReviewReportView } from './MarketReviewReportView';
+import { ReportAnalystTargets } from './ReportAnalystTargets';
+import { ReportUsVolumeProfile } from './ReportUsVolumeProfile';
 import { getReportText, normalizeReportLanguage } from '../../utils/reportLanguage';
 
 interface ReportSummaryProps {
@@ -41,10 +43,18 @@ export const ReportSummary: React.FC<ReportSummaryProps> = ({
   const { meta, summary, strategy, details } = report;
   const reportLanguage = normalizeReportLanguage(meta.reportLanguage);
   const text = getReportText(reportLanguage);
-  const modelUsed = (meta.modelUsed || '').trim();
-  const shouldShowModel = Boolean(
-    modelUsed && !['unknown', 'error', 'none', 'null', 'n/a'].includes(modelUsed.toLowerCase()),
-  );
+  const volumeProfile = details?.usVolumeProfile;
+  const reportMarket = (meta.marketPhaseSummary?.market || details?.analysisContextPackOverview?.subject.market)?.trim().toLowerCase();
+  const isUsStockReport = meta.assetType !== 'index' && (Boolean(volumeProfile)
+    || (reportMarket && reportMarket !== 'unknown' ? reportMarket === 'us' : /^[A-Z]{1,5}(?:[.-][A-Z])?(?:\.US)?$/i.test(meta.stockCode)));
+  const volumeProfileInput = volumeProfile?.usedInAnalysis ?? details?.contextSnapshot?.usVolumeProfileUsedInAnalysis;
+  const modelLabels = [
+    [text.requestedModel, meta.requestedModel],
+    [text.responseModel, meta.responseModel],
+  ].filter(([, value]) => value?.trim());
+  if (modelLabels.length === 0 && meta.modelUsed?.trim() && !/^(unknown|error|none|null|n\/a)$/i.test(meta.modelUsed.trim())) {
+    modelLabels.push([text.analysisModel, meta.modelUsed]);
+  }
 
   if (meta.reportType === 'market_review') {
     return (
@@ -68,16 +78,27 @@ export const ReportSummary: React.FC<ReportSummaryProps> = ({
         watchlist={watchlist}
       />
 
+      {isUsStockReport ? (
+        <ReportAnalystTargets key={meta.stockCode} symbol={meta.stockCode} language={reportLanguage} />
+      ) : null}
+
       {/* 策略点位区 */}
       <ReportStrategy strategy={strategy} language={reportLanguage} />
 
       {/* 资讯区 */}
-      <ReportNews recordId={recordId} limit={8} language={reportLanguage} />
+      <ReportNews recordId={recordId} limit={8} language={reportLanguage} searchStatus={details?.newsSearchStatus} />
+
+      {isUsStockReport ? (
+        <ReportUsVolumeProfile profile={volumeProfile} usedInAnalysis={volumeProfileInput} saved={Boolean(recordId)} language={reportLanguage} />
+      ) : null}
 
       {/* 输入数据块低敏摘要 */}
       <AnalysisContextSummary
         overview={details?.analysisContextPackOverview}
         language={reportLanguage}
+        historical={isHistory && Boolean(recordId)}
+        isUsStockReport={isUsStockReport}
+        usVolumeProfileInput={volumeProfile?.status === 'available' && volumeProfileInput === true ? volumeProfile : null}
       />
 
       {/* 运行诊断摘要 */}
@@ -92,10 +113,15 @@ export const ReportSummary: React.FC<ReportSummaryProps> = ({
       <ReportDetails details={details} recordId={recordId} language={reportLanguage} />
 
       {/* 分析模型标记（Issue #528）— 报告末尾 */}
-      {shouldShowModel && (
-        <p className="px-1 text-xs text-muted-text">
-          {text.analysisModel}: {modelUsed}
-        </p>
+      {modelLabels.length > 0 && (
+        <dl className="flex flex-wrap gap-x-5 gap-y-1 px-1 text-xs text-muted-text">
+          {modelLabels.map(([label, value]) => (
+            <div key={label} className="flex gap-2">
+              <dt>{label}</dt>
+              <dd className="break-all">{value}</dd>
+            </div>
+          ))}
+        </dl>
       )}
     </div>
   );

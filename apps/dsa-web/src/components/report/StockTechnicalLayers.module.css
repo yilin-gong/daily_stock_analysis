@@ -1,0 +1,15 @@
+.overlay[data-overlay="ema20"] { color: var(--chart-ema20, #b74d13); }
+.overlay[data-overlay="ema50"] { color: var(--chart-ema50, #235ea3); }
+.overlay[data-overlay^="bb"] { color: var(--chart-bollinger, #7457ac); }
+.overlay[data-overlay="volumeSma20"] { color: var(--chart-volume-average, #654bb1); }
+.overlay[data-overlay="macd"] { color: var(--chart-macd, var(--chart-primary)); }
+.overlay[data-overlay="macdSignal"] { color: var(--chart-signal); }
+
+.line { fill: none; stroke: currentColor; stroke-width: 1.45; stroke-linejoin: round; stroke-linecap: round; }
+.dot { fill: currentColor; }
+.overlay:is([data-overlay="ema50"], [data-overlay="macdSignal"]) .line { stroke-dasharray: 4 2; }
+.overlay:is([data-overlay="bbUpper"], [data-overlay="bbLower"]) .line { opacity: .77; stroke-width: 1; }
+.overlay[data-overlay="bbMiddle"] .line { stroke-dasharray: 2 2; opacity: .65; stroke-width: 1; }
+.band { fill: var(--chart-bollinger, #7457ac); fill-opacity: .1; }
+.macdHistogram { fill: var(--chart-direction, var(--trend-mixed)); opacity: .62; }
+.gap { stroke: hsl(var(--muted-text) / .5); stroke-dasharray: 1 4; stroke-width: 1; }

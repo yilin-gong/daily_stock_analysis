@@ -2,7 +2,10 @@ import type React from 'react';
 import { Component, Suspense } from 'react';
 import type { ErrorInfo } from 'react';
 import { Outlet, useLocation } from 'react-router-dom';
+import { hasPendingApiWrites } from '../../api';
 import { useUiLanguage } from '../../contexts/UiLanguageContext';
+import { useAgentChatStore } from '../../stores/agentChatStore';
+import { recoverRouteChunk } from '../../utils/routeChunkRecovery';
 
 type PageLoadingFallbackProps = {
   fullPage?: boolean;
@@ -37,6 +40,8 @@ type RouteErrorBoundaryState = {
 };
 
 class RouteErrorBoundary extends Component<RouteErrorBoundaryProps, RouteErrorBoundaryState> {
+  private mounted = false;
+
   override state: RouteErrorBoundaryState = {
     hasError: false,
   };
@@ -45,8 +50,24 @@ class RouteErrorBoundary extends Component<RouteErrorBoundaryProps, RouteErrorBo
     return { hasError: true };
   }
 
+  override componentDidMount() {
+    this.mounted = true;
+  }
+
   override componentDidCatch(error: Error, errorInfo: ErrorInfo) {
     console.error('Route page failed to render or load', error, errorInfo);
+    const { resetKey } = this.props;
+    void recoverRouteChunk(error, () => (
+      this.mounted
+      && this.state.hasError
+      && this.props.resetKey === resetKey
+      && !hasPendingApiWrites()
+      && !useAgentChatStore.getState().abortController
+    ));
+  }
+
+  override componentWillUnmount() {
+    this.mounted = false;
   }
 
   override componentDidUpdate(prevProps: RouteErrorBoundaryProps) {
@@ -101,7 +122,7 @@ export const RouteBoundary: React.FC<{ children: React.ReactNode; fullPage?: boo
 }) => {
   const location = useLocation();
   const { t } = useUiLanguage();
-  const resetKey = `${location.pathname}${location.search}`;
+  const resetKey = `${location.pathname}${location.search}${location.hash}`;
 
   return (
     <RouteErrorBoundary

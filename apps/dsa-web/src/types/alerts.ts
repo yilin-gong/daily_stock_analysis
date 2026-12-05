@@ -63,6 +63,7 @@ export interface AlertRuleItem {
 }
 
 export interface AlertRuleListResponse {
+  monitorStatus?: 'running' | 'stopped' | 'disabled' | null;
   ruleSources?: { legacyConfigured: number; legacyEffective: number } | null;
   items: AlertRuleItem[];
   total: number;
@@ -90,6 +91,7 @@ export interface AlertRuleTestResponse {
   status: AlertDryRunStatus;
   triggered: boolean;
   observedValue?: unknown;
+  dataTimestamp?: string | null;
   message: string;
   evaluatedCount?: number;
   triggeredCount?: number;

@@ -9,7 +9,8 @@
 2. 定义历史 K 线数据模型
 """
 
-from typing import Dict, Literal, Optional, List
+from datetime import date, datetime
+from typing import Annotated, Dict, Literal, Optional, List
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -18,6 +19,63 @@ from api.v1.schemas.intelligence import IntelligenceItem
 from api.v1.schemas.research_artifact import ResearchArtifact
 
 StockProfileStatus = Literal["fresh", "partial", "unavailable"]
+
+
+class EarningsCalendarLookup(BaseModel):
+    """Tickers to filter locally against the shared U.S. earnings calendar."""
+
+    stock_codes: List[Annotated[str, Field(max_length=24)]] = Field(max_length=250)
+
+
+class EarningsCalendarEventResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    symbol: str
+    name: Optional[str] = None
+    report_date: date
+    report_date_end: Optional[date] = None
+    fiscal_date_ending: Optional[date] = None
+    estimate: Optional[float] = Field(None, allow_inf_nan=False)
+    currency: Optional[str] = None
+    time_of_day: Literal["before_open", "after_close", "during_session", "unknown"] = "unknown"
+    source: Literal["yfinance", "nasdaq", "finnhub", "alpha_vantage"] = "alpha_vantage"
+    date_certainty: Literal["confirmed", "estimated"] = "estimated"
+    source_url: str | None = None
+    stale: bool = False
+
+
+class EarningsCalendarResponse(BaseModel):
+    source: Optional[Literal["yfinance", "nasdaq", "finnhub", "alpha_vantage", "mixed"]] = None
+    status: Literal["ready", "stale", "partial", "unconfigured", "unavailable"]
+    reason: Optional[str] = None
+    fetched_at: Optional[datetime] = None
+    requested_symbol_count: int = 0
+    matched_symbol_count: int = 0
+    reason_counts: dict[str, int] = Field(default_factory=dict)
+    refresh_pending: bool = False
+    events: List[EarningsCalendarEventResponse] = Field(default_factory=list)
+
+
+class AnalystPriceTargetsResponse(BaseModel):
+    """Latest external consensus targets, independent of saved report prices."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    stock_code: str
+    status: Literal["ready", "pending", "stale", "unavailable", "not_applicable"]
+    source: Literal["yfinance"] | None = None
+    source_url: str | None = None
+    checked_at: datetime | None = None
+    fetched_at: datetime | None = None
+    provider_as_of: datetime | None = None
+    currency: str | None = None
+    mean: float | None = Field(None, gt=0, allow_inf_nan=False)
+    median: float | None = Field(None, gt=0, allow_inf_nan=False)
+    high: float | None = Field(None, gt=0, allow_inf_nan=False)
+    low: float | None = Field(None, gt=0, allow_inf_nan=False)
+    analyst_count: int | None = Field(None, gt=0)
+    refresh_pending: bool = False
+    reason: str | None = None
 
 
 class StockQuote(BaseModel):

@@ -51,6 +51,16 @@ def _phase_payload() -> dict:
     }
 
 
+def _us_profile_payload() -> dict:
+    return {
+        "stock_code": "MSFT", "status": "available", "source": "alpaca_sip", "method": "minute_close",
+        "provider_symbol": "MSFT", "bar_interval_minutes": 1, "session_timezone": "America/New_York",
+        "window_start": "2026-03-27T09:30:00-04:00", "window_end": "2026-03-27T11:29:00-04:00",
+        "bar_count": 120, "session_count": 1, "includes_current_partial_session": True, "total_volume": 10000,
+        "bins": [{"price_low": 410.0, "price_high": 414.0, "volume": 10000, "volume_percent": 100.0}],
+    }
+
+
 def _make_pipeline(*, agent_mode: bool = False, save_context_snapshot: bool = True) -> StockAnalysisPipeline:
     pipeline = StockAnalysisPipeline.__new__(StockAnalysisPipeline)
     pipeline.config = SimpleNamespace(
@@ -237,6 +247,27 @@ class PipelineMarketPhaseContextTestCase(unittest.TestCase):
             {"query_id": "q-legacy", "trigger_source": "api"},
         )
 
+    def test_chart_candles_are_scoped_to_saved_report_and_separate_from_detail_payload(self):
+        from src.analysis_context_pack_overview import sanitize_context_snapshot_for_api
+
+        pipeline = _make_pipeline(agent_mode=False, save_context_snapshot=True)
+        phase = {"market": "cn", "effective_daily_bar_date": "2026-11-26", "market_local_time": "2026-11-27T10:00:00+08:00"}
+        kwargs = dict(enhanced_context={}, news_content=None, realtime_quote=None, chip_data=None,
+                      market_phase_summary=phase, report_stock_code="600519")
+        frozen = {"bars": [{"date": "2026-11-26", "close": 103.0}]}
+        with patch("src.services.report_technical_chart.capture_report_technical_chart", return_value=frozen) as capture:
+            snapshot = pipeline._build_context_snapshot(**kwargs)
+            capture.assert_called_once_with(stock_code="600519", market_phase_summary=phase, db_manager=pipeline.db)
+            self.assertEqual(snapshot["technical_chart_snapshot"], frozen)
+            self.assertNotIn("technical_chart_snapshot", sanitize_context_snapshot_for_api(snapshot))
+            self.assertEqual(snapshot["technical_chart_snapshot"], frozen)
+            pipeline.save_context_snapshot = False
+            self.assertNotIn("technical_chart_snapshot", pipeline._build_context_snapshot(**kwargs))
+            self.assertEqual(capture.call_count, 1)
+        pipeline.save_context_snapshot = True
+        with patch("src.services.report_technical_chart.capture_report_technical_chart", side_effect=ValueError("gap")):
+            self.assertNotIn("technical_chart_snapshot", pipeline._build_context_snapshot(**kwargs))
+
     def test_context_snapshot_strips_runtime_portfolio_context(self):
         pipeline = _make_pipeline(agent_mode=False, save_context_snapshot=True)
 
@@ -260,6 +291,133 @@ class PipelineMarketPhaseContextTestCase(unittest.TestCase):
         self.assertNotIn("portfolio_context", snapshot["enhanced_context"])
         self.assertNotIn("daily_market_context_summary", snapshot["enhanced_context"])
         self.assertNotIn("avg_cost", str(snapshot))
+
+    def test_us_volume_profile_reuses_prepared_sample_and_exposes_chart_only_provenance(self):
+        from api.v1.schemas.history import ReportDetails
+
+        pipeline = _make_pipeline()
+        report_time = "2026-03-27T11:30:00-04:00"
+        profile = _us_profile_payload()
+        with patch("src.services.us_volume_profile.get_us_volume_profile", return_value=profile) as fetch:
+            prepared = pipeline._collect_us_volume_profile("MSFT", {"market": "us", "market_local_time": report_time})
+            snapshot = pipeline._build_context_snapshot(
+                enhanced_context={"code": "MSFT"},
+                news_content=None,
+                realtime_quote=None,
+                chip_data=None,
+                report_stock_code="MSFT",
+                us_volume_profile=prepared,
+            )
+            self.assertIsNone(pipeline._collect_us_volume_profile("SPX", {"market": "us"}))
+            self.assertIsNone(pipeline._collect_us_volume_profile("600519", {"market": "cn"}))
+
+        fetch.assert_called_once_with("MSFT", as_of=datetime.fromisoformat(report_time))
+        details = ReportDetails(context_snapshot=snapshot)
+        self.assertEqual(details.us_volume_profile.bins[0].volume, 10000)
+        self.assertEqual(details.model_dump()["us_volume_profile"]["window_end"], profile["window_end"])
+        self.assertNotIn("us_volume_profile", details.context_snapshot)
+        self.assertIs(snapshot["us_volume_profile"], profile)
+        self.assertIs(snapshot["us_volume_profile_used_in_analysis"], False)
+        legacy = ReportDetails(context_snapshot={"us_volume_profile": profile}).model_dump()
+        self.assertEqual(legacy["us_volume_profile"]["window_end"], profile["window_end"])
+        self.assertNotIn("us_volume_profile_used_in_analysis", legacy["context_snapshot"])
+        self.assertIsNone(ReportDetails(context_snapshot={"us_volume_profile": {"status": "available"}}).us_volume_profile)
+        self.assertIsNone(ReportDetails(context_snapshot={}).us_volume_profile)
+
+    def test_prepared_us_volume_estimate_is_available_to_standard_model_before_report_save(self):
+        from src.analyzer import GeminiAnalyzer
+
+        pipeline = _make_pipeline()
+        pipeline.config.enable_chip_distribution = True
+        pipeline.config.report_language = "en"
+        pipeline.config.generation_backend = "litellm"
+        pipeline._load_daily_market_context = MagicMock(return_value=None)
+        pipeline._load_persisted_intelligence_context = MagicMock(return_value=None)
+        profile = _us_profile_payload()
+        market_time = datetime.fromisoformat("2026-03-27T11:30:00-04:00")
+        with patch.object(GeminiAnalyzer, "_init_litellm", return_value=None):
+            prompt_builder = GeminiAnalyzer()
+
+        def inspect_prompt(context, **kwargs):
+            fetch.assert_called_once_with("MSFT", as_of=market_time)
+            self.assertFalse(pipeline.db.save_analysis_history.called)
+            prompt = prompt_builder._format_prompt(
+                context, "Microsoft", report_language="en",
+                analysis_context_pack_summary=kwargs["analysis_context_pack_summary"],
+            )
+            self.assertIn("Estimated U.S. trading volume by price band", prompt)
+            self.assertIn("Alpaca SIP", prompt)
+            self.assertIn("120 regular-session minute bars", prompt)
+            self.assertIn("USD 410.00–414.00: 100.00%", prompt)
+            self.assertIn("cannot establish current holders' cost", prompt)
+            return _analysis_result()
+
+        pipeline.analyzer.analyze.side_effect = inspect_prompt
+        with patch("src.services.us_volume_profile.get_us_volume_profile", return_value=profile) as fetch:
+            result = pipeline.analyze_stock("MSFT", ReportType.SIMPLE, "q-legacy-us-estimate", current_time=market_time)
+        self.assertIsNotNone(result)
+        self.assertEqual(fetch.call_count, 1)
+        snapshot = pipeline.db.save_analysis_history.call_args.kwargs["context_snapshot"]
+        self.assertIs(snapshot["us_volume_profile"], profile)
+        self.assertIs(snapshot["us_volume_profile_used_in_analysis"], True)
+        self.assertIsNone(snapshot["chip_distribution_raw"])
+        self.assertNotIn("USD 410.00", str(snapshot["enhanced_context"]))
+        chip = next(block for block in snapshot["analysis_context_pack_overview"]["blocks"] if block["key"] == "chip")
+        self.assertEqual(chip["status"], "estimated")
+
+    def test_prepared_us_volume_estimate_is_available_to_agent_before_report_save(self):
+        from src.agent.executor import AgentExecutor, AgentResult
+
+        pipeline = _make_pipeline(agent_mode=True)
+        pipeline.config.enable_chip_distribution = True
+        pipeline.config.generation_backend = "litellm"
+        pipeline._load_daily_market_context = MagicMock(return_value=None)
+        pipeline._load_persisted_intelligence_context = MagicMock(return_value=None)
+        pipeline._ensure_agent_history = MagicMock()
+        profile = _us_profile_payload()
+        market_time = datetime.fromisoformat("2026-03-27T11:30:00-04:00")
+        executor = MagicMock()
+
+        def inspect_prompt(message, *, context):
+            fetch.assert_called_once_with("MSFT", as_of=market_time)
+            self.assertFalse(pipeline.db.save_analysis_history.called)
+            prompt = AgentExecutor.__new__(AgentExecutor)._build_user_message(message, context)
+            self.assertIn("美股按价位成交量分布（估算）", prompt)
+            self.assertIn("Alpaca SIP", prompt)
+            self.assertNotIn("chip_distribution", context)
+            return AgentResult(
+                success=True, model="test-model", content="{}",
+                dashboard={"stock_name": "Microsoft", "operation_advice": "观望", "decision_type": "hold"},
+            )
+
+        executor.run.side_effect = inspect_prompt
+        with (
+            patch("src.services.us_volume_profile.get_us_volume_profile", return_value=profile) as fetch,
+            patch("src.agent.factory.build_agent_executor", return_value=executor),
+        ):
+            result = pipeline.analyze_stock("MSFT", ReportType.SIMPLE, "q-agent-us-estimate", current_time=market_time)
+        self.assertIsNotNone(result)
+        self.assertEqual(fetch.call_count, 1)
+        snapshot = pipeline.db.save_analysis_history.call_args.kwargs["context_snapshot"]
+        self.assertIs(snapshot["us_volume_profile"], profile)
+        self.assertIs(snapshot["us_volume_profile_used_in_analysis"], True)
+
+    def test_disabled_us_volume_analysis_keeps_chart_with_explicit_false(self):
+        pipeline = _make_pipeline()
+        pipeline.config.generation_backend = "litellm"
+        pipeline._load_daily_market_context = MagicMock(return_value=None)
+        pipeline._load_persisted_intelligence_context = MagicMock(return_value=None)
+        profile = _us_profile_payload()
+        market_time = datetime.fromisoformat("2026-03-27T11:30:00-04:00")
+        with patch("src.services.us_volume_profile.get_us_volume_profile", return_value=profile) as fetch:
+            result = pipeline.analyze_stock("MSFT", ReportType.SIMPLE, "q-chart-us-estimate", current_time=market_time)
+        self.assertIsNotNone(result)
+        self.assertEqual(fetch.call_count, 1)
+        prompt = pipeline.analyzer.analyze.call_args.kwargs["analysis_context_pack_summary"]
+        self.assertNotIn("美股按价位成交量分布（估算）", prompt)
+        snapshot = pipeline.db.save_analysis_history.call_args.kwargs["context_snapshot"]
+        self.assertIs(snapshot["us_volume_profile"], profile)
+        self.assertIs(snapshot["us_volume_profile_used_in_analysis"], False)
 
     def test_agent_analysis_artifacts_helper_maps_initial_context_zero_fetch(self):
         pipeline = _make_pipeline(agent_mode=True, save_context_snapshot=True)
@@ -382,6 +540,139 @@ class PipelineMarketPhaseContextTestCase(unittest.TestCase):
         self.assertEqual(result.dashboard["phase_decision"]["phase_context"]["phase"], "intraday")
         self.assertIsInstance(result.dashboard["phase_decision"]["watch_conditions"], list)
         self.assertIn("daily_bars: missing", result.dashboard["phase_decision"]["data_limitations"])
+
+    def test_legacy_pipeline_records_sources_that_supplied_news(self):
+        pipeline = _make_pipeline()
+        pipeline._load_persisted_intelligence_context = MagicMock(return_value="An included news item")
+        pipeline.search_service.is_available = True
+        pipeline.search_service.search_comprehensive_intel.return_value = {
+            "latest_news": SimpleNamespace(success=True, results=[object()], provider="Tavily", query="latest"),
+            "risk_check": SimpleNamespace(success=True, results=[], provider="Brave"),
+        }
+        pipeline.search_service.format_intel_report.return_value = "A retrieved news item"
+        phase_context = SimpleNamespace(to_dict=MagicMock(return_value=_phase_payload()))
+
+        with patch("src.core.pipeline.build_market_phase_context", return_value=phase_context):
+            result = pipeline.analyze_stock("600519", ReportType.SIMPLE, "q-news")
+
+        self.assertIsNotNone(result)
+        snapshot = pipeline.db.save_analysis_history.call_args.kwargs["context_snapshot"]
+        news = next(block for block in snapshot["analysis_context_pack_overview"]["blocks"] if block["key"] == "news")
+        self.assertEqual(news["source"], "Local intelligence + Tavily")
+        self.assertEqual(news["status"], "available")
+
+    def test_generation_only_report_never_starts_an_incompatible_agent(self):
+        phase_context = SimpleNamespace(to_dict=MagicMock(return_value=_phase_payload()))
+        for agent_mode, agent_backend, requested_skills, configured_skills in (
+            (True, "auto", None, []),
+            (False, "auto", ["bull_trend"], []),
+            (False, "auto", None, ["bull_trend"]),
+            (True, "codex_cli", ["bull_trend"], []),
+            (True, "litellm", None, []),
+        ):
+            with self.subTest(agent_mode=agent_mode, agent_backend=agent_backend, skills=requested_skills or configured_skills):
+                pipeline = _make_pipeline(agent_mode=agent_mode)
+                pipeline.config.generation_backend = "codex_cli"
+                pipeline.config.agent_generation_backend = agent_backend
+                pipeline.config.agent_skills = configured_skills
+                pipeline.analysis_skills = requested_skills
+                pipeline._load_report_intelligence_context = MagicMock(return_value=("Verified company news", ["Codex Web"]))
+                pipeline._analyze_with_agent = MagicMock()
+                pipeline.analyzer.analyze.return_value.model_used = "gpt-6.2-sol"
+                token = activate_run_diagnostic_context(
+                    trace_id="trace-codex", query_id="q-codex", stock_code="600519", trigger_source="api",
+                )
+                try:
+                    with (
+                        patch("src.core.pipeline.build_market_phase_context", return_value=phase_context),
+                        patch("src.core.pipeline.record_llm_run_started") as record_start,
+                    ):
+                        result = pipeline.analyze_stock("600519", ReportType.SIMPLE, "q-codex")
+                    snapshot = pipeline.db.save_analysis_history.call_args.kwargs["context_snapshot"]
+                finally:
+                    reset_run_diagnostic_context(token)
+
+                pipeline._analyze_with_agent.assert_not_called()
+                self.assertTrue(result.success)
+                self.assertEqual(pipeline.analyzer.analyze.call_args.kwargs["news_context"], "Verified company news")
+                self.assertTrue(result.news_evidence_present)
+                news = next(block for block in snapshot["analysis_context_pack_overview"]["blocks"] if block["key"] == "news")
+                self.assertEqual(news["source"], "Codex Web")
+                record_start.assert_called_once_with(provider="codex_cli", model=None, call_type="analysis")
+                llm_runs = snapshot["diagnostics"]["llm_runs"]
+                self.assertEqual([(run["call_type"], run["model"], run["success"]) for run in llm_runs],
+                                 [("analysis", "gpt-6.2-sol", True)])
+
+    def test_report_keeps_the_separately_configured_litellm_agent(self):
+        for report_backend, agent_backend, agent_model in (
+            ("litellm", "auto", ""),
+            ("codex_cli", "litellm", ""),
+            ("codex_cli", "auto", "openai/gpt-5"),
+        ):
+            with self.subTest(report_backend=report_backend, agent_backend=agent_backend, agent_model=agent_model):
+                pipeline = _make_pipeline(agent_mode=True)
+                pipeline.config.generation_backend = report_backend
+                pipeline.config.agent_generation_backend = agent_backend
+                pipeline.config.litellm_model = "openai/gpt-5"
+                pipeline.config.agent_litellm_model = agent_model
+                expected = _analysis_result()
+                pipeline._analyze_with_agent = MagicMock(return_value=expected)
+                phase_context = SimpleNamespace(to_dict=MagicMock(return_value=_phase_payload()))
+
+                with patch("src.core.pipeline.build_market_phase_context", return_value=phase_context):
+                    result = pipeline.analyze_stock("600519", ReportType.SIMPLE, "q-agent")
+
+                self.assertIs(result, expected)
+                pipeline._analyze_with_agent.assert_called_once()
+                pipeline.analyzer.analyze.assert_not_called()
+
+    def test_generation_only_report_preserves_real_generation_failure(self):
+        pipeline = _make_pipeline(agent_mode=True)
+        pipeline.config.generation_backend = "codex_cli"
+        pipeline._load_report_intelligence_context = MagicMock(return_value=(None, []))
+        pipeline._analyze_with_agent = MagicMock()
+        failure = _analysis_result()
+        failure.success = False
+        failure.error_message = "timeout at execution for backend codex_cli"
+        pipeline.analyzer.analyze.return_value = failure
+        token = activate_run_diagnostic_context(
+            trace_id="trace-codex-failure", query_id="q-codex-failure", stock_code="600519", trigger_source="api",
+        )
+        try:
+            phase_context = SimpleNamespace(to_dict=MagicMock(return_value=_phase_payload()))
+            with patch("src.core.pipeline.build_market_phase_context", return_value=phase_context):
+                result = pipeline.analyze_stock("600519", ReportType.SIMPLE, "q-codex-failure")
+            llm_runs = current_diagnostic_snapshot()["llm_runs"]
+        finally:
+            reset_run_diagnostic_context(token)
+
+        self.assertFalse(result.success)
+        self.assertEqual(result.error_message, failure.error_message)
+        self.assertEqual([(run["call_type"], run["success"]) for run in llm_runs], [("analysis", False)])
+        self.assertIn("timeout", llm_runs[0]["error_message_sanitized"])
+        pipeline._analyze_with_agent.assert_not_called()
+        pipeline.db.save_analysis_history.assert_not_called()
+
+    def test_legacy_pipeline_omits_zero_hit_placeholder_from_news_inputs(self):
+        pipeline = _make_pipeline()
+        pipeline._load_persisted_intelligence_context = MagicMock(return_value=None)
+        pipeline.search_service.is_available = True
+        pipeline.search_service.search_comprehensive_intel.return_value = {
+            "latest_news": SimpleNamespace(success=True, results=[], provider="Tavily"),
+        }
+        pipeline.search_service.format_intel_report.return_value = "未找到相关信息"
+        phase_context = SimpleNamespace(to_dict=MagicMock(return_value=_phase_payload()))
+
+        with patch("src.core.pipeline.build_market_phase_context", return_value=phase_context):
+            result = pipeline.analyze_stock("600519", ReportType.SIMPLE, "q-no-news")
+
+        self.assertIsNotNone(result)
+        self.assertIsNone(pipeline.analyzer.analyze.call_args.kwargs["news_context"])
+        pipeline.search_service.format_intel_report.assert_not_called()
+        snapshot = pipeline.db.save_analysis_history.call_args.kwargs["context_snapshot"]
+        news = next(block for block in snapshot["analysis_context_pack_overview"]["blocks"] if block["key"] == "news")
+        self.assertIsNone(news["source"])
+        self.assertEqual(news["status"], "missing")
 
     def test_pipeline_passes_configured_analysis_phase_to_market_context(self):
         pipeline = _make_pipeline(agent_mode=False, save_context_snapshot=True)
@@ -553,6 +844,9 @@ class PipelineMarketPhaseContextTestCase(unittest.TestCase):
         save_kwargs = pipeline.db.save_analysis_history.call_args.kwargs
         self.assertNotIn("analysis_context_pack_summary", save_kwargs["context_snapshot"])
         self.assertIn("analysis_context_pack_overview", save_kwargs["context_snapshot"])
+        news = next(block for block in save_kwargs["context_snapshot"]["analysis_context_pack_overview"]["blocks"]
+                    if block["key"] == "news")
+        self.assertEqual(news["source"], "Social sentiment")
         self.assertNotIn(
             "items",
             str(save_kwargs["context_snapshot"]["analysis_context_pack_overview"]),
@@ -565,8 +859,8 @@ class PipelineMarketPhaseContextTestCase(unittest.TestCase):
             "code": "600519",
             "stock_name": "贵州茅台",
             "date": "2026-06-02",
-            "today": {"date": "2026-06-02", "close": 6.67, "volume": 1000.0},
-            "yesterday": {"date": "2026-06-01", "close": 6.78, "volume": 900.0},
+            "today": {"date": "2026-06-02", "close": 6.67, "volume": 1000.0, "data_source": "TushareFetcher"},
+            "yesterday": {"date": "2026-06-01", "close": 6.78, "volume": 900.0, "data_source": "TushareFetcher"},
         }
 
         from src.agent.executor import AgentResult
@@ -613,7 +907,7 @@ class PipelineMarketPhaseContextTestCase(unittest.TestCase):
             block for block in overview["blocks"] if block["key"] == "daily_bars"
         )
         self.assertEqual(daily_block["status"], "available")
-        self.assertEqual(daily_block["source"], "storage.get_analysis_context")
+        self.assertEqual(daily_block["source"], "TushareFetcher")
         self.assertEqual(daily_block["missing_reasons"], [])
         self.assertEqual(save_kwargs["context_snapshot"]["market_phase_summary"]["phase"], "intraday")
 

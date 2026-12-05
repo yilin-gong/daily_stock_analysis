@@ -7,6 +7,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 from datetime import datetime, timedelta
 from math import inf, nan
 from pathlib import Path
@@ -370,6 +371,69 @@ def test_list_signals_lazily_backfills_analysis_history_signal(isolated_db) -> N
     assert listed_again["total"] == 1
     with isolated_db.get_session() as session:
         assert session.query(DecisionSignalRecord).count() == 1
+
+
+@pytest.mark.parametrize("source,expected", [("missing", None), ("failed", None), ("model_advice", "watch")])
+def test_history_preserves_explicit_watch_and_does_not_backfill_placeholder_actions(isolated_db, source, expected) -> None:
+    from src.services.decision_signal_reassess_service import (
+        DecisionSignalReassessService,
+        DecisionSignalUnsupportedReportSnapshotError,
+    )
+    from src.services.history_service import HistoryService
+
+    record_id = isolated_db.save_analysis_history(
+        result=_history_result(
+            code="AAPL", name="Apple", sentiment_score=50, operation_advice="Watch",
+            action=None, action_label=None, report_language="en", decision_action_source=source,
+        ),
+        query_id=f"history-action-source-{source}", report_type="simple", news_content=None, save_snapshot=False,
+    )
+    detail = HistoryService(db_manager=isolated_db).get_history_detail_by_id(record_id)
+    listed = DecisionSignalService(db_manager=isolated_db).list_signals(source_type="analysis", source_report_id=record_id)
+    assert detail["action"] == expected
+    if expected is None:
+        assert listed["items"] == []
+        with pytest.raises(DecisionSignalUnsupportedReportSnapshotError, match="no structured decision action"):
+            DecisionSignalReassessService(db=isolated_db).reassess(
+                source_report_id=record_id, decision_profile="balanced",
+            )
+    else:
+        item, = listed["items"]
+        assert (item["action"], item["action_label"]) == ("watch", "Watch")
+        assert item["metadata"]["decision_action_source"] == source
+
+
+@pytest.mark.skipif(not hasattr(time, "tzset"), reason="Local time zone setup requires tzset")
+def test_history_local_times_use_the_offset_on_the_saved_date(monkeypatch) -> None:
+    try:
+        with monkeypatch.context() as local_env:
+            local_env.setenv("TZ", "America/New_York")
+            time.tzset()
+            convert = DecisionSignalService._coerce_history_created_at_to_utc_naive
+            assert convert(datetime(2026, 7, 14, 15)) == datetime(2026, 7, 14, 19)
+            assert convert(datetime(2026, 12, 3, 15)) == datetime(2026, 12, 3, 20)
+    finally:
+        time.tzset()
+
+
+def test_us_intraday_signal_expires_at_early_close_even_if_report_finishes_late(isolated_db, monkeypatch) -> None:
+    monkeypatch.setattr("src.services.decision_signal_service.utc_naive_now", lambda: datetime(2026, 11, 27, 18, 8))
+    service = DecisionSignalService(db_manager=isolated_db)
+    active = service.create_signal(_payload(
+        market="us", stock_code="AAPL", market_phase="postmarket", horizon="3d",
+        action="buy", source_report_id=1901, trace_id="prior-active-us-signal",
+        expires_at="2099-11-27T18:05:00Z",
+    ))["item"]
+    late = service.create_signal(_payload(
+        market="us", stock_code="AAPL", market_phase="intraday", horizon="intraday",
+        action="sell", source_report_id=1902, trace_id="late-us-intraday-signal",
+        metadata={"market_phase_summary": {
+            "market": "us", "phase": "intraday", "session_date": "2026-11-27", "minutes_to_close": 2,
+        }},
+    ))["item"]
+    assert late["expires_at"] == "2026-11-27T18:00:00"
+    assert late["status"] == "expired"
+    assert service.get_signal(active["id"])["status"] == "active"
 
 
 def test_list_signals_profile_filter_controls_lazy_backfill(isolated_db) -> None:

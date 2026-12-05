@@ -22,7 +22,9 @@ from api.v1.endpoints import (
     decision_signals,
     health,
     history,
+    home_attention,
     intelligence,
+    market,
     portfolio,
     stocks,
     system_config,
@@ -55,6 +57,12 @@ router.include_router(
     history.router,
     prefix="/history",
     tags=["History"]
+)
+
+router.include_router(
+    home_attention.router,
+    prefix="/home",
+    tags=["Home"]
 )
 
 router.include_router(
@@ -109,6 +117,12 @@ router.include_router(
     data.router,
     prefix="/data",
     tags=["Data"]
+)
+
+router.include_router(
+    market.router,
+    prefix="/market",
+    tags=["Market"]
 )
 
 router.include_router(

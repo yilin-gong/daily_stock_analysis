@@ -9,6 +9,7 @@ const {
   enableScreening,
   getHistory,
   getRun,
+  getRunScorecard,
   getScreeningStatus,
   getHotspotDetail,
   getHotspots,
@@ -48,6 +49,7 @@ const {
     enableScreening: vi.fn(),
     getHistory: vi.fn(),
     getRun: vi.fn(),
+    getRunScorecard: vi.fn(),
     getScreeningStatus: vi.fn(),
     getHotspotDetail: vi.fn(),
     getHotspots: vi.fn(),
@@ -78,6 +80,7 @@ vi.mock('../../api/screening', () => ({
     getHotspots: (payload: unknown) => getHotspots(payload),
     getHistory: (payload: unknown) => getHistory(payload),
     getRun: (runId: string) => getRun(runId),
+    getRunScorecard: (runId: string, signal?: AbortSignal) => getRunScorecard(runId, signal),
     getStrategies: () => getStrategies(),
     getScreenTask: (taskId: string) => getScreenTask(taskId),
     screen: (payload: unknown) => screenStocks(payload),
@@ -117,6 +120,7 @@ describe('StockScreeningPage', () => {
     enableScreening.mockReset();
     getHistory.mockReset();
     getRun.mockReset();
+    getRunScorecard.mockReset();
     getScreeningStatus.mockReset();
     getHotspotDetail.mockReset();
     getHotspots.mockReset();
@@ -1102,11 +1106,15 @@ describe('StockScreeningPage', () => {
     });
     screenStocks.mockResolvedValueOnce({
       enabled: true,
+      market: 'us',
+      runId: 'us-saved-run',
       candidates: [{
         rank: 1,
         code: 'AAPL',
         name: 'Apple',
         price: 185,
+        score: 86,
+        riskLevel: 'medium',
         changePct: 0,
         reason: '',
         raw: {},
@@ -1124,7 +1132,13 @@ describe('StockScreeningPage', () => {
       snapshotCount: 55,
       snapshotAsOf: '2026-12-03',
       snapshotUniverseCount: 60,
+      riskEnabled: false,
       dsaEnrichment: { enabled: false },
+    });
+    getRunScorecard.mockResolvedValueOnce({
+      runId: 'us-saved-run', market: 'us',
+      comparison: { status: 'unavailable', reason: 'no_previous_run', changes: [] },
+      performance: { benchmark: 'SPY', windows: [] },
     });
 
     render(<StockScreeningPage />);
@@ -1136,13 +1150,17 @@ describe('StockScreeningPage', () => {
     expect(screen.queryByRole('heading', { name: '热点题材' })).not.toBeInTheDocument();
     expect(getHotspots).not.toHaveBeenCalled();
 
-    fireEvent.click(screen.getByRole('button', { name: /运行选股/ }));
+    fireEvent.click(screen.getByRole('button', { name: '运行美股选股' }));
     expect(await screen.findByText('行情日期（美东）：2026-12-03')).toBeInTheDocument();
+    expect(await screen.findByText('还没有更早的同策略美股记录。')).toBeInTheDocument();
+    expect(getRunScorecard).toHaveBeenCalledExactlyOnceWith('us-saved-run', expect.any(AbortSignal));
     expect(screen.getByText('取得行情：55 / 60 只')).toBeVisible();
     expect(screen.getByText('本次扫描范围：60 只')).toBeInTheDocument();
     expect(screen.getByText('2026-12-03 美东已收盘。复权收盘价 185.00 美元，较上一个交易日 0.00%，估算成交额 2.20 亿 美元。')).toBeVisible();
     expect(screen.getByText('来源：Yahoo Finance 日线 · 质量：收盘行情')).toBeVisible();
     expect(screen.getAllByText('本次选股未检索')).toHaveLength(2);
+    expect(screen.getAllByText('本次未评估')).toHaveLength(2);
+    expect(screen.getByRole('cell', { name: '86.00' })).toHaveClass('whitespace-nowrap');
     const collapse = screen.getByRole('button', { name: '收起' });
     expect(collapse).toHaveAccessibleDescription('AAPL');
     expect(collapse).toHaveAttribute('aria-expanded', 'true');
@@ -1155,6 +1173,7 @@ describe('StockScreeningPage', () => {
     expect(screen.getByLabelText('策略')).toHaveValue('dual_low');
     expect(screen.queryByRole('option', { name: '美股动量与流动性' })).not.toBeInTheDocument();
     expect(screen.queryByText('本次扫描范围：60 只')).not.toBeInTheDocument();
+    expect(screen.queryByRole('heading', { name: '历史成绩单' })).not.toBeInTheDocument();
     expect(screen.getByRole('heading', { name: '热点题材' })).toBeInTheDocument();
   });
 
@@ -1496,6 +1515,30 @@ describe('StockScreeningPage', () => {
     // 结果区上下文同步为该历史 run 的策略与市场
     expect(await screen.findByText(/自定义策略 \(capital_heat\) · A 股/)).toBeInTheDocument();
     expect(getRun).toHaveBeenCalledWith('run-1');
+    expect(getRunScorecard).not.toHaveBeenCalled();
+  });
+
+  it('loads the exact saved U.S. scorecard when viewing an older history record', async () => {
+    getScreeningStatus.mockResolvedValue({ enabled: true, available: true });
+    getHistory.mockResolvedValue({
+      runs: [{ runId: 'us-archive', strategy: 'us_momentum_liquidity', market: 'us', candidateCount: 1, createdAt: '2026-11-20T21:05:00Z' }],
+    });
+    getRun.mockResolvedValue({
+      runId: 'us-archive', strategy: 'us_momentum_liquidity', market: 'us',
+      result: { enabled: true, candidates: [{ rank: 1, code: 'MSFT', name: 'Microsoft', raw: {} }], candidateCount: 1 },
+    });
+    getRunScorecard.mockResolvedValue({
+      runId: 'us-archive', market: 'us',
+      comparison: { status: 'unavailable', reason: 'no_comparable_run', changes: [] },
+      performance: { benchmark: 'SPY', windows: [] },
+    });
+
+    render(<StockScreeningPage />);
+    fireEvent.click(await screen.findByRole('button', { name: /返回 1 只/ }));
+
+    expect(await screen.findByText('暂无筛选口径可比的往期记录。')).toBeInTheDocument();
+    expect(getRunScorecard).toHaveBeenCalledExactlyOnceWith('us-archive', expect.any(AbortSignal));
+    expect(startScreenTask).not.toHaveBeenCalled();
   });
 
   it('ignores stale history-detail responses when switching runs quickly', async () => {

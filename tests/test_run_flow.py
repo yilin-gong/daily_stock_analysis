@@ -704,6 +704,46 @@ class RunFlowTestCase(unittest.TestCase):
         self.assertIn("history_run", {event.type for event in snapshot.events})
         self.assertIn("notification_run", {event.type for event in snapshot.events})
 
+    def test_unobserved_us_volume_profile_is_not_preemptively_skipped_in_active_flow(self) -> None:
+        snapshot = build_task_run_flow_snapshot(TaskInfo(
+            task_id="task-aapl",
+            stock_code="AAPL",
+            status=TaskStatus.PROCESSING,
+        ))
+        self.assertNotIn("context_block_chip", {node.id for node in snapshot.nodes})
+        self.assertNotIn("us_volume_profile_attachment", {node.id for node in snapshot.nodes})
+
+    def test_archived_unsupported_us_chip_probe_is_not_reported_as_failed(self) -> None:
+        diagnostics = _diagnostics()
+        diagnostics["provider_runs"].append({
+            "data_type": "chip",
+            "provider": "AkshareFetcher",
+            "operation": "get_chip_distribution",
+            "success": False,
+            "error_type": "empty",
+            "record_count": 0,
+            "created_at": "2026-06-08T10:00:03",
+        })
+        context = {
+            "diagnostics": diagnostics,
+            "analysis_context_pack_overview": _overview(
+                blocks=[{"key": "chip", "label": "筹码结构", "status": "not_supported"}],
+            ),
+        }
+        us_flow = build_history_run_flow_snapshot(_history_record(code="AAPL", context_snapshot=context))
+        chip = next(node for node in us_flow.nodes if node.id == "context_block_chip")
+        self.assertEqual(chip.status, "skipped")
+        self.assertEqual(chip.attempts, 0)
+        self.assertEqual(chip.metadata["missing_reasons"], ["chip_not_supported"])
+        self.assertNotIn("provider_chip_aksharefetcher_1", {node.id for node in us_flow.nodes})
+        self.assertEqual(us_flow.summary.failed_attempts, 0)
+
+        cn_flow = build_history_run_flow_snapshot(_history_record(code="600519", context_snapshot=context))
+        failed_chip = next(node for node in cn_flow.nodes if node.id == "provider_chip_aksharefetcher_1")
+        self.assertEqual(failed_chip.status, "failed")
+        self.assertEqual(failed_chip.attempts, 1)
+        self.assertEqual(cn_flow.summary.failed_attempts, 1)
+
     def test_provider_fallback_maps_to_nodes_edges_and_warning_events(self) -> None:
         context_snapshot = {
             "diagnostics": _diagnostics(with_fallback=True),

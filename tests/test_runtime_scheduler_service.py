@@ -12,7 +12,7 @@ import tempfile
 import threading
 import time
 import unittest
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
@@ -310,6 +310,8 @@ class RuntimeSchedulerServiceTestCase(unittest.TestCase):
         self.assertFalse(status["running"])
         self.assertIsNotNone(status["last_run_at"])
         self.assertIsNotNone(status["last_success_at"])
+        self.assertEqual(datetime.fromisoformat(status["last_run_at"]).utcoffset(), timedelta(0))
+        self.assertEqual(datetime.fromisoformat(status["last_success_at"]).utcoffset(), timedelta(0))
         self.assertIsNone(status["last_error"])
 
     def test_blocked_scheduled_analysis_times_out_and_allows_next_run(self) -> None:
@@ -673,6 +675,38 @@ class RuntimeSchedulerServiceTestCase(unittest.TestCase):
 
         service._thread = SimpleNamespace(is_alive=lambda: False)
         self.assertFalse(service.is_background_task_active("agent_event_monitor"))
+
+    def test_alert_monitor_runs_without_daily_analysis_and_updates_in_place(self) -> None:
+        class _LiveThread(_NoopThread):
+            def is_alive(self):
+                return True
+
+        config = SimpleNamespace(
+            schedule_enabled=False, schedule_time="18:00", schedule_times=["18:00"],
+            agent_event_monitor_enabled=True, agent_event_monitor_interval_minutes=5,
+        )
+        task = {
+            "name": "agent_event_monitor", "interval_seconds": 300,
+            "run_immediately": False, "task": MagicMock(),
+        }
+        service = RuntimeSchedulerService(config_provider=lambda: config)
+        with patch.dict(sys.modules, {"schedule": _FakeScheduleModule()}), patch(
+            "src.services.runtime_scheduler.threading.Thread", _LiveThread,
+        ), patch(
+            "src.services.runtime_scheduler.build_agent_event_monitor_background_tasks", return_value=[task],
+        ):
+            service.start()
+            scheduler = service._scheduler
+            assert service.status()["enabled"] is False
+            assert service.status()["next_run_at"] is None
+            assert service.status()["alert_monitor_active"] is True
+            config.agent_event_monitor_interval_minutes = 15
+            service.reconcile_background_tasks_from_config()
+            assert service._scheduler is scheduler
+            assert scheduler._background_tasks[0]["interval_seconds"] == 900
+            config.agent_event_monitor_enabled = False
+            service.reconcile_background_tasks_from_config()
+            assert service.status()["alert_monitor_active"] is False
 
     def test_start_registers_event_monitor_background_task(self) -> None:
         class _FakeScheduler:

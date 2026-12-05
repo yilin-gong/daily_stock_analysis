@@ -19,7 +19,7 @@ import random
 import time
 from threading import BoundedSemaphore, RLock, Thread
 from abc import ABC, abstractmethod
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from typing import Callable, Optional, List, Tuple, Dict, Any
 
 import pandas as pd
@@ -27,11 +27,11 @@ import numpy as np
 from src.data.stock_index_loader import get_index_stock_name
 from src.data.stock_mapping import STOCK_NAME_MAP, is_meaningful_stock_name
 from src.services.market_symbol_utils import is_suffix_market_symbol
-from src.services.run_diagnostics import record_provider_run, record_provider_run_started
+from src.services.run_diagnostics import record_provider_run, record_provider_run_started, sanitize_diagnostic_text
 from src.services.stock_list_parser import AnalysisTarget, ParseStatus, parse_analysis_target
 from .fundamental_adapter import AkshareFundamentalAdapter
 from .yfinance_fundamental_adapter import YfinanceFundamentalAdapter
-from .realtime_types import CircuitBreaker
+from .realtime_types import CircuitBreaker, RealtimeSource
 
 # 配置日志
 logger = logging.getLogger(__name__)
@@ -53,7 +53,9 @@ def unwrap_exception(exc: Exception) -> Exception:
 
     while current is not None and id(current) not in visited:
         visited.add(id(current))
-        next_exc = current.__cause__ or current.__context__
+        next_exc = current.__cause__
+        if next_exc is None and not current.__suppress_context__:
+            next_exc = current.__context__
         if next_exc is None:
             break
         current = next_exc
@@ -68,7 +70,7 @@ def summarize_exception(exc: Exception) -> Tuple[str, str]:
     root = unwrap_exception(exc)
     error_type = type(root).__name__
     message = str(exc).strip() or str(root).strip() or error_type
-    return error_type, " ".join(message.split())
+    return error_type, sanitize_diagnostic_text(message) or error_type
 
 
 def normalize_stock_code(stock_code: str) -> str:
@@ -101,6 +103,13 @@ def normalize_stock_code(stock_code: str) -> str:
     """
     code = stock_code.strip()
     upper = code.upper()
+
+    if upper.endswith(".US") or "-" in upper:
+        from .us_index_mapping import is_us_stock_code
+
+        us_code = upper.removesuffix(".US").replace("-", ".")
+        if is_us_stock_code(us_code):
+            return us_code
 
     # Normalize HK prefix to a canonical 5-digit form (e.g. hk1810 -> HK01810)
     if upper.startswith('HK') and not upper.startswith('HK.'):
@@ -1947,6 +1956,7 @@ class DataFetcherManager:
         days: int = 30,
         *,
         analysis_target: Optional[AnalysisTarget] = None,
+        required_us_session: Optional[date] = None,
     ) -> Tuple[pd.DataFrame, str]:
         """
         获取日线数据（自动切换数据源）
@@ -2069,6 +2079,14 @@ class DataFetcherManager:
                             end_date=end_date,
                             days=days,
                         )
+                        if required_us_session is not None and df is not None and not df.empty:
+                            if not {"date", "close"} <= set(df.columns):
+                                raise DataFetchError("Missing dates or closing prices")
+                            dates = pd.to_datetime(df["date"], errors="coerce").dt.date
+                            closes = pd.to_numeric(df.loc[dates == required_us_session, "close"], errors="coerce")
+                            if len(closes) != 1 or not np.isfinite(closes.iloc[0]) or closes.iloc[0] <= 0:
+                                raise DataFetchError(f"Missing completed US session {required_us_session}")
+                            df = df.loc[dates <= required_us_session]
                         if df is not None and not df.empty:
                             duration_ms = int((time.time() - attempt_start) * 1000)
                             record_provider_run(
@@ -2615,15 +2633,17 @@ class DataFetcherManager:
             # symbols syntactically, but does not provide the index quote
             # contract used by this manager, so it must not be used as either
             # fallback or field supplement here.
-            if not is_us_index:
+            available_sources = self.available_fetchers if not is_us_index else ()
+            if secondary_src in available_sources:
                 primary_quote = self._supplement_quote(
                     stock_code, primary_quote, secondary_src, **secondary_kw, **target_kwargs,
                 )
-            if is_us and not is_us_index and primary_quote is not None:
-                for extra_src in ["FinnhubFetcher", "AlphaVantageFetcher"]:
-                    primary_quote = self._supplement_quote(
-                        stock_code, primary_quote, extra_src, **target_kwargs,
-                    )
+            if "FinnhubFetcher" in available_sources:
+                primary_quote = self._supplement_quote(stock_code, primary_quote, "FinnhubFetcher", **target_kwargs)
+            # Alpha Vantage's quote carries none of the optional supplement fields.
+            # Keep its limited quota for requests that still need a usable price.
+            if primary_quote is None and "AlphaVantageFetcher" in available_sources:
+                primary_quote = self._try_fetcher_quote(stock_code, "AlphaVantageFetcher", **target_kwargs)
             if primary_quote is not None:
                 return self._enrich_realtime_quote(
                     primary_quote,
@@ -2908,6 +2928,17 @@ class DataFetcherManager:
             if analysis_target is not None and q is not None and not self._quote_matches_target(q, analysis_target):
                 raise ValueError("Realtime provider returned another target")
             if q is not None and q.has_basic_data():
+                if getattr(q, "source", None) == RealtimeSource.STOOQ and fetcher.name == "YfinanceFetcher":
+                    record_provider_run(
+                        data_type="realtime_quote", provider=fetcher.name, operation="get_realtime_quote",
+                        success=False, error_type="fallback", error_message="Yahoo quote unavailable",
+                        fallback_to="Stooq", record_count=0,
+                    )
+                    record_provider_run(
+                        data_type="realtime_quote", provider="Stooq", operation="get_realtime_quote",
+                        success=True, fallback_from=fetcher.name, record_count=1,
+                    )
+                    return q
                 record_provider_run(
                     data_type="realtime_quote",
                     provider=fetcher.name,
@@ -2938,7 +2969,7 @@ class DataFetcherManager:
                 error_type=error_type,
                 error_message=error_reason,
             )
-            logger.debug(f"[实时行情] {stock_code} {fetcher_name} 获取失败: {e}")
+            logger.debug("[实时行情] %s %s 获取失败: %s", stock_code, fetcher_name, error_reason)
         return None
 
     def _supplement_quote(self, stock_code: str, primary_quote, fetcher_name: str, **kw):
@@ -2989,7 +3020,12 @@ class DataFetcherManager:
         stock_code = normalize_stock_code(stock_code)
 
         from .realtime_types import get_chip_circuit_breaker
+        from .us_index_mapping import is_us_market_symbol
         from src.config import get_config
+
+        if is_us_market_symbol(stock_code):
+            logger.debug("[筹码分布] 美股暂不支持筹码分布，跳过 %s", stock_code)
+            return None
 
         config = get_config()
 

@@ -203,12 +203,12 @@ describe('AlertsPage', () => {
     listTriggers.mockResolvedValueOnce({ items: [], total: 0, page: 1, pageSize: 20 });
     render(<AlertsPage />);
 
-    fireEvent.click(await screen.findByRole('button', { name: '测试' }));
+    fireEvent.click(await screen.findByRole('button', { name: '模拟评估' }));
 
     await waitFor(() => expect(testRule).toHaveBeenCalledWith(1));
-    expect(await screen.findByText('测试结果')).toBeInTheDocument();
+    expect(await screen.findByText('模拟评估结果')).toBeInTheDocument();
     expect(screen.getByText(/600519 price above 1800/)).toBeInTheDocument();
-    expect(screen.getByText(/观察值：1801/)).toBeInTheDocument();
+    expect(screen.getByText(/观察值 1801/)).toBeInTheDocument();
     expect(screen.queryByText(/realtime_quote/)).not.toBeInTheDocument();
   });
 
@@ -247,9 +247,9 @@ describe('AlertsPage', () => {
     });
     render(<AlertsPage />);
 
-    fireEvent.click(await screen.findByRole('button', { name: '测试' }));
+    fireEvent.click(await screen.findByRole('button', { name: '模拟评估' }));
 
-    expect(await screen.findByText(/评估 2 · 触发 1 · 降级 1 · 跳过 0/)).toBeInTheDocument();
+    expect(await screen.findByText(/评估 2 · 满足 1 · 降级 1 · 跳过 0/)).toBeInTheDocument();
     expect(screen.getByText('自选股 - 600519')).toBeInTheDocument();
     expect(screen.getByText(/not_triggered \/ degraded/)).toBeInTheDocument();
   });

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import logging
 from contextlib import contextmanager
+from dataclasses import dataclass
 from datetime import date, datetime
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
@@ -40,6 +41,14 @@ class DuplicateTradeDedupHashError(Exception):
 
 class PortfolioBusyError(Exception):
     """Raised when SQLite write serialization cannot acquire the ledger lock."""
+
+
+@dataclass(frozen=True)
+class PortfolioReplayEvents:
+    trades: List[PortfolioTrade]
+    cash: List[PortfolioCashLedger]
+    actions: List[PortfolioCorporateAction]
+    later_splits: List[PortfolioCorporateAction]
 
 
 class PortfolioRepository:
@@ -468,6 +477,60 @@ class PortfolioRepository:
         with self.db.get_session() as session:
             return self.list_trades_in_session(session=session, account_id=account_id, as_of=as_of)
 
+    def read_risk_replay_scope(
+        self, account_id: Optional[int], *, as_of: date, split_adjustments_through: date,
+    ) -> List[Tuple[PortfolioAccount, PortfolioReplayEvents]]:
+        """Read all scoped replay inputs on one consistent SQLite snapshot."""
+        with self.db.get_session() as session:
+            # Python's SQLite driver does not start a transaction for SELECT
+            # in legacy mode. Do it explicitly before reading scoped accounts.
+            connection = session.connection()
+            if connection.dialect.name == "sqlite" and not connection.connection.driver_connection.in_transaction:
+                connection.exec_driver_sql("BEGIN")
+            query = select(PortfolioAccount).where(PortfolioAccount.is_active.is_(True))
+            if account_id is not None:
+                query = query.where(PortfolioAccount.id == account_id)
+            accounts = session.execute(query.order_by(PortfolioAccount.id)).scalars().all()
+            rows = []
+            for account in accounts:
+                aid = account.id
+                later_splits = []
+                if split_adjustments_through > as_of:
+                    later_splits = list(session.execute(
+                        select(PortfolioCorporateAction).where(
+                            PortfolioCorporateAction.account_id == aid,
+                            PortfolioCorporateAction.market == "us",
+                            PortfolioCorporateAction.action_type == "split_adjustment",
+                            PortfolioCorporateAction.effective_date > as_of,
+                            PortfolioCorporateAction.effective_date <= split_adjustments_through,
+                        ).limit(2001)
+                    ).scalars())
+                rows.append((account, PortfolioReplayEvents(
+                    trades=self.list_trades_in_session(session=session, account_id=aid, as_of=as_of),
+                    cash=self.list_cash_ledger_in_session(session=session, account_id=aid, as_of=as_of),
+                    actions=self.list_corporate_actions_in_session(session=session, account_id=aid, as_of=as_of),
+                    later_splits=later_splits,
+                )))
+            return rows
+
+    def list_sector_pnl_snapshot_payloads(
+        self, account_ids: set[int], *, dates: tuple[date, date], cost_method: str,
+    ) -> List[Tuple[date, str]]:
+        """Read only the snapshots that can supply the two exact closing marks."""
+        with self.db.get_session() as session:
+            return [
+                (day, payload)
+                for day, payload in session.execute(
+                    select(PortfolioDailySnapshot.snapshot_date, PortfolioDailySnapshot.payload)
+                    .where(
+                        PortfolioDailySnapshot.account_id.in_(account_ids),
+                        PortfolioDailySnapshot.snapshot_date.in_(dates),
+                        PortfolioDailySnapshot.cost_method == cost_method,
+                        PortfolioDailySnapshot.payload.is_not(None),
+                    )
+                )
+            ]
+
     def list_trades_in_session(
         self,
         *,
@@ -490,6 +553,18 @@ class PortfolioRepository:
     def list_cash_ledger(self, account_id: int, as_of: date) -> List[PortfolioCashLedger]:
         with self.db.get_session() as session:
             return self.list_cash_ledger_in_session(session=session, account_id=account_id, as_of=as_of)
+
+    def list_cash_ledger_window(
+        self, account_ids: set[int], after: date, through: date,
+    ) -> List[PortfolioCashLedger]:
+        with self.db.get_session() as session:
+            return list(session.execute(
+                select(PortfolioCashLedger).where(
+                    PortfolioCashLedger.account_id.in_(account_ids),
+                    PortfolioCashLedger.event_date > after,
+                    PortfolioCashLedger.event_date <= through,
+                ).order_by(PortfolioCashLedger.event_date, PortfolioCashLedger.id)
+            ).scalars().all())
 
     def list_cash_ledger_in_session(
         self,
@@ -728,6 +803,25 @@ class PortfolioRepository:
                 return None
             return float(row.close), row.date
 
+    def get_closes_in_range(
+        self, symbols: Iterable[str], start: date, end: date,
+    ) -> Dict[str, Dict[date, float]]:
+        """Read local closes in bulk for bounded portfolio history repair."""
+        codes = sorted(set(symbols))
+        closes: Dict[str, Dict[date, float]] = {}
+        with self.db.get_session() as session:
+            for index in range(0, len(codes), 500):
+                rows = session.execute(
+                    select(StockDaily.code, StockDaily.date, StockDaily.close).where(
+                        StockDaily.code.in_(codes[index:index + 500]),
+                        StockDaily.date.between(start, end),
+                        StockDaily.close > 0,
+                    )
+                )
+                for code, price_date, price in rows:
+                    closes.setdefault(code, {})[price_date] = float(price)
+        return closes
+
     def save_fx_rate(
         self,
         *,
@@ -787,6 +881,16 @@ class PortfolioRepository:
                 .limit(1)
             ).scalar_one_or_none()
             return row
+
+    def get_daily_snapshot(
+        self, *, account_id: int, snapshot_date: date, cost_method: str,
+    ) -> Optional[PortfolioDailySnapshot]:
+        with self.db.get_session() as session:
+            return session.execute(select(PortfolioDailySnapshot).where(
+                PortfolioDailySnapshot.account_id == account_id,
+                PortfolioDailySnapshot.snapshot_date == snapshot_date,
+                PortfolioDailySnapshot.cost_method == cost_method,
+            )).scalar_one_or_none()
 
     def list_daily_snapshots_for_risk(
         self,
@@ -1055,58 +1159,60 @@ class PortfolioRepository:
         positions: Iterable[Dict[str, Any]],
         lots: Iterable[Dict[str, Any]],
         valuation_currency: str,
+        update_position_cache: bool = True,
     ) -> None:
-        """Atomically refresh position cache and daily snapshot in one transaction."""
+        """Persist a daily snapshot, optionally refreshing the current position cache."""
         with self.db.get_session() as session:
-            session.execute(
-                delete(PortfolioPosition).where(
-                    and_(
-                        PortfolioPosition.account_id == account_id,
-                        PortfolioPosition.cost_method == cost_method,
+            if update_position_cache:
+                session.execute(
+                    delete(PortfolioPosition).where(
+                        and_(
+                            PortfolioPosition.account_id == account_id,
+                            PortfolioPosition.cost_method == cost_method,
+                        )
                     )
                 )
-            )
-            session.execute(
-                delete(PortfolioPositionLot).where(
-                    and_(
-                        PortfolioPositionLot.account_id == account_id,
-                        PortfolioPositionLot.cost_method == cost_method,
-                    )
-                )
-            )
-
-            for item in positions:
-                session.add(
-                    PortfolioPosition(
-                        account_id=account_id,
-                        cost_method=cost_method,
-                        symbol=item["symbol"],
-                        market=item["market"],
-                        currency=item["currency"],
-                        quantity=float(item["quantity"]),
-                        avg_cost=float(item["avg_cost"]),
-                        total_cost=float(item["total_cost"]),
-                        last_price=float(item["last_price"]),
-                        market_value_base=float(item["market_value_base"]),
-                        unrealized_pnl_base=float(item["unrealized_pnl_base"]),
-                        valuation_currency=valuation_currency,
+                session.execute(
+                    delete(PortfolioPositionLot).where(
+                        and_(
+                            PortfolioPositionLot.account_id == account_id,
+                            PortfolioPositionLot.cost_method == cost_method,
+                        )
                     )
                 )
 
-            for lot in lots:
-                session.add(
-                    PortfolioPositionLot(
-                        account_id=account_id,
-                        cost_method=cost_method,
-                        symbol=lot["symbol"],
-                        market=lot["market"],
-                        currency=lot["currency"],
-                        open_date=lot["open_date"],
-                        remaining_quantity=float(lot["remaining_quantity"]),
-                        unit_cost=float(lot["unit_cost"]),
-                        source_trade_id=lot.get("source_trade_id"),
+                for item in positions:
+                    session.add(
+                        PortfolioPosition(
+                            account_id=account_id,
+                            cost_method=cost_method,
+                            symbol=item["symbol"],
+                            market=item["market"],
+                            currency=item["currency"],
+                            quantity=float(item["quantity"]),
+                            avg_cost=float(item["avg_cost"]),
+                            total_cost=float(item["total_cost"]),
+                            last_price=float(item["last_price"]),
+                            market_value_base=float(item["market_value_base"]),
+                            unrealized_pnl_base=float(item["unrealized_pnl_base"]),
+                            valuation_currency=valuation_currency,
+                        )
                     )
-                )
+
+                for lot in lots:
+                    session.add(
+                        PortfolioPositionLot(
+                            account_id=account_id,
+                            cost_method=cost_method,
+                            symbol=lot["symbol"],
+                            market=lot["market"],
+                            currency=lot["currency"],
+                            open_date=lot["open_date"],
+                            remaining_quantity=float(lot["remaining_quantity"]),
+                            unit_cost=float(lot["unit_cost"]),
+                            source_trade_id=lot.get("source_trade_id"),
+                        )
+                    )
 
             existing = session.execute(
                 select(PortfolioDailySnapshot).where(

@@ -3,9 +3,11 @@
 
 from __future__ import annotations
 
-import logging
-from datetime import datetime, timedelta, timezone
+import os
+from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from fastapi import APIRouter, Depends, Query
 
@@ -13,24 +15,28 @@ from api.deps import get_database_manager
 from api.v1.schemas.usage import UsageDashboardResponse, UsageSummaryResponse
 from src.storage import DatabaseManager
 
-logger = logging.getLogger(__name__)
-
-_CST = timezone(timedelta(hours=8))  # Beijing time (UTC+8)
-
 router = APIRouter()
 
 _VALID_PERIODS = {"today", "month", "all"}
 
 
 def _date_range(period: str):
-    """Return (from_dt, to_dt) as naive datetimes in Beijing time (UTC+8)."""
-    now = datetime.now(tz=_CST).replace(tzinfo=None)  # naive, Beijing local
+    """Use the deployment's civil calendar and an exact current instant."""
+    local_now = datetime.now(timezone.utc).astimezone()
+    try:
+        name = os.getenv("TZ", "").removeprefix(":")
+        if not name:
+            name = str(Path("/etc/localtime").resolve()).partition("/zoneinfo/")[2]
+        zone = ZoneInfo(name)
+        now = local_now.astimezone(zone)
+    except (OSError, ValueError, ZoneInfoNotFoundError):
+        now = local_now
     if period == "today":
         from_dt = now.replace(hour=0, minute=0, second=0, microsecond=0)
     elif period == "month":
         from_dt = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
     else:  # all
-        from_dt = datetime(2000, 1, 1)
+        from_dt = datetime(2000, 1, 1, tzinfo=now.tzinfo)
     return from_dt, now
 
 
@@ -55,10 +61,14 @@ def _build_summary_payload(period: str, from_dt: datetime, to_dt: datetime, data
         "period": period,
         "from_date": from_dt.date().isoformat(),
         "to_date": to_dt.date().isoformat(),
+        "time_zone": getattr(to_dt.tzinfo, "key", None) or to_dt.tzname(),
         "total_calls": data.get("total_calls", 0),
         "total_prompt_tokens": data.get("total_prompt_tokens", 0),
         "total_completion_tokens": data.get("total_completion_tokens", 0),
         "total_tokens": data.get("total_tokens", 0),
+        "missing_receipt_calls": data.get("missing_receipt_calls", 0),
+        "unknown_receipt_calls": data.get("unknown_receipt_calls", 0),
+        "integrity_retry_calls": data.get("integrity_retry_calls", 0),
         "by_call_type": data.get("by_call_type", []),
         "by_model": data.get("by_model", []),
     }

@@ -148,9 +148,10 @@ export const portfolioApi = {
     return toCamelCase<TaskAccepted>(response.data);
   },
 
-  async getRisk(query: SnapshotQuery = {}): Promise<PortfolioRiskResponse> {
+  async getRisk(query: SnapshotQuery = {}, signal?: AbortSignal): Promise<PortfolioRiskResponse> {
     const response = await apiClient.get<Record<string, unknown>>('/api/v1/portfolio/risk', {
       params: buildSnapshotParams(query),
+      signal,
     });
     return toCamelCase<PortfolioRiskResponse>(response.data);
   },

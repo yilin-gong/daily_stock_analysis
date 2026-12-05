@@ -1,10 +1,15 @@
 """Package the pinned Railway overlay and the built Web frontend."""
 
 import argparse
+import filecmp
+import json
+import re
 import shutil
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+ASSET_MANIFEST = "web-assets.json"
+VERSIONED_ASSET = re.compile(r"[\w.-]+-[\w-]{8,}\.(?:js|mjs|css|woff2?|ttf|svg|png|webp|avif|jpe?g|gif|ico)")
 
 RAILWAY_FILES = (
     "Dockerfile",
@@ -28,16 +33,154 @@ WATCHLIST_SOURCES = {
     "watchlist_quotes.py": "src/services/watchlist_quotes.py",
 }
 REPAIR_SOURCES = (
+    "THIRD_PARTY_NOTICES.md",
+    "api/v1/endpoints/agent.py",
+    "api/v1/endpoints/alerts.py",
+    "api/v1/endpoints/analysis.py",
+    "api/v1/endpoints/backtest.py",
+    "api/v1/endpoints/history.py",
+    "api/v1/endpoints/home_attention.py",
+    "api/v1/endpoints/market.py",
+    "api/v1/endpoints/portfolio.py",
+    "api/v1/endpoints/screening.py",
+    "api/v1/endpoints/usage.py",
+    "api/v1/router.py",
+    "api/v1/schemas/alerts.py",
+    "api/v1/schemas/backtest.py",
+    "api/v1/schemas/data_capability.py",
+    "api/v1/schemas/decision_signals.py",
+    "api/v1/schemas/history.py",
+    "api/v1/schemas/home_attention.py",
+    "api/v1/schemas/market.py",
     "api/v1/schemas/portfolio.py",
-    "src/services/portfolio_market_quotes.py",
-    "src/services/portfolio_service.py",
-    "src/services/portfolio_risk_service.py",
+    "api/v1/schemas/screening_scorecard.py",
+    "api/v1/schemas/stocks.py",
+    "api/v1/schemas/usage.py",
+    "data_provider/alphavantage_fetcher.py",
+    "data_provider/base.py",
+    "data_provider/finnhub_fetcher.py",
+    "data_provider/realtime_types.py",
+    "data_provider/us_index_mapping.py",
+    "data_provider/yfinance_fetcher.py",
+    "src/agent/agent_backend.py",
+    "src/agent/agents/base_agent.py",
+    "src/agent/chat_executor.py",
+    "src/agent/executor.py",
+    "src/agent/llm_adapter.py",
+    "src/agent/memory.py",
+    "src/agent/news_evidence.py",
+    "src/agent/orchestrator.py",
+    "src/agent/research.py",
+    "src/agent/runner.py",
+    "src/agent/tools/search_tools.py",
+    "src/analysis_context_pack_overview.py",
+    "src/analyzer.py",
+    "src/config.py",
+    "src/core/backtest_engine.py",
+    "src/core/config_registry.py",
+    "src/core/market_review.py",
+    "src/core/market_review_runtime.py",
+    "src/core/pipeline.py",
+    "src/core/trading_calendar.py",
+    "src/llm/errors.py",
+    "src/core/market_profile.py",
+    "src/market_analyzer.py",
+    "src/notification.py",
+    "src/repositories/alert_repo.py",
+    "src/repositories/backtest_repo.py",
+    "src/repositories/decision_signal_repo.py",
+    "src/repositories/portfolio_repo.py",
+    "src/repositories/stock_repo.py",
+    "src/scheduler.py",
+    "src/schemas/decision_action.py",
+    "src/search_service.py",
+    "src/services/alert_service.py",
+    "src/services/alert_worker.py",
+    "src/services/alpaca_volume_data.py",
+    "src/services/analysis_context_builder.py",
+    "src/services/analysis_service.py",
+    "src/services/backtest_service.py",
+    "src/services/codex_web_search.py",
+    "src/services/data_capability_service.py",
+    "src/services/data_center_observations.py",
+    "src/services/decision_signal_extractor.py",
     "src/services/decision_signal_outcome_service.py",
+    "src/services/decision_signal_reassess_service.py",
+    "src/services/decision_signal_service.py",
     "src/services/decision_signal_us_prices.py",
+    "src/services/empty_news.py",
+    "src/services/finnhub_news.py",
+    "src/services/generation_backend_status_service.py",
+    "src/services/history_comparison_service.py",
+    "src/services/history_service.py",
+    "src/services/home_attention.py",
+    "src/services/home_daily_backfill.py",
+    "src/services/home_daily_evidence.py",
+    "src/services/home_key_dates.py",
+    "src/services/intelligence_service.py",
+    "src/services/news_article_metadata.py",
+    "src/services/portfolio_alerts.py",
+    "src/services/portfolio_holding_advice.py",
+    "src/services/portfolio_market_quotes.py",
+    "src/services/portfolio_risk_service.py",
+    "src/services/portfolio_sector_pnl.py",
+    "src/services/portfolio_sectors.py",
+    "src/services/portfolio_service.py",
+    "src/services/portfolio_signal_service.py",
+    "src/services/report_chart_price_cache.py",
+    "src/services/report_momentum_indicators.py",
+    "src/services/report_news_evidence.py",
+    "src/services/report_technical_chart.py",
+    "src/services/run_diagnostics.py",
+    "src/services/run_flow.py",
+    "src/services/runtime_scheduler.py",
+    "src/services/screening_scorecard.py",
+    "src/services/screening_scorecard_prices.py",
+    "src/services/stock_daily_window_resolver.py",
+    "src/services/stock_profile_service.py",
+    "src/services/system_config_service.py",
+    "src/services/tavily_daily_budget.py",
+    "src/services/us_analyst_price_targets.py",
+    "src/services/us_bea_calendar.py",
+    "src/services/us_earnings_calendar.py",
+    "src/services/us_earnings_results.py",
+    "src/services/us_fomc_calendar.py",
+    "src/services/us_hearing_calendar.py",
+    "src/services/us_key_date_results.py",
+    "src/services/us_macro_calendar.py",
+    "src/services/us_public_earnings.py",
+    "src/services/us_sector_news.py",
+    "src/services/us_sector_snapshot.py",
+    "src/services/us_volume_profile.py",
+    "src/services/us_volume_profile_evidence.py",
+    "src/services/volume_supertrend.py",
+    "src/storage.py",
 )
 
 
-def package_release(destination: Path) -> None:
+def _native_assets(directory: Path) -> list[str]:
+    return sorted(p.name for p in directory.iterdir() if p.is_file() and VERSIONED_ASSET.fullmatch(p.name))
+
+
+def _include_previous_assets(previous: Path, target: Path) -> None:
+    assets = previous / "web-static" / "assets"
+    manifest = previous / ASSET_MANIFEST
+    names = json.loads(manifest.read_text(encoding="utf-8")) if manifest.is_file() else _native_assets(assets)
+    if not isinstance(names, list) or not names:
+        raise ValueError(f"No versioned Web assets found in {previous}")
+    for name in names:
+        if not isinstance(name, str) or not VERSIONED_ASSET.fullmatch(name):
+            raise ValueError(f"Invalid Web asset in {manifest}: {name!r}")
+        source = assets / name
+        dest = target / name
+        if dest.exists():
+            if not filecmp.cmp(source, dest, shallow=False):
+                raise ValueError(f"Conflicting content for Web asset {name}")
+        else:
+            shutil.copyfile(source, dest)
+
+
+def package_release(destination: Path, previous_releases: tuple[Path, ...] = ()) -> None:
     railway = Path(__file__).resolve().parent
     repo = railway.parent
     frontend = repo / "static"
@@ -59,14 +202,21 @@ def package_release(destination: Path) -> None:
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(repo / name, target)
         shutil.copytree(frontend, staging / "web-static")
+        assets = staging / "web-static" / "assets"
+        # Record this build before merging earlier chunks so retention is bounded.
+        (staging / ASSET_MANIFEST).write_text(json.dumps(_native_assets(assets)) + "\n", encoding="utf-8")
+        for previous in previous_releases:
+            _include_previous_assets(previous, assets)
         staging.rename(destination)
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("output", type=Path)
+    parser.add_argument("--previous-release", type=Path, action="append", default=[],
+                        help="Include the hashed assets of an earlier release for open browser tabs. Repeatable.")
     args = parser.parse_args()
-    package_release(args.output.resolve())
+    package_release(args.output.resolve(), tuple(args.previous_release))
     print(f"Railway deployment context ready at {args.output.resolve()}")
 
 

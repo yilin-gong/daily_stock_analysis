@@ -374,6 +374,18 @@ class Scheduler:
         worker.start()
         return True
 
+    def reconcile_background_tasks(self, definitions: Sequence[Dict[str, Any]]) -> None:
+        """Update background jobs without restarting the daily scheduler."""
+        with self._lifecycle_lock:
+            desired = {definition["name"]: definition for definition in definitions}
+            self._background_tasks = [entry for entry in self._background_tasks if entry["name"] in desired]
+            for entry in self._background_tasks:
+                definition = desired.pop(entry["name"])
+                entry["task"] = definition["task"]
+                entry["interval_seconds"] = max(30, int(definition["interval_seconds"]))
+            for definition in desired.values():
+                self.add_background_task(**definition)
+
     def _run_background_tasks(self) -> None:
         """Execute any background tasks whose interval has elapsed."""
         if not self._background_tasks:

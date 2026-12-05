@@ -10,6 +10,7 @@ import { getMarketPhaseSummaryLabel, getPartialBarLabel } from '../../utils/mark
 import { getReportText, normalizeReportLanguage } from '../../utils/reportLanguage';
 import { useUiLanguage } from '../../contexts/UiLanguageContext';
 import { ShareImageButton } from './ShareImageButton';
+import { ReportTechnicalChart } from './ReportTechnicalChart';
 
 interface ReportOverviewProps {
   meta: ReportMeta;
@@ -273,6 +274,7 @@ export const ReportOverview: React.FC<ReportOverviewProps> = ({
                   <span className="home-accent-chip px-2 py-0.5 font-mono text-xs">
                     {meta.stockCode}
                   </span>
+                  <ReportTechnicalChart meta={meta} />
                   {marketPhaseLabel ? (
                     <Badge variant="info" className="shrink-0 gap-1.5 shadow-none" aria-label={marketPhaseLabel}>
                       {marketPhaseLabel}

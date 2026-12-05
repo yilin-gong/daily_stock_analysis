@@ -11,6 +11,8 @@ import logging
 import math
 import time
 import uuid
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
@@ -53,6 +55,19 @@ from src.llm.provider_cache import (
 )
 
 logger = logging.getLogger(__name__)
+
+_model_submission_observer = ContextVar("agent_model_submission_observer", default=None)
+ACTIVE_TOOL_ROUND = "_trace_active_tool_round"
+
+
+@contextmanager
+def observe_model_submissions(callback):
+    """Observe SDK submissions on the current agent thread."""
+    token = _model_submission_observer.set(callback)
+    try:
+        yield
+    finally:
+        _model_submission_observer.reset(token)
 
 # 本项目不注册 LiteLLM success callback，用量从响应自身统计。LiteLLM 默认会为每个
 # streaming chunk 向全局线程池提交一次 asyncio.run() 日志任务；Windows 上每次都会新建
@@ -632,7 +647,7 @@ class LLMToolAdapter:
             )
             logger.error(error_msg)
             return LLMResponse(content=error_msg, provider="error")
-        started_at = time.time()
+        started_at = time.monotonic()
         providers = [self._get_model_provider(model) for model in models_to_try]
 
         last_error = None
@@ -640,7 +655,7 @@ class LLMToolAdapter:
         for idx, model in enumerate(models_to_try):
             remaining_timeout = timeout
             if timeout is not None and timeout > 0:
-                remaining_timeout = max(0.0, float(timeout) - (time.time() - started_at))
+                remaining_timeout = max(0.0, float(timeout) - (time.monotonic() - started_at))
                 if remaining_timeout <= 0:
                     last_error = TimeoutError(
                         f"LLM completion timed out before trying fallback model {model}"
@@ -668,9 +683,9 @@ class LLMToolAdapter:
                         and providers[idx] == providers[idx + 1]
                     )
                     if should_backoff:
-                        backoff_sleep = min(2.0, (time.time() - started_at) * 0.1 + 0.5)
+                        backoff_sleep = min(2.0, (time.monotonic() - started_at) * 0.1 + 0.5)
                         if timeout is not None and timeout > 0:
-                            remaining_timeout = max(0.0, float(timeout) - (time.time() - started_at))
+                            remaining_timeout = max(0.0, float(timeout) - (time.monotonic() - started_at))
                             if remaining_timeout > 0:
                                 time.sleep(min(backoff_sleep, remaining_timeout))
                         else:
@@ -707,6 +722,7 @@ class LLMToolAdapter:
         timeout: Optional[float] = None,
     ) -> LLMResponse:
         """Call a specific litellm model with OpenAI-format messages and tools."""
+        deadline = time.monotonic() + timeout if timeout is not None and timeout > 0 else None
         openai_messages = self._convert_messages(messages, target_model=model)
 
         # Use short model name (without provider prefix) for thinking model lookup
@@ -772,35 +788,22 @@ class LLMToolAdapter:
         register_fallback_model_pricing(
             resolve_fallback_litellm_wire_models(model, recovery_model_list)
         )
-        if use_channel_router and self._router and model in _router_model_names:
-            # Channel / YAML path: Router manages all models in its model_list
-            response = call_litellm_with_param_recovery(
-                lambda kwargs: self._router.completion(**kwargs),
-                model=model,
-                call_kwargs=call_kwargs,
-                model_list=recovery_model_list,
-                logger=logger,
-            )
-        elif self._router and model == agent_primary_model and not use_channel_router:
-            # Legacy path: Router for primary model multi-key
-            response = call_litellm_with_param_recovery(
-                lambda kwargs: self._router.completion(**kwargs),
-                model=model,
-                call_kwargs=call_kwargs,
-                model_list=recovery_model_list,
-                logger=logger,
-            )
-        else:
-            # Legacy/direct-env path: direct call (also handles direct-env
-            # providers like groq/ or bedrock/ that are not in the Router
-            # model_list even when channel mode is active)
-            response = call_litellm_with_param_recovery(
-                lambda kwargs: litellm.completion(**kwargs),
-                model=model,
-                call_kwargs=call_kwargs,
-                model_list=recovery_model_list,
-                logger=logger,
-            )
+        completion = self._router.completion if uses_router else litellm.completion
+
+        def submit(kwargs):
+            observe = _model_submission_observer.get()
+            if observe is not None:
+                observe()
+            return completion(**kwargs)
+
+        response = call_litellm_with_param_recovery(
+            submit,
+            model=model,
+            call_kwargs=call_kwargs,
+            model_list=recovery_model_list,
+            logger=logger,
+            deadline_monotonic=deadline,
+        )
 
         return self._parse_litellm_response(
             response,
@@ -856,7 +859,11 @@ class LLMToolAdapter:
                 target_model,
                 target_provider=target_provider,
             )
-            if not trace_matches_target:
+            has_tool_calls = msg["role"] == "assistant" and bool(msg.get("tool_calls"))
+            # Preserve the current run's tool pairs during fallback. A saved
+            # provider trace remains available only to its matching route.
+            portable_tool_round = has_tool_calls and msg.get(ACTIVE_TOOL_ROUND) is True
+            if not trace_matches_target and not portable_tool_round:
                 continue
             if msg["role"] == "tool":
                 openai_messages.append({
@@ -864,7 +871,7 @@ class LLMToolAdapter:
                     "tool_call_id": msg.get("tool_call_id", ""),
                     "content": msg["content"] if isinstance(msg["content"], str) else self._nan_safe_dumps(msg["content"]),
                 })
-            elif msg["role"] == "assistant" and msg.get("tool_calls"):
+            elif has_tool_calls:
                 openai_tc = []
                 for tc in msg["tool_calls"]:
                     tc_dict: Dict[str, Any] = {
@@ -875,24 +882,21 @@ class LLMToolAdapter:
                             "arguments": self._nan_safe_dumps(tc["arguments"]),
                         },
                     }
-                    provider_specific_fields = dict(tc.get("provider_specific_fields") or {})
-                    sig = tc.get("thought_signature")
-                    if sig is not None:
-                        provider_specific_fields.setdefault("thought_signature", sig)
-                    if provider_specific_fields:
-                        tc_dict["provider_specific_fields"] = provider_specific_fields
+                    if trace_matches_target:
+                        provider_specific_fields = dict(tc.get("provider_specific_fields") or {})
+                        sig = tc.get("thought_signature")
+                        if sig is not None:
+                            provider_specific_fields.setdefault("thought_signature", sig)
+                        if provider_specific_fields:
+                            tc_dict["provider_specific_fields"] = provider_specific_fields
                     openai_tc.append(tc_dict)
-                content = (
-                    msg.get("provider_blocks")
-                    if msg.get("provider_blocks")
-                    else msg.get("content")
-                )
+                content = (msg.get("provider_blocks") or msg.get("content")) if trace_matches_target else None
                 openai_msg: Dict[str, Any] = {
                     "role": "assistant",
                     "content": content,
                     "tool_calls": openai_tc,
                 }
-                if msg.get("reasoning_content") is not None:
+                if trace_matches_target and msg.get("reasoning_content") is not None:
                     openai_msg["reasoning_content"] = msg["reasoning_content"]
                 openai_messages.append(openai_msg)
             else:
@@ -986,6 +990,14 @@ class LLMToolAdapter:
             usage = filter_prompt_cache_telemetry(usage, getattr(self, "_config", None))
         else:
             usage = {}
+        finish_reason = str(getattr(choice, "finish_reason", "") or "").lower()
+        if finish_reason in {"length", "max_tokens", "max_output_tokens"}:
+            return LLMResponse(
+                content="模型达到输出长度限制，未完成本次分析。请缩小问题范围后重试。",
+                usage=usage,
+                provider="error",
+                model=model,
+            )
         return LLMResponse(
             content=text_content,
             tool_calls=tool_calls,

@@ -1,10 +1,12 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { MemoryRouter } from 'react-router-dom';
+import { MemoryRouter, useLocation, type NavigateOptions, type To } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { analysisApi, DuplicateTaskError } from '../../api/analysis';
 import { agentApi } from '../../api/agent';
 import { historyApi } from '../../api/history';
+import { homeAttentionApi } from '../../api/homeAttention';
 import { systemConfigApi } from '../../api/systemConfig';
+import { usMarketSectorsApi } from '../../api/usMarketSectors';
 import { UiLanguageProvider } from '../../contexts/UiLanguageContext';
 import { useTaskStream } from '../../hooks/useTaskStream';
 import { useStockPoolStore } from '../../stores';
@@ -17,9 +19,18 @@ const navigateMock = vi.fn();
 
 vi.mock('react-router-dom', async () => {
   const actual = await vi.importActual<typeof import('react-router-dom')>('react-router-dom');
+  const { useCallback } = await vi.importActual<typeof import('react')>('react');
   return {
     ...actual,
-    useNavigate: () => navigateMock,
+    useNavigate: () => {
+      const navigate = actual.useNavigate();
+      return useCallback((to: To | number, options?: NavigateOptions) => {
+        if (options === undefined) navigateMock(to);
+        else navigateMock(to, options);
+        if (typeof to === 'number') navigate(to);
+        else navigate(to, options);
+      }, [navigate]);
+    },
   };
 });
 
@@ -27,6 +38,7 @@ vi.mock('../../api/history', () => ({
   historyApi: {
     getList: vi.fn(),
     getDetail: vi.fn(),
+    getTechnicalChart: vi.fn(),
     getNews: vi.fn().mockResolvedValue({ total: 0, items: [] }),
     getMarkdown: vi.fn().mockResolvedValue('# report'),
     getDiagnostics: vi.fn(),
@@ -65,6 +77,9 @@ vi.mock('../../api/agent', () => ({
     getSkills: vi.fn(),
   },
 }));
+
+vi.mock('../../api/usMarketSectors', () => ({ usMarketSectorsApi: { getSnapshot: vi.fn() } }));
+vi.mock('../../api/homeAttention', () => ({ homeAttentionApi: { getSnapshot: vi.fn() } }));
 
 vi.mock('../../hooks/useTaskStream', () => ({
   useTaskStream: vi.fn(),
@@ -226,6 +241,37 @@ const runFlowSnapshot: RunFlowSnapshot = {
   ],
 };
 
+async function openRecentReport(name: RegExp = /贵州茅台/) {
+  const recent = await screen.findByRole('region', { name: '最近报告' });
+  fireEvent.click(await within(recent).findByRole('button', { name }));
+  return screen.findByRole('region', { name: '分析报告' });
+}
+
+async function openHistoryWorkspace() {
+  fireEvent.click(await screen.findByRole('button', { name: '按标的查看' }));
+  return screen.getByRole('region', { name: '自选股与报告' });
+}
+
+async function openTodayWorkspace() {
+  const workspace = await openHistoryWorkspace();
+  fireEvent.click(within(workspace).getByRole('button', { name: '今日' }));
+  return within(workspace);
+}
+
+async function openWatchlistManagement() {
+  fireEvent.click(await screen.findByRole('button', { name: '管理自选' }));
+}
+
+async function openMarketReviewOptions(name = '大盘复盘') {
+  const summary = await screen.findByText(name, { selector: 'summary' });
+  if (!summary.closest('details')?.open) fireEvent.click(summary);
+}
+
+function HomeLocation() {
+  const { search } = useLocation();
+  return <output data-testid="home-test-location">{search}</output>;
+}
+
 describe('HomePage', () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -238,6 +284,11 @@ describe('HomePage', () => {
     window.sessionStorage.clear();
     window.localStorage.setItem(UI_LANGUAGE_STORAGE_KEY, 'zh');
     useStockPoolStore.getState().resetDashboardState();
+    vi.mocked(historyApi.getStockBarList).mockReset().mockResolvedValue({ total: 0, items: [] });
+    vi.mocked(homeAttentionApi.getSnapshot).mockReset().mockResolvedValue({
+      checkedAt: '2026-12-04T19:00:00Z', attention: { status: 'empty', items: [] },
+      weeklyEvents: { status: 'empty', items: [], weekStart: '2026-11-30', weekEnd: '2026-12-04' },
+    });
     vi.mocked(analysisApi.getTasks).mockResolvedValue({
       total: 0,
       pending: 0,
@@ -264,7 +315,72 @@ describe('HomePage', () => {
     });
   });
 
-  it('opens the populated watchlist alongside the latest report', async () => {
+  it('places the US sectors overview alongside the watchlist without requiring a report', async () => {
+    vi.stubEnv('VITE_DSA_DEFAULT_MARKET', 'us');
+    try {
+      vi.mocked(historyApi.getList).mockResolvedValue({ total: 0, page: 1, limit: 20, items: [] });
+      vi.mocked(systemConfigApi.getWatchlist).mockResolvedValue(['AAPL']);
+      vi.mocked(usMarketSectorsApi.getSnapshot).mockResolvedValue({
+        market: 'us', status: 'unavailable', asOfDate: null, previousSessionDate: null, sectors: [],
+      });
+
+      render(<MemoryRouter><HomePage /></MemoryRouter>);
+
+      const panel = screen.getByRole('region', { name: '美股板块' });
+      expect(await within(panel).findByText('暂无板块行情')).toBeVisible();
+      expect(screen.getByRole('region', { name: '自选股与报告' })).toBeVisible();
+      expect(screen.getByRole('region', { name: '最近报告' })).toBeVisible();
+      expect(screen.queryByRole('region', { name: '分析报告' })).not.toBeInTheDocument();
+      expect(historyApi.getDetail).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it('opens the saved attention report without changing the existing query parameters or hash', async () => {
+    vi.stubEnv('VITE_DSA_DEFAULT_MARKET', 'us');
+    try {
+      vi.mocked(historyApi.getList).mockResolvedValue({ total: 0, page: 1, limit: 20, items: [] });
+      vi.mocked(historyApi.getDetail).mockResolvedValue({
+        ...historyReport,
+        meta: { ...historyReport.meta, id: 21, stockCode: 'AAPL', stockName: 'Apple' },
+      });
+      vi.mocked(usMarketSectorsApi.getSnapshot).mockResolvedValue({
+        market: 'us', status: 'unavailable', asOfDate: null, previousSessionDate: null, sectors: [],
+      });
+      vi.mocked(homeAttentionApi.getSnapshot).mockResolvedValue({
+        checkedAt: '2026-12-04T19:00:00Z',
+        attention: { status: 'ready', items: [{
+          id: 'signal:AAPL:21', kind: 'signal_changed', stockCode: 'AAPL', stockName: 'Apple', date: '2026-12-04',
+          dateEnd: null, occurredAt: '2026-12-04T19:00:00Z', timeOfDay: 'unknown', source: 'analysis', scope: 'holding',
+          navigation: { kind: 'report', reportId: 21 }, details: { previousAction: 'hold', action: 'reduce' },
+        }] },
+        weeklyEvents: { status: 'empty', items: [], weekStart: '2026-11-30', weekEnd: '2026-12-04' },
+      });
+
+      render(<MemoryRouter initialEntries={['/?source=kept#watchlist']}><HomePage /></MemoryRouter>);
+      const section = screen.getByRole('region', { name: '现在需要看' });
+      const search = screen.getByRole('combobox', { name: '股票代码或名称' });
+      const ledger = screen.getByRole('region', { name: '自选股与报告' });
+      expect(search.compareDocumentPosition(section) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      expect(section.compareDocumentPosition(ledger) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      const trigger = await within(section).findByRole('button', { name: /AAPL.*持有 → 减仓/ });
+      trigger.focus();
+      fireEvent.click(trigger);
+      const report = await screen.findByRole('region', { name: '分析报告' });
+      expect(await within(report).findByRole('heading', { name: 'Apple' })).toBeVisible();
+      expect(historyApi.getDetail).toHaveBeenCalledWith(21);
+      expect(navigateMock).toHaveBeenCalledWith({ pathname: '/', search: 'source=kept&report=21', hash: '#watchlist' }, expect.any(Object));
+      expect(analysisApi.analyzeAsync).not.toHaveBeenCalled();
+      fireEvent.click(within(report).getByRole('button', { name: '返回看板' }));
+      await waitFor(() => expect(trigger).toHaveFocus());
+      expect(homeAttentionApi.getSnapshot).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it('opens the watchlist and search without opening the latest report', async () => {
     vi.mocked(historyApi.getList).mockResolvedValue({
       total: 1,
       page: 1,
@@ -284,25 +400,138 @@ describe('HomePage', () => {
       </MemoryRouter>,
     );
 
-    const dashboard = await screen.findByTestId('home-dashboard');
-    expect(dashboard).toBeInTheDocument();
-    expect(dashboard.className).toContain('h-[calc(100vh-5rem)]');
-    expect(dashboard.className).toContain('lg:h-[calc(100vh-2rem)]');
-    expect(dashboard.firstElementChild?.className).toContain('min-h-0');
-    expect(dashboard.querySelector('.flex-1.flex.min-h-0.overflow-hidden')).toBeTruthy();
-    expect(screen.getByTestId('home-dashboard-scroll')).toBeInTheDocument();
-    expect(screen.getByRole('heading', { name: '股票分析', level: 1 })).toBeInTheDocument();
-    expect(screen.getByPlaceholderText('输入股票代码或名称，如 600519、贵州茅台、AAPL')).toBeInTheDocument();
-    expect(await screen.findByText('趋势维持强势')).toBeInTheDocument();
-    await waitFor(() => {
-      expect(screen.getByRole('button', { name: /^自选$/ })).toHaveAttribute('aria-pressed', 'true');
-    });
-    expect(
-      screen.getByRole('button', {
-        name: getReportText(normalizeReportLanguage(historyReport.meta.reportLanguage)).fullReport,
-      }),
-    ).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: '研究看板', level: 1 })).toBeVisible();
+    expect(screen.getByRole('combobox', { name: '股票代码或名称' })).toBeVisible();
+    const workspace = screen.getByRole('region', { name: '自选股与报告' });
+    expect(await within(workspace).findByTestId('watchlist-row-600519')).toBeVisible();
+    const recent = screen.getByRole('region', { name: '最近报告' });
+    expect(await within(recent).findByRole('button', { name: /贵州茅台/ })).toBeVisible();
+    expect(screen.queryByRole('region', { name: '分析报告' })).not.toBeInTheDocument();
+    expect(historyApi.getDetail).not.toHaveBeenCalled();
     expect(historyApi.getMarkdown).not.toHaveBeenCalled();
+    expect(analysisApi.analyzeAsync).not.toHaveBeenCalled();
+  });
+
+  it('opens an explicit recent report and returns focus to the dashboard', async () => {
+    const selected = {
+      ...historyItem,
+      id: 19,
+      stockName: '示例研究',
+      stockCode: 'DEMO',
+      createdAt: '2026-03-17T08:00:00Z',
+    };
+    vi.mocked(historyApi.getList).mockResolvedValue({
+      total: 2, page: 1, limit: 20, items: [historyItem, selected],
+    });
+    vi.mocked(historyApi.getDetail).mockResolvedValue({
+      ...historyReport,
+      meta: { ...historyReport.meta, id: selected.id, stockName: selected.stockName, stockCode: selected.stockCode },
+      summary: { ...historyReport.summary, analysisSummary: '这是选择的示例报告' },
+    });
+    const scrollDescriptor = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'scrollIntoView');
+    const scrolled: HTMLElement[] = [];
+    Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', {
+      configurable: true,
+      value(this: HTMLElement) { scrolled.push(this); },
+    });
+
+    try {
+      render(<MemoryRouter><HomePage /><HomeLocation /></MemoryRouter>);
+      const heading = screen.getByRole('heading', { name: '研究看板', level: 1 });
+      expect(screen.queryByRole('region', { name: '分析报告' })).not.toBeInTheDocument();
+      expect(scrolled).toEqual([]);
+
+      const recent = await screen.findByRole('region', { name: '最近报告' });
+      const source = within(recent).getByRole('button', { name: /示例研究|DEMO/ });
+      source.focus();
+      fireEvent.click(source);
+      const report = await screen.findByRole('region', { name: '分析报告' });
+      expect(await within(report).findByText('这是选择的示例报告')).toBeVisible();
+      expect(historyApi.getDetail).toHaveBeenCalledWith(selected.id);
+      expect(screen.getByTestId('home-test-location')).toHaveTextContent(`?report=${selected.id}`);
+      await waitFor(() => expect(report).toHaveFocus());
+      expect(scrolled).toContain(report);
+      expect(heading).not.toBeVisible();
+
+      fireEvent.click(within(report).getByRole('button', { name: '返回看板' }));
+
+      await waitFor(() => expect(source).toHaveFocus());
+      expect(scrolled.at(-1)).toBe(source);
+      expect(heading).toBeVisible();
+      expect(screen.getByRole('region', { name: '自选股与报告' })).toBeVisible();
+      expect(screen.queryByRole('region', { name: '分析报告' })).not.toBeInTheDocument();
+      expect(screen.getByTestId('home-test-location')).toBeEmptyDOMElement();
+      expect(analysisApi.analyzeAsync).not.toHaveBeenCalled();
+    } finally {
+      if (scrollDescriptor) Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', scrollDescriptor);
+      else Reflect.deleteProperty(HTMLElement.prototype, 'scrollIntoView');
+    }
+  });
+
+  it('opens a direct report link and returns to the overview without an earlier route', async () => {
+    vi.mocked(historyApi.getList).mockResolvedValue({ total: 0, page: 1, limit: 20, items: [] });
+    vi.mocked(historyApi.getDetail).mockResolvedValue(historyReport);
+
+    render(<MemoryRouter initialEntries={['/?report=1']}><HomePage /><HomeLocation /></MemoryRouter>);
+
+    const report = await screen.findByRole('region', { name: '分析报告' });
+    expect(await within(report).findByText('趋势维持强势')).toBeVisible();
+    expect(historyApi.getDetail).toHaveBeenCalledWith(1);
+    expect(historyApi.getTechnicalChart).not.toHaveBeenCalled();
+
+    vi.mocked(historyApi.getTechnicalChart).mockImplementationOnce(() => new Promise(() => {}));
+    const chartButton = within(report).getByRole('button', { name: 'K线图' });
+    chartButton.focus();
+    fireEvent.click(chartButton);
+    expect(await screen.findByRole('dialog', { name: 'K线图 · 600519' })).toBeVisible();
+    const signal = vi.mocked(historyApi.getTechnicalChart).mock.calls[0][1]?.signal;
+    expect(historyApi.getTechnicalChart).toHaveBeenCalledWith(1, { signal: expect.any(AbortSignal) });
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(screen.queryByRole('dialog', { name: 'K线图 · 600519' })).not.toBeInTheDocument();
+    expect(signal?.aborted).toBe(true);
+    expect(chartButton).toHaveFocus();
+
+    fireEvent.click(within(report).getByRole('button', { name: '返回看板' }));
+
+    const heading = await screen.findByRole('heading', { name: '研究看板', level: 1 });
+    expect(heading).toHaveFocus();
+    expect(screen.getByTestId('home-test-location')).toBeEmptyDOMElement();
+    expect(screen.queryByRole('region', { name: '分析报告' })).not.toBeInTheDocument();
+  });
+
+  it('returns to the overview after selecting an older report from the history trend', async () => {
+    const earlierItem = {
+      ...historyItem,
+      id: 19,
+      queryId: 'q-earlier',
+      sentimentScore: 42,
+      createdAt: '2026-03-17T08:00:00Z',
+    };
+    vi.mocked(historyApi.getList).mockImplementation(async (parameters) => {
+      const items = parameters?.stockCode === '600519'
+        ? [historyItem, earlierItem]
+        : parameters?.stockCode ? [] : [historyItem];
+      return { total: items.length, page: 1, limit: 20, items };
+    });
+    vi.mocked(historyApi.getDetail).mockImplementation(async (id) => id === earlierItem.id ? {
+      meta: { ...historyReport.meta, id, queryId: earlierItem.queryId, createdAt: earlierItem.createdAt },
+      summary: { ...historyReport.summary, analysisSummary: '之前一份报告' },
+    } : historyReport);
+
+    render(<MemoryRouter><HomePage /><HomeLocation /></MemoryRouter>);
+
+    const report = await openRecentReport();
+    fireEvent.click(await within(report).findByRole('button', { name: '历史趋势' }));
+    const earlier = await within(report).findByRole('row', { name: /42.*查看报告/ });
+    fireEvent.click(within(earlier).getByRole('button', { name: '查看报告' }));
+
+    await waitFor(() => expect(historyApi.getDetail).toHaveBeenCalledWith(earlierItem.id));
+    expect(screen.getByTestId('home-test-location')).toHaveTextContent(`?report=${earlierItem.id}`);
+    fireEvent.click(within(report).getByRole('button', { name: '返回看板' }));
+
+    expect(await screen.findByRole('heading', { name: '研究看板', level: 1 })).toBeVisible();
+    expect(screen.getByTestId('home-test-location')).toBeEmptyDOMElement();
+    expect(screen.queryByRole('region', { name: '分析报告' })).not.toBeInTheDocument();
   });
 
   it('loads markdown only after opening the full report drawer', async () => {
@@ -321,7 +550,8 @@ describe('HomePage', () => {
       </MemoryRouter>,
     );
 
-    const fullReportButton = await screen.findByRole('button', {
+    const report = await openRecentReport();
+    const fullReportButton = await within(report).findByRole('button', {
       name: getReportText(normalizeReportLanguage(historyReport.meta.reportLanguage)).fullReport,
     });
     expect(historyApi.getMarkdown).not.toHaveBeenCalled();
@@ -334,7 +564,7 @@ describe('HomePage', () => {
     expect(await screen.findByRole('heading', { name: 'Full Markdown Report' })).toBeInTheDocument();
   });
 
-  it('shows the empty report workspace when history is empty', async () => {
+  it('shows the research workspace with no reports and a stock search', async () => {
     vi.mocked(historyApi.getList).mockResolvedValue({
       total: 0,
       page: 1,
@@ -348,10 +578,10 @@ describe('HomePage', () => {
       </MemoryRouter>,
     );
 
-    expect(await screen.findByText('开始分析')).toBeInTheDocument();
-    expect(screen.getByRole('heading', { name: '开始分析', level: 3 })).toBeInTheDocument();
-    expect(screen.getByText('输入股票代码进行分析，或打开历史记录查看报告。')).toBeInTheDocument();
-    expect(screen.getByText('暂无个股记录')).toBeInTheDocument();
+    expect(await screen.findByRole('region', { name: '最近报告' })).toBeVisible();
+    expect(screen.getByRole('combobox', { name: '股票代码或名称' })).toBeVisible();
+    expect(screen.queryByRole('region', { name: '分析报告' })).not.toBeInTheDocument();
+    expect(historyApi.getDetail).not.toHaveBeenCalled();
   });
 
   it('opens the run-flow drawer from an active task in TaskPanel', async () => {
@@ -410,7 +640,8 @@ describe('HomePage', () => {
       </MemoryRouter>,
     );
 
-    fireEvent.click(await screen.findByText('运行状态'));
+    const report = await openRecentReport();
+    fireEvent.click(await within(report).findByText('运行状态'));
     fireEvent.click(screen.getByRole('button', { name: '查看历史记录 1 运行流' }));
 
     await waitFor(() => {
@@ -458,9 +689,9 @@ describe('HomePage', () => {
       </MemoryRouter>,
     );
 
-    expect(await screen.findByRole('button', { name: /MARKET/ })).toBeInTheDocument();
-    const newerStockButton = await screen.findByRole('button', { name: /AAPL/ });
-    const marketButton = await screen.findByRole('button', { name: /MARKET/ });
+    const workspace = await openHistoryWorkspace();
+    const newerStockButton = await within(workspace).findByRole('button', { name: /AAPL/ });
+    const marketButton = within(workspace).getByRole('button', { name: /MARKET/ });
     expect(newerStockButton.compareDocumentPosition(marketButton) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(screen.queryByText('大盘复盘历史')).not.toBeInTheDocument();
     expect(historyApi.getList).toHaveBeenCalledWith({
@@ -470,7 +701,7 @@ describe('HomePage', () => {
       limit: 10,
     });
 
-    fireEvent.click(await screen.findByRole('button', { name: /MARKET/ }));
+    fireEvent.click(marketButton);
 
     expect(await screen.findByText('大盘复盘摘要')).toBeInTheDocument();
   });
@@ -504,9 +735,9 @@ describe('HomePage', () => {
       </MemoryRouter>,
     );
 
-    fireEvent.click(await screen.findByRole('button', { name: '自选' }));
+    await openWatchlistManagement();
 
-    expect(await screen.findByLabelText('今日已分析')).toBeInTheDocument();
+    expect(await screen.findByRole('button', { description: /变化：今日已更新/ })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: '仅未分析' })).toBeDisabled();
     expect(analysisApi.analyzeAsync).not.toHaveBeenCalled();
   });
@@ -550,7 +781,6 @@ describe('HomePage', () => {
       </MemoryRouter>,
     );
 
-    fireEvent.click(await screen.findByRole('button', { name: '自选' }));
 
     const rowButton = await screen.findByRole('button', { name: '打开 600519 最新分析详情' });
     fireEvent.click(rowButton);
@@ -638,7 +868,6 @@ describe('HomePage', () => {
       </MemoryRouter>,
     );
 
-    fireEvent.click(await screen.findByRole('button', { name: '自选' }));
 
     // The alias-form watchlist row (`000016.SH`) must pair with the INDEX
     // stock-bar row and the INDEX task through the registry-resolved identity;
@@ -679,8 +908,6 @@ describe('HomePage', () => {
       </MemoryRouter>,
     );
 
-    fireEvent.click(await screen.findByRole('button', { name: '自选' }));
-
     // Registry still loading: the watchlist stays in the loading state, rows
     // are not rendered, and no per-code history lookup runs — no transient
     // fallback stock bucketing inside the load window.
@@ -688,9 +915,11 @@ describe('HomePage', () => {
     await waitFor(() => {
       expect(screen.queryByTestId('watchlist-row-000016.SH')).not.toBeInTheDocument();
     });
-    const analyzeAllButton = screen.getByRole('button', { name: '分析全部' });
-    expect(analyzeAllButton).toBeDisabled();
-    fireEvent.click(analyzeAllButton);
+    expect(screen.queryByRole('button', { name: '管理自选' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '分析全部' })).not.toBeInTheDocument();
+    expect(vi.mocked(historyApi.getList).mock.calls.some(([parameters]) => (
+      parameters?.stockCode === '000016.SH'
+    ))).toBe(false);
     expect(analysisApi.analyzeAsync).not.toHaveBeenCalled();
 
     stockIndexLoading = false;
@@ -710,6 +939,8 @@ describe('HomePage', () => {
       expect.objectContaining({ stockCode: '000016.SH', limit: 1 }),
       expect.anything(),
     );
+    await openWatchlistManagement();
+    expect(screen.getByRole('button', { name: '分析全部' })).toBeEnabled();
   });
 
   it('fails open to stock identity after the index registry load fails (PR #2312)', async () => {
@@ -745,7 +976,7 @@ describe('HomePage', () => {
       </MemoryRouter>,
     );
 
-    fireEvent.click(await screen.findByRole('button', { name: '自选' }));
+    await openWatchlistManagement();
 
     const row = await screen.findByTestId('watchlist-row-000016.SH');
     expect(row).toHaveTextContent('深康佳A');
@@ -781,7 +1012,7 @@ describe('HomePage', () => {
       </MemoryRouter>,
     );
 
-    fireEvent.click(await screen.findByRole('button', { name: '自选' }));
+    await openWatchlistManagement();
     fireEvent.click(await screen.findByRole('button', { name: '从自选股移除 600519' }));
 
     await waitFor(() => {
@@ -820,7 +1051,6 @@ describe('HomePage', () => {
       </MemoryRouter>,
     );
 
-    fireEvent.click(await screen.findByRole('button', { name: '自选' }));
     const rowButton = await screen.findByRole('button', { name: '暂无 AAPL 的分析详情，可先分析' });
     fireEvent.click(rowButton);
 
@@ -872,8 +1102,8 @@ describe('HomePage', () => {
       </MemoryRouter>,
     );
 
-    fireEvent.click(await screen.findByRole('button', { name: '自选' }));
-    expect(await screen.findByLabelText('今日未分析')).toBeInTheDocument();
+    await openWatchlistManagement();
+    expect(await screen.findByRole('button', { description: /状态：待更新/ })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: '仅未分析' })).toBeEnabled();
 
     const taskStreamOptions = vi.mocked(useTaskStream).mock.calls.at(-1)?.[0];
@@ -889,7 +1119,7 @@ describe('HomePage', () => {
       });
     });
 
-    expect(await screen.findByLabelText('今日状态未知')).toBeInTheDocument();
+    expect(await screen.findByRole('button', { description: /状态：待刷新/ })).toBeInTheDocument();
     const analyzePendingButton = screen.getByRole('button', { name: '仅未分析' });
     expect(analyzePendingButton).toBeDisabled();
     fireEvent.click(analyzePendingButton);
@@ -897,7 +1127,7 @@ describe('HomePage', () => {
 
     fireEvent.click(screen.getByRole('button', { name: '刷新自选股列表' }));
 
-    expect(await screen.findByLabelText('今日已分析')).toBeInTheDocument();
+    expect(await screen.findByRole('button', { description: /变化：今日已更新/ })).toBeInTheDocument();
     expect(historyApi.getStockBarList).toHaveBeenCalledTimes(3);
   });
 
@@ -954,8 +1184,8 @@ describe('HomePage', () => {
       </MemoryRouter>,
     );
 
-    fireEvent.click(await screen.findByRole('button', { name: '自选' }));
-    expect(await screen.findByLabelText('今日未分析')).toBeInTheDocument();
+    await openWatchlistManagement();
+    expect(await screen.findByRole('button', { description: /状态：待更新/ })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: '仅未分析' })).toBeEnabled();
 
     const taskStreamOptions = vi.mocked(useTaskStream).mock.calls.at(-1)?.[0];
@@ -971,7 +1201,7 @@ describe('HomePage', () => {
       });
     });
 
-    expect(await screen.findByLabelText('确认今日状态中')).toBeInTheDocument();
+    expect(await screen.findByRole('button', { description: /状态：正在确认/ })).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: '打开 AAPL 最新分析详情' })).not.toBeInTheDocument();
 
     await act(async () => {
@@ -980,7 +1210,7 @@ describe('HomePage', () => {
       await Promise.resolve();
     });
 
-    expect(await screen.findByLabelText('今日状态未知')).toBeInTheDocument();
+    expect(await screen.findByRole('button', { description: /状态：待刷新/ })).toBeInTheDocument();
     const unavailableDetailButton = screen.getByRole('button', {
       name: 'AAPL 的最新分析详情暂时无法确认，请稍后重试',
     });
@@ -1026,12 +1256,11 @@ describe('HomePage', () => {
       </MemoryRouter>,
     );
 
-    fireEvent.click(await screen.findByRole('button', { name: '自选' }));
     expect(await screen.findByRole('button', { name: '打开 600519 最新分析详情' })).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: '刷新自选股列表' }));
 
-    expect(await screen.findByLabelText('确认今日状态中')).toBeInTheDocument();
+    expect(await screen.findByRole('button', { description: /状态：正在确认/ })).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: '打开 600519 最新分析详情' })).not.toBeInTheDocument();
     expect(historyApi.getDetail).not.toHaveBeenCalled();
 
@@ -1085,7 +1314,6 @@ describe('HomePage', () => {
       </MemoryRouter>,
     );
 
-    fireEvent.click(await screen.findByRole('button', { name: '自选' }));
     expect(await screen.findByRole('button', { name: '打开 AAPL 最新分析详情' })).toBeInTheDocument();
 
     const taskStreamOptions = vi.mocked(useTaskStream).mock.calls.at(-1)?.[0];
@@ -1100,7 +1328,7 @@ describe('HomePage', () => {
         createdAt: '2026-03-18T08:00:00Z',
       });
     });
-    expect(await screen.findByLabelText('确认今日状态中')).toBeInTheDocument();
+    expect(await screen.findByRole('button', { description: /状态：正在确认/ })).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: '刷新自选股列表' }));
 
@@ -1110,7 +1338,7 @@ describe('HomePage', () => {
       await Promise.resolve();
     });
 
-    expect(screen.getByLabelText('确认今日状态中')).toBeInTheDocument();
+    expect(screen.getByRole('button', { description: /状态：正在确认/ })).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: '打开 AAPL 最新分析详情' })).not.toBeInTheDocument();
 
     await act(async () => {
@@ -1207,16 +1435,16 @@ describe('HomePage', () => {
       </MemoryRouter>,
     );
 
-    fireEvent.click(await screen.findByRole('button', { name: '自选' }));
+    await openWatchlistManagement();
 
-    expect(await screen.findByLabelText('今日已分析')).toBeInTheDocument();
+    expect(await screen.findByRole('button', { description: /变化：今日已更新/ })).toBeInTheDocument();
     const analyzePendingButton = screen.getByRole('button', { name: '仅未分析' });
     expect(analyzePendingButton).toBeDisabled();
     fireEvent.click(analyzePendingButton);
     expect(analysisApi.analyzeAsync).not.toHaveBeenCalled();
     expect(screen.queryByText('今天还没有分析结果')).not.toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: '今日' }));
-    expect(await screen.findByRole('button', { name: /Apple/ })).toBeInTheDocument();
+    const today = await openTodayWorkspace();
+    expect(await today.findByRole('button', { name: /Apple/ })).toBeInTheDocument();
   });
 
   it('limits concurrent fallback history lookups for large watchlists', async () => {
@@ -1332,7 +1560,7 @@ describe('HomePage', () => {
       </MemoryRouter>,
     );
 
-    fireEvent.click(await screen.findByRole('button', { name: '自选' }));
+    await openWatchlistManagement();
 
     await waitFor(() => {
       expect(historyApi.getList).toHaveBeenCalledWith(
@@ -1340,7 +1568,7 @@ describe('HomePage', () => {
         { signal: expect.any(AbortSignal) },
       );
     });
-    expect(await screen.findByLabelText('确认今日状态中')).toBeInTheDocument();
+    expect(await screen.findByRole('button', { description: /状态：正在确认/ })).toBeInTheDocument();
 
     const analyzePendingButton = screen.getByRole('button', { name: '仅未分析' });
     expect(analyzePendingButton).toBeDisabled();
@@ -1365,7 +1593,7 @@ describe('HomePage', () => {
       });
       await aaplHistoryPromise;
     });
-    expect(await screen.findByLabelText('今日已分析')).toBeInTheDocument();
+    expect(await screen.findByRole('button', { description: /变化：今日已更新/ })).toBeInTheDocument();
   });
 
   it('does not show no-detail feedback while watchlist fallback history lookup is still pending', async () => {
@@ -1425,7 +1653,6 @@ describe('HomePage', () => {
       </MemoryRouter>,
     );
 
-    fireEvent.click(await screen.findByRole('button', { name: '自选' }));
     await waitFor(() => {
       expect(historyApi.getList).toHaveBeenCalledWith(
         { stockCode: 'AAPL', limit: 1 },
@@ -1493,7 +1720,7 @@ describe('HomePage', () => {
       </MemoryRouter>,
     );
 
-    fireEvent.click(await screen.findByRole('button', { name: '自选' }));
+    await openWatchlistManagement();
 
     await waitFor(() => {
       expect(historyApi.getList).toHaveBeenCalledWith(
@@ -1503,7 +1730,7 @@ describe('HomePage', () => {
     });
 
     const loadingRow = await screen.findByRole('button', { name: '正在查找 AAPL 的最新分析详情' });
-    expect(screen.getByLabelText('确认今日状态中')).toBeInTheDocument();
+    expect(screen.getByRole('button', { description: /状态：正在确认/ })).toBeInTheDocument();
     fireEvent.click(loadingRow);
 
     expect(await screen.findByRole('alert')).toHaveTextContent('正在查找最新分析详情，请稍候。');
@@ -1520,7 +1747,7 @@ describe('HomePage', () => {
       await aaplHistoryPromise;
     });
 
-    expect(await screen.findByLabelText('今日状态未知')).toBeInTheDocument();
+    expect(await screen.findByRole('button', { description: /状态：待刷新/ })).toBeInTheDocument();
   });
 
   it('does not show no-detail feedback while a failed stock-bar refresh still has a pending fallback detail lookup', async () => {
@@ -1568,7 +1795,6 @@ describe('HomePage', () => {
       </MemoryRouter>,
     );
 
-    fireEvent.click(await screen.findByRole('button', { name: '自选' }));
     await waitFor(() => {
       expect(historyApi.getList).toHaveBeenCalledWith(
         { stockCode: 'AAPL', limit: 1 },
@@ -1606,7 +1832,7 @@ describe('HomePage', () => {
     })).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: '打开 AAPL 最新分析详情' })).not.toBeInTheDocument();
     expect(historyApi.getDetail).not.toHaveBeenCalled();
-    expect(screen.getByLabelText('今日状态未知')).toBeInTheDocument();
+    expect(screen.getByRole('button', { description: /状态：待刷新/ })).toBeInTheDocument();
   });
 
   it('retries a failed per-code lookup but keeps detail blocked while upstream state is unknown', async () => {
@@ -1651,7 +1877,6 @@ describe('HomePage', () => {
       </MemoryRouter>,
     );
 
-    fireEvent.click(await screen.findByRole('button', { name: '自选' }));
     expect(await screen.findByRole('button', { name: 'AAPL 的最新分析详情暂时无法确认，请稍后重试' })).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: '刷新自选股列表' }));
@@ -1684,9 +1909,8 @@ describe('HomePage', () => {
       </MemoryRouter>,
     );
 
-    fireEvent.click(await screen.findByRole('button', { name: '自选' }));
 
-    expect(await screen.findByLabelText('确认今日状态中')).toBeInTheDocument();
+    expect(await screen.findByRole('button', { description: /状态：正在确认/ })).toBeInTheDocument();
     expect(
       vi.mocked(historyApi.getList).mock.calls.some(([params]) => params?.stockCode === 'AAPL'),
     ).toBe(false);
@@ -1741,9 +1965,9 @@ describe('HomePage', () => {
       </MemoryRouter>,
     );
 
-    fireEvent.click(await screen.findByRole('button', { name: '自选' }));
+    await openWatchlistManagement();
 
-    expect(await screen.findByLabelText('今日状态未知')).toBeInTheDocument();
+    expect(await screen.findByRole('button', { description: /状态：待刷新/ })).toBeInTheDocument();
     const analyzePendingButton = screen.getByRole('button', { name: '仅未分析' });
     expect(analyzePendingButton).toBeDisabled();
     fireEvent.click(analyzePendingButton);
@@ -1792,7 +2016,7 @@ describe('HomePage', () => {
               reportType: 'detailed' as const,
               sentimentScore: index === 0 ? 61 : 50,
               operationAdvice: '观察',
-              createdAt: `${todayInShanghai}T09:${String(index % 60).padStart(2, '0')}:00`,
+              createdAt: `${index === 0 ? todayInShanghai : startDate}T09:${String(index % 60).padStart(2, '0')}:00`,
             })),
           });
         }
@@ -1802,7 +2026,7 @@ describe('HomePage', () => {
           page: 2,
           limit: 100,
           items: [{
-            id: 32,
+            id: 131,
             queryId: 'q-nvda-today',
             stockCode: 'NVDA',
             stockName: 'NVIDIA',
@@ -1828,7 +2052,7 @@ describe('HomePage', () => {
       </MemoryRouter>,
     );
 
-    fireEvent.click(await screen.findByRole('button', { name: '今日' }));
+    const today = await openTodayWorkspace();
 
     await waitFor(() => {
       expect(historyApi.getList).toHaveBeenCalledWith({
@@ -1839,8 +2063,8 @@ describe('HomePage', () => {
       });
     });
 
-    const highScoreButton = await screen.findByRole('button', { name: /NVIDIA/ });
-    const lowerScoreButton = screen.getByRole('button', { name: /Apple/ });
+    const highScoreButton = await today.findByRole('button', { name: /NVIDIA/ });
+    const lowerScoreButton = today.getByRole('button', { name: /Apple/ });
     expect(highScoreButton).toBeInTheDocument();
     expect(
       highScoreButton.compareDocumentPosition(lowerScoreButton) & Node.DOCUMENT_POSITION_FOLLOWING,
@@ -2031,7 +2255,7 @@ describe('HomePage', () => {
       </MemoryRouter>,
     );
 
-    fireEvent.click(await screen.findByRole('button', { name: '今日' }));
+    await openTodayWorkspace();
 
     expect(await screen.findByRole('button', { name: /贵州茅台/ })).toBeInTheDocument();
   });
@@ -2057,7 +2281,7 @@ describe('HomePage', () => {
       }));
 
       render(<MemoryRouter><HomePage /></MemoryRouter>);
-      fireEvent.click(await screen.findByRole('button', { name: '今日' }));
+      await openTodayWorkspace();
       expect(await screen.findByRole('button', { name: /Apple/ })).toBeInTheDocument();
     } finally {
       vi.useRealTimers();
@@ -2104,7 +2328,7 @@ describe('HomePage', () => {
       </MemoryRouter>,
     );
 
-    fireEvent.click(await screen.findByRole('button', { name: '今日' }));
+    await openTodayWorkspace();
 
     expect(await screen.findByText('今日排行加载失败')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /Apple/ })).not.toBeInTheDocument();
@@ -2170,8 +2394,8 @@ describe('HomePage', () => {
       </MemoryRouter>,
     );
 
-    fireEvent.click(await screen.findByRole('button', { name: '今日' }));
-    expect(await screen.findByRole('button', { name: /Apple/ })).toBeInTheDocument();
+    const today = await openTodayWorkspace();
+    expect(await today.findByRole('button', { name: /Apple/ })).toBeInTheDocument();
 
     const taskStreamOptions = vi.mocked(useTaskStream).mock.calls.at(-1)?.[0];
     expect(taskStreamOptions).toBeDefined();
@@ -2189,8 +2413,21 @@ describe('HomePage', () => {
       });
     });
 
-    expect(await screen.findByRole('button', { name: /NVIDIA/ })).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: /Apple/ })).not.toBeInTheDocument();
+    const completedReport = await today.findByRole('button', { name: /NVIDIA/ });
+    expect(historyApi.getTechnicalChart).not.toHaveBeenCalled();
+    vi.mocked(historyApi.getDetail).mockResolvedValueOnce({
+      ...historyReport,
+      meta: { ...historyReport.meta, id: 12, stockCode: 'NVDA', stockName: 'NVIDIA' },
+    });
+    fireEvent.click(completedReport);
+    const report = await screen.findByRole('region', { name: '分析报告' });
+    expect(historyApi.getDetail).toHaveBeenCalledWith(12);
+    expect(historyApi.getTechnicalChart).not.toHaveBeenCalled();
+    vi.mocked(historyApi.getTechnicalChart).mockImplementationOnce(() => new Promise(() => {}));
+    fireEvent.click(await within(report).findByRole('button', { name: 'K线图' }));
+    expect(await screen.findByRole('dialog', { name: 'K线图 · NVDA' })).toBeVisible();
+    expect(historyApi.getTechnicalChart).toHaveBeenCalledWith(12, { signal: expect.any(AbortSignal) });
+    expect(today.queryByRole('button', { name: /Apple/ })).not.toBeInTheDocument();
   });
 
   it('refreshes the Today ranking when the dashboard becomes visible', async () => {
@@ -2224,8 +2461,8 @@ describe('HomePage', () => {
       </MemoryRouter>,
     );
 
-    fireEvent.click(await screen.findByRole('button', { name: '今日' }));
-    expect(await screen.findByRole('button', { name: /Apple/ })).toBeInTheDocument();
+    const today = await openTodayWorkspace();
+    expect(await today.findByRole('button', { name: /Apple/ })).toBeInTheDocument();
 
     refreshed = true;
     act(() => {
@@ -2236,8 +2473,8 @@ describe('HomePage', () => {
       document.dispatchEvent(new Event('visibilitychange'));
     });
 
-    expect(await screen.findByRole('button', { name: /NVIDIA/ })).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: /Apple/ })).not.toBeInTheDocument();
+    expect(await today.findByRole('button', { name: /NVIDIA/ })).toBeInTheDocument();
+    expect(today.queryByRole('button', { name: /Apple/ })).not.toBeInTheDocument();
   });
 
   it('submits a watchlist in multiple chunks and reports the confirmed totals', async () => {
@@ -2258,7 +2495,7 @@ describe('HomePage', () => {
       </MemoryRouter>,
     );
 
-    fireEvent.click(await screen.findByRole('button', { name: '自选' }));
+    await openWatchlistManagement();
     const taskRefreshCallsBeforeSubmit = vi.mocked(analysisApi.getTasks).mock.calls.length;
     fireEvent.click(screen.getByRole('button', { name: '分析全部' }));
 
@@ -2323,7 +2560,7 @@ describe('HomePage', () => {
       </MemoryRouter>,
     );
 
-    fireEvent.click(await screen.findByRole('button', { name: '自选' }));
+    await openWatchlistManagement();
     fireEvent.click(await screen.findByRole('button', { name: '分析全部' }));
 
     await waitFor(() => expect(analysisApi.analyzeAsync).toHaveBeenCalledTimes(1));
@@ -2357,7 +2594,7 @@ describe('HomePage', () => {
       </MemoryRouter>,
     );
 
-    fireEvent.click(await screen.findByRole('button', { name: '自选' }));
+    await openWatchlistManagement();
     const taskRefreshCallsBeforeSubmit = vi.mocked(analysisApi.getTasks).mock.calls.length;
     fireEvent.click(screen.getByRole('button', { name: '分析全部' }));
 
@@ -2386,7 +2623,7 @@ describe('HomePage', () => {
       </MemoryRouter>,
     );
 
-    fireEvent.click(await screen.findByRole('button', { name: '自选' }));
+    await openWatchlistManagement();
     const taskRefreshCallsBeforeSubmit = vi.mocked(analysisApi.getTasks).mock.calls.length;
     fireEvent.click(screen.getByRole('button', { name: '分析全部' }));
 
@@ -2406,7 +2643,7 @@ describe('HomePage', () => {
       </MemoryRouter>,
     );
 
-    fireEvent.click(await screen.findByRole('button', { name: '自选' }));
+    await openWatchlistManagement();
     const taskRefreshCallsBeforeSubmit = vi.mocked(analysisApi.getTasks).mock.calls.length;
     fireEvent.click(screen.getByRole('button', { name: '分析全部' }));
 
@@ -2428,7 +2665,7 @@ describe('HomePage', () => {
       </MemoryRouter>,
     );
 
-    fireEvent.click(await screen.findByRole('button', { name: '自选' }));
+    await openWatchlistManagement();
     fireEvent.click(screen.getByRole('button', { name: '分析全部' }));
 
     expect(await screen.findByText('已提交 0 个任务，1 个正在运行')).toBeInTheDocument();
@@ -2471,7 +2708,7 @@ describe('HomePage', () => {
       </MemoryRouter>,
     );
 
-    fireEvent.click(await screen.findByRole('button', { name: '自选' }));
+    await openWatchlistManagement();
     const taskRefreshCallsBeforeSubmit = vi.mocked(analysisApi.getTasks).mock.calls.length;
     fireEvent.click(screen.getByRole('button', { name: '分析全部' }));
 
@@ -2515,12 +2752,13 @@ describe('HomePage', () => {
       </MemoryRouter>,
     );
 
-    expect(await screen.findByRole('button', { name: /MARKET/ })).toBeInTheDocument();
+    const workspace = await openHistoryWorkspace();
+    expect(await within(workspace).findByRole('button', { name: /MARKET/ })).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole('button', { name: '删除 大盘复盘 历史记录' }));
+    fireEvent.click(within(workspace).getByRole('button', { name: '删除 大盘复盘 历史记录' }));
 
     await waitFor(() => {
-      expect(screen.queryByRole('button', { name: /MARKET/ })).not.toBeInTheDocument();
+      expect(within(workspace).queryByRole('button', { name: /MARKET/ })).not.toBeInTheDocument();
     });
     expect(historyApi.deleteByCode).toHaveBeenCalledWith('MARKET');
   });
@@ -2542,7 +2780,7 @@ describe('HomePage', () => {
       </MemoryRouter>,
     );
 
-    const input = await screen.findByPlaceholderText('输入股票代码或名称，如 600519、贵州茅台、AAPL');
+    const input = await screen.findByRole('combobox', { name: '股票代码或名称' });
     fireEvent.change(input, { target: { value: '600519' } });
     fireEvent.click(screen.getByRole('button', { name: '分析' }));
 
@@ -2566,7 +2804,7 @@ describe('HomePage', () => {
       </MemoryRouter>,
     );
 
-    await screen.findByPlaceholderText('输入股票代码或名称，如 600519、贵州茅台、AAPL');
+    await screen.findByRole('combobox', { name: '股票代码或名称' });
 
     act(() => {
       useStockPoolStore.setState({ duplicateError: '股票 600519 正在分析中，请等待完成' });
@@ -2700,12 +2938,13 @@ describe('HomePage', () => {
       </MemoryRouter>,
     );
 
+    await openMarketReviewOptions();
     const regionSelector = await screen.findByRole('button', { name: '选择大盘复盘市场' });
     expect(regionSelector).toHaveTextContent('服务器默认');
     expect(regionSelector).not.toHaveTextContent('A 股');
     expect(systemConfigApi.getConfig).not.toHaveBeenCalled();
 
-    fireEvent.click(await screen.findByRole('button', { name: '大盘复盘' }));
+    fireEvent.click(await screen.findByRole('button', { name: '生成大盘复盘' }));
 
     await waitFor(() => {
       expect(analysisApi.triggerMarketReview).toHaveBeenCalledWith({
@@ -2715,7 +2954,9 @@ describe('HomePage', () => {
     });
     expect(await screen.findByText('大盘复盘已完成')).toBeInTheDocument();
     expect(await screen.findByText('市场复盘报告示例文本')).toBeInTheDocument();
-    expect(analysisApi.getStatus).toHaveBeenCalledWith('task-1');
+    expect(analysisApi.getStatus).toHaveBeenCalledWith('task-1', {
+      signal: expect.any(AbortSignal),
+    });
   });
 
   it('submits a one-time multi-market override without saving system config', async () => {
@@ -2745,10 +2986,11 @@ describe('HomePage', () => {
       </MemoryRouter>,
     );
 
+    await openMarketReviewOptions();
     fireEvent.click(await screen.findByRole('button', { name: '选择大盘复盘市场' }));
     fireEvent.click(screen.getByRole('checkbox', { name: /A 股/ }));
     fireEvent.click(screen.getByRole('checkbox', { name: /美股/ }));
-    fireEvent.click(screen.getByRole('button', { name: '大盘复盘' }));
+    fireEvent.click(screen.getByRole('button', { name: '生成大盘复盘' }));
 
     await waitFor(() => {
       expect(analysisApi.triggerMarketReview).toHaveBeenCalledWith({
@@ -2798,11 +3040,12 @@ describe('HomePage', () => {
       </UiLanguageProvider>,
     );
 
-    fireEvent.change(await screen.findByPlaceholderText('Enter a stock code or name, e.g. 600519, Kweichow Moutai, AAPL'), {
+    fireEvent.change(await screen.findByRole('combobox', { name: 'Stock code or name' }), {
       target: { value: 'AAPL' },
     });
     fireEvent.click(screen.getByRole('button', { name: 'Analyze' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Market review' }));
+    await openMarketReviewOptions('Market review');
+    fireEvent.click(screen.getByRole('button', { name: 'Generate market review' }));
 
     await waitFor(() => {
       expect(analysisApi.analyzeAsync).toHaveBeenCalled();
@@ -2853,14 +3096,15 @@ describe('HomePage', () => {
       </MemoryRouter>,
     );
 
-    fireEvent.click(await screen.findByRole('button', { name: '大盘复盘' }));
+    await openMarketReviewOptions();
+    fireEvent.click(await screen.findByRole('button', { name: '生成大盘复盘' }));
 
     expect(await screen.findByRole('button', { name: 'Copy Markdown Source' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Copy Plain Text' })).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: '复制 Markdown 源码' })).not.toBeInTheDocument();
   });
 
-  it('scrolls the dashboard to market review feedback after toolbar clicks', async () => {
+  it('moves focus to market review feedback once after explicit submission', async () => {
     vi.mocked(historyApi.getList).mockResolvedValue({
       total: 1,
       page: 1,
@@ -2887,26 +3131,25 @@ describe('HomePage', () => {
       </MemoryRouter>,
     );
 
-    await screen.findByText('趋势维持强势');
-    const dashboardScroll = screen.getByTestId('home-dashboard-scroll');
-    const scrollToMock = vi.fn(function scrollTo(this: HTMLElement, options?: ScrollToOptions) {
-      if (typeof options?.top === 'number') {
-        this.scrollTop = options.top;
-      }
-    });
-    Object.defineProperty(dashboardScroll, 'scrollTo', {
+    const scrollDescriptor = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'scrollIntoView');
+    const scrolled: HTMLElement[] = [];
+    Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', {
       configurable: true,
-      value: scrollToMock,
+      value(this: HTMLElement) { scrolled.push(this); },
     });
-    dashboardScroll.scrollTop = 480;
 
-    fireEvent.click(screen.getByRole('button', { name: '大盘复盘' }));
+    try {
+      await openMarketReviewOptions();
+      fireEvent.click(screen.getByRole('button', { name: '生成大盘复盘' }));
 
-    await waitFor(() => {
-      expect(scrollToMock).toHaveBeenCalledWith({ top: 0, behavior: 'smooth' });
-    });
-    expect(dashboardScroll.scrollTop).toBe(0);
-    expect(await screen.findByText('大盘复盘已完成')).toBeInTheDocument();
+      const report = await screen.findByRole('region', { name: '分析报告' });
+      expect(await within(report).findByText('大盘复盘已完成')).toBeVisible();
+      expect(report).toHaveFocus();
+      expect(scrolled.filter((element) => element === report)).toHaveLength(1);
+    } finally {
+      if (scrollDescriptor) Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', scrollDescriptor);
+      else Reflect.deleteProperty(HTMLElement.prototype, 'scrollIntoView');
+    }
   });
 
   it('keeps market review results in the main dashboard scroll area', async () => {
@@ -2984,7 +3227,8 @@ describe('HomePage', () => {
       </MemoryRouter>,
     );
 
-    fireEvent.click(await screen.findByRole('button', { name: '大盘复盘' }));
+    await openMarketReviewOptions();
+    fireEvent.click(await screen.findByRole('button', { name: '生成大盘复盘' }));
 
     const dashboardScroll = screen.getByTestId('home-dashboard-scroll');
     const marketReviewReport = await screen.findByTestId('market-review-report');
@@ -3061,7 +3305,8 @@ describe('HomePage', () => {
       </MemoryRouter>,
     );
 
-    const followUpButton = await screen.findByRole('button', { name: '追问 AI' });
+    const report = await openRecentReport();
+    const followUpButton = await within(report).findByRole('button', { name: '就这份报告提问' });
     fireEvent.click(followUpButton);
 
     expect(navigateMock).toHaveBeenCalledWith(
@@ -3069,7 +3314,8 @@ describe('HomePage', () => {
     );
   });
 
-  it('opens the selected workspace tab from the mobile shortcuts and restores focus on close', async () => {
+  it('focuses the inline history workspace and switches back to its watchlist', async () => {
+    vi.mocked(systemConfigApi.getWatchlist).mockResolvedValue(['600519']);
     vi.mocked(historyApi.getList).mockResolvedValue({
       total: 0,
       page: 1,
@@ -3083,35 +3329,19 @@ describe('HomePage', () => {
       </MemoryRouter>,
     );
 
-    const trigger = await screen.findByRole('button', { name: '历史记录' });
-    fireEvent.click(trigger);
+    const workspace = await openHistoryWorkspace();
+    await waitFor(() => expect(workspace).toHaveFocus());
+    expect(within(workspace).getByRole('button', { name: '历史' })).toHaveAttribute('aria-pressed', 'true');
+    expect(within(workspace).getByRole('button', { name: '今日' })).toBeVisible();
+    expect(screen.queryByRole('dialog', { name: '自选股与报告' })).not.toBeInTheDocument();
+    expect(container.querySelector('.page-drawer-overlay')).toBeNull();
+    expect(screen.getByRole('combobox', { name: '股票代码或名称' })).toBeVisible();
 
-    expect(container.querySelector('.page-drawer-overlay')).toBeTruthy();
-    expect(container.querySelector('.dashboard-card')).toBeTruthy();
-    const historyDrawer = screen.getByRole('dialog', { name: '自选股与报告' });
-    expect(within(historyDrawer).getByRole('button', { name: /^历史$/ })).toHaveAttribute('aria-pressed', 'true');
-    const closeButton = within(historyDrawer).getByRole('button', { name: '关闭抽屉' });
-    expect(closeButton).toHaveFocus();
-    fireEvent.keyDown(closeButton, { key: 'Tab', shiftKey: true });
-    const lastTab = within(historyDrawer).getByRole('button', { name: /^今日$/ });
-    expect(lastTab).toHaveFocus();
-    fireEvent.keyDown(lastTab, { key: 'Tab' });
-    expect(closeButton).toHaveFocus();
+    fireEvent.click(within(workspace).getByRole('button', { name: '自选' }));
 
-    fireEvent.click(container.querySelector('.fixed.inset-0.z-40') as HTMLElement);
-
-    await waitFor(() => {
-      expect(container.querySelector('.page-drawer-overlay')).toBeFalsy();
-    });
-    expect(trigger).toHaveFocus();
-
-    const watchlist = screen.getByRole('button', { name: /^自选股$/ });
-    fireEvent.click(watchlist);
-    const watchlistDrawer = screen.getByRole('dialog', { name: '自选股与报告' });
-    expect(within(watchlistDrawer).getByRole('button', { name: /^自选$/ })).toHaveAttribute('aria-pressed', 'true');
-    fireEvent.keyDown(window, { key: 'Escape' });
-    expect(screen.queryByRole('dialog', { name: '自选股与报告' })).toBeNull();
-    expect(watchlist).toHaveFocus();
+    expect(await within(workspace).findByTestId('watchlist-row-600519')).toBeVisible();
+    expect(screen.getAllByRole('region', { name: '自选股与报告' })).toHaveLength(1);
+    expect(screen.getByRole('combobox', { name: '股票代码或名称' })).toBeVisible();
   });
 
   it('keeps same-stock history range controls in empty result state and allows switching back', async () => {
@@ -3164,7 +3394,8 @@ describe('HomePage', () => {
       </MemoryRouter>,
     );
 
-    const historyTrendButton = await screen.findByRole('button', { name: '历史趋势' });
+    const report = await openRecentReport();
+    const historyTrendButton = await within(report).findByRole('button', { name: '历史趋势' });
     fireEvent.click(historyTrendButton);
 
     const range30Button = await screen.findByRole('button', { name: '近30天' });
@@ -3180,8 +3411,8 @@ describe('HomePage', () => {
     await waitFor(() => {
       expect(screen.queryByText('暂无更多同股历史分析')).not.toBeInTheDocument();
     });
-    expect(screen.getAllByRole('button', { name: /贵州茅台/ }).length).toBeGreaterThanOrEqual(1);
-    expect(screen.getByText(/2次/)).toBeInTheDocument();
+    expect(within(report).getByRole('row', { name: /继续观察买点.*78/ })).toBeVisible();
+    expect(within(report).getByRole('button', { name: '查看报告' })).toBeVisible();
 
     const historyCalls = vi.mocked(historyApi.getList).mock.calls.filter((call) => call[0]?.stockCode === '600519');
     expect(historyCalls).toHaveLength(3);
@@ -3291,7 +3522,7 @@ describe('HomePage', () => {
       </MemoryRouter>,
     );
 
-    fireEvent.click(await screen.findByRole('button', { name: '自选' }));
+    await openWatchlistManagement();
 
     const analyzePendingButton = screen.getByRole('button', { name: '仅未分析' });
     expect(analyzePendingButton).toBeEnabled();
@@ -3325,15 +3556,11 @@ describe('HomePage', () => {
       </MemoryRouter>,
     );
 
-    // Wait for the report to load
-    await screen.findByText('趋势维持强势');
-
-    // Type something else in the search box
-    const input = screen.getByPlaceholderText('输入股票代码或名称，如 600519、贵州茅台、AAPL');
+    const input = screen.getByRole('combobox', { name: '股票代码或名称' });
     fireEvent.change(input, { target: { value: 'AAPL' } });
 
-    // Click "Reanalyze"
-    const reanalyzeButton = screen.getByRole('button', { name: '重新分析' });
+    const report = await openRecentReport();
+    const reanalyzeButton = await within(report).findByRole('button', { name: /重新分析\s+600519/ });
     fireEvent.click(reanalyzeButton);
 
     // Verify that analyzeAsync is called with the report's stock code, not the search box text
@@ -3373,7 +3600,7 @@ describe('HomePage', () => {
     fireEvent.click(await screen.findByRole('button', { name: '策略' }));
     fireEvent.click(screen.getByRole('menuitemradio', { name: /成长质量/ }));
 
-    const input = screen.getByPlaceholderText('输入股票代码或名称，如 600519、贵州茅台、AAPL');
+    const input = screen.getByRole('combobox', { name: '股票代码或名称' });
     fireEvent.change(input, { target: { value: '600519' } });
     fireEvent.click(screen.getByRole('button', { name: '分析' }));
 
@@ -3456,20 +3683,21 @@ describe('HomePage', () => {
       </MemoryRouter>,
     );
 
-    await screen.findByText('大盘复盘摘要');
+    await openRecentReport(/大盘复盘|MARKET/);
+    expect(await screen.findByText('大盘复盘摘要')).toBeVisible();
     expect(screen.queryByRole('heading', { name: '大盘复盘详情' })).not.toBeInTheDocument();
     expect(await screen.findByRole('heading', { name: '市场情绪与赚钱效应' })).toBeInTheDocument();
     expect(screen.getByRole('heading', { name: '行业/主题轮动' })).toBeInTheDocument();
     expect(screen.getByText('赚钱效应')).toBeInTheDocument();
     expect(screen.getByRole('table')).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: '重新分析' })).not.toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: '追问 AI' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /重新分析/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '就这份报告提问' })).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: '重新复盘' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: '历史趋势' })).toBeInTheDocument();
     expect(historyApi.getMarkdown).toHaveBeenCalledWith(marketReviewHistoryReport.meta.id);
 
     expect(analysisApi.analyzeAsync).not.toHaveBeenCalled();
-    expect(navigateMock).not.toHaveBeenCalled();
+    expect(navigateMock).not.toHaveBeenCalledWith(expect.stringMatching(/^\/chat/));
   });
 
   it('clears live market review output when switching to a history report', async () => {
@@ -3542,17 +3770,17 @@ describe('HomePage', () => {
       </MemoryRouter>,
     );
 
-    await screen.findByText('趋势维持强势');
-
-    fireEvent.click(screen.getByRole('button', { name: '大盘复盘' }));
+    await openMarketReviewOptions();
+    fireEvent.click(screen.getByRole('button', { name: '生成大盘复盘' }));
 
     await waitFor(() => {
       expect(screen.getByText('大盘复盘已完成')).toBeInTheDocument();
       expect(screen.getByText('市场复盘报告示例文本')).toBeInTheDocument();
     });
 
-    const marketHistoryButton = await screen.findByRole('button', { name: /MARKET/ });
-    fireEvent.click(marketHistoryButton);
+    const report = screen.getByRole('region', { name: '分析报告' });
+    fireEvent.click(within(report).getByRole('button', { name: '返回看板' }));
+    await openRecentReport(/大盘复盘|MARKET/);
 
     await waitFor(() => {
       expect(screen.queryByText('市场复盘报告示例文本')).not.toBeInTheDocument();

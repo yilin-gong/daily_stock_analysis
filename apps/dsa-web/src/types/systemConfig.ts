@@ -219,6 +219,8 @@ export interface ValidateSystemConfigResponse {
 }
 
 export interface SchedulerStatusResponse {
+  timeZone?: string | null;
+  alertMonitorActive?: boolean;
   enabled: boolean;
   running: boolean;
   scheduleTimes: string[];

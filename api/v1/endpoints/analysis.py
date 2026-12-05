@@ -89,7 +89,7 @@ from src.services.task_queue import (
 from src.services.analysis_service import asset_type_from_canonical_code
 from src.services.run_diagnostics import build_run_diagnostic_summary
 from src.services.run_flow import build_task_run_flow_snapshot
-from src.services.empty_news import empty_news_disclosure_from_stored
+from src.services.empty_news import empty_news_disclosure_from_stored, persisted_news_search_status
 from src.utils.data_processing import (
     normalize_model_used,
     parse_json_field,
@@ -1057,6 +1057,7 @@ def _ensure_report_action_fields(report_data: Dict[str, Any]) -> Dict[str, Any]:
         ),
         guardrail_reason=_extract_guardrail_reason(raw_result),
         align_with_score=True,
+        decision_action_source=raw_result.get("decision_action_source"),
     )
     summary["action"] = action_fields["action"]
     summary["action_label"] = action_fields["action_label"]
@@ -1282,7 +1283,9 @@ def get_analysis_status(task_id: str) -> TaskStatus:
             # Extract current_price / change_pct from context_snapshot
             skills = None
             context_snapshot = parse_json_field(getattr(record, 'context_snapshot', None))
-            analysis_context_pack_overview = extract_analysis_context_pack_overview(context_snapshot)
+            analysis_context_pack_overview = extract_analysis_context_pack_overview(
+                context_snapshot, restore_historical_provenance=True
+            )
             market_phase_summary = _display_market_phase_summary(record.code, context_snapshot)
             api_context_snapshot = sanitize_context_snapshot_for_api(context_snapshot)
             if context_snapshot and isinstance(context_snapshot, dict):
@@ -1330,6 +1333,7 @@ def get_analysis_status(task_id: str) -> TaskStatus:
                 details = ReportDetails(
                     news_content=getattr(record, "news_content", None),
                     empty_news_disclosure=news_disclosure,
+                    news_search_status=persisted_news_search_status(raw_result, context_snapshot),
                     raw_result=raw_result,
                     context_snapshot=api_context_snapshot,
                     analysis_context_pack_overview=analysis_context_pack_overview,
@@ -1350,6 +1354,7 @@ def get_analysis_status(task_id: str) -> TaskStatus:
                 sentiment_score=record.sentiment_score if record.sentiment_score is not None else raw_dict.get("sentiment_score"),
                 guardrail_reason=_extract_guardrail_reason(raw_dict),
                 align_with_score=True,
+                decision_action_source=raw_dict.get("decision_action_source"),
             )
 
             # Build report from DB record so completed tasks return real data
@@ -1363,6 +1368,8 @@ def get_analysis_status(task_id: str) -> TaskStatus:
                     report_language=report_language,
                     created_at=record.created_at.isoformat() if record.created_at else None,
                     model_used=model_used,
+                    requested_model=normalize_model_used(raw_dict.get("requested_model")),
+                    response_model=normalize_model_used(raw_dict.get("response_model")),
                     current_price=current_price,
                     change_pct=change_pct,
                     market_phase_summary=market_phase_summary,
@@ -1528,6 +1535,8 @@ def _build_analysis_report(
         current_price=current_price,
         change_pct=change_pct,
         model_used=normalize_model_used(meta_data.get("model_used")),
+        requested_model=normalize_model_used(meta_data.get("requested_model")),
+        response_model=normalize_model_used(meta_data.get("response_model")),
         market_phase_summary=market_phase_summary,
         asset_type=asset_type_from_canonical_code(raw_stock_code),
     )
@@ -1573,6 +1582,7 @@ def _build_analysis_report(
         ),
         guardrail_reason=_extract_guardrail_reason(raw_result_data),
         align_with_score=True,
+        decision_action_source=raw_result_data.get("decision_action_source"),
     )
 
     summary = ReportSummary(
@@ -1639,6 +1649,7 @@ def _build_analysis_report(
         details = ReportDetails(
             news_content=details_data.get("news_summary") or details_data.get("news_content"),
             empty_news_disclosure=news_disclosure,
+            news_search_status=persisted_news_search_status(raw_result_data, context_snapshot),
             raw_result=raw_result_data,
             context_snapshot=api_context_snapshot,
             analysis_context_pack_overview=analysis_context_pack_overview,

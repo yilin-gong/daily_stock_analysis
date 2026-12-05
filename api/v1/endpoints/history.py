@@ -12,7 +12,7 @@
 import logging
 from typing import Any, Mapping, Optional
 
-from fastapi import APIRouter, HTTPException, Query, Depends, Body
+from fastapi import APIRouter, HTTPException, Query, Depends, Body, Path
 from fastapi.responses import HTMLResponse, Response
 
 from api.deps import get_database_manager
@@ -28,6 +28,7 @@ from api.v1.schemas.history import (
     ReportSummary,
     ReportStrategy,
     ReportDetails,
+    ReportTechnicalChart,
     MarkdownReportResponse,
     RunDiagnosticSummaryResponse,
     StockBarItem,
@@ -44,6 +45,9 @@ from src.report_language import (
     normalize_report_language,
 )
 from src.services.history_service import HistoryService, MarkdownReportGenerationError
+from src.services.report_technical_chart import (
+    DEFAULT_VISIBLE_BARS, MAX_VISIBLE_BARS, MIN_VISIBLE_BARS, load_report_technical_chart,
+)
 from src.services.analysis_service import asset_type_from_canonical_code
 from src.schemas.decision_action import build_action_fields
 from src.utils.data_processing import (
@@ -476,6 +480,7 @@ def get_stock_bar(
                 sentiment_score=sentiment_score,
                 guardrail_reason=_extract_guardrail_reason(raw_result),
                 align_with_score=True,
+                decision_action_source=_raw_result_value(raw_result, "decision_action_source"),
             )
 
             display_stock_code = service._display_stock_code(record.code)
@@ -568,7 +573,9 @@ def get_history_detail(
         # 注意：使用 `is None` 而非 `or`，避免把 0.0（平盘）误判为缺失值；
         # 同时不混用 `change_60d`（60 日累计涨跌幅）作为日内 change_pct 的兜底。
         context_snapshot = result.get("context_snapshot")
-        analysis_context_pack_overview = extract_analysis_context_pack_overview(context_snapshot)
+        analysis_context_pack_overview = extract_analysis_context_pack_overview(
+            context_snapshot, restore_historical_provenance=True
+        )
         market_phase_summary = result.get("market_phase_summary")
         if market_phase_summary is None:
             market_phase_summary = extract_market_phase_summary(context_snapshot)
@@ -607,6 +614,8 @@ def get_history_detail(
             current_price=current_price,
             change_pct=change_pct,
             model_used=normalize_model_used(result.get("model_used")),
+            requested_model=normalize_model_used(result.get("requested_model")),
+            response_model=normalize_model_used(result.get("response_model")),
             market_phase_summary=market_phase_summary,
             asset_type=asset_type_from_canonical_code(
                 result.get("storage_stock_code") or result.get("stock_code")
@@ -660,6 +669,7 @@ def get_history_detail(
         details = ReportDetails(
             news_content=result.get("news_content"),
             empty_news_disclosure=result.get("empty_news_disclosure"),
+            news_search_status=result.get("news_search_status"),
             raw_result=result.get("raw_result"),
             context_snapshot=api_context_snapshot,
             analysis_context_pack_overview=analysis_context_pack_overview,
@@ -689,6 +699,23 @@ def get_history_detail(
                 "message": f"查询历史详情失败: {str(e)}"
             }
         )
+
+
+@router.get(
+    "/{record_id}/technical-chart",
+    response_model=ReportTechnicalChart,
+    responses={404: {"description": "报告不存在", "model": ErrorResponse}},
+    summary="获取报告生成时点的日线与技术指标",
+)
+def get_history_technical_chart(
+    record_id: int = Path(..., gt=0, description="已保存报告的数值主键"),
+    limit: int = Query(DEFAULT_VISIBLE_BARS, ge=MIN_VISIBLE_BARS, le=MAX_VISIBLE_BARS),
+    db_manager: DatabaseManager = Depends(get_database_manager),
+) -> ReportTechnicalChart:
+    payload = load_report_technical_chart(db_manager, record_id, limit=limit)
+    if payload is None:
+        raise HTTPException(status_code=404, detail={"error": "not_found", "message": "未找到该分析报告"})
+    return ReportTechnicalChart.model_validate(payload)
 
 
 @router.get(
@@ -814,7 +841,12 @@ def get_history_news(
             NewsIntelItem(
                 title=item.get("title", ""),
                 snippet=item.get("snippet"),
-                url=item.get("url", "")
+                url=item.get("url", ""),
+                publisher=item.get("publisher") or None,
+                published_at=item.get("published_at") or None,
+                source_channel=item.get("source_channel") or None,
+                summary=item.get("summary"),
+                verification=item.get("verification"),
             )
             for item in items
         ]

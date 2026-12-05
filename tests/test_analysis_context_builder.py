@@ -10,6 +10,7 @@ from dataclasses import dataclass
 import pytest
 
 from data_provider.realtime_types import RealtimeSource, UnifiedRealtimeQuote
+from src.analysis_context_pack_overview import render_analysis_context_pack_overview
 from src.schemas.analysis_context_pack import ContextFieldStatus
 import src.services.analysis_context_builder as builder_module
 from src.services.analysis_context_builder import (
@@ -330,6 +331,59 @@ def test_technical_missing_and_realtime_overlay_statuses_are_explicit() -> None:
     assert explicit_block.metadata["is_partial_bar"] is True
     assert explicit_block.metadata["is_estimated"] is True
     assert explicit_block.metadata["estimated_fields"] == ["close", "ma5"]
+    assert explicit_block.source is None
+
+
+def test_recorded_daily_and_verified_technical_sources_reach_the_public_overview() -> None:
+    pack = AnalysisContextBuilder.build(
+        _artifacts(
+            code="AAPL",
+            market="us",
+            base_context={
+                "today": {"close": 175.0, "data_source": "YfinanceFetcher"},
+                "yesterday": {"close": 174.0, "dataSource": "YfinanceFetcher"},
+            },
+            enhanced_context={
+                "today": {"close": 176.0, "data_source": "realtime:yfinance", "is_partial_bar": True},
+            },
+            realtime_quote={"source": "yfinance", "price": 176.0},
+            metadata={"technical_daily_sources": ["YfinanceFetcher", "LongbridgeFetcher"]},
+            chip_data=None,
+        )
+    )
+
+    assert pack.blocks["daily_bars"].items["today"].source == "YfinanceFetcher"
+    assert pack.blocks["daily_bars"].source == "YfinanceFetcher"
+    technical = pack.blocks["technical"]
+    assert technical.status == ContextFieldStatus.PARTIAL
+    assert technical.items["intraday_overlay"].source == "realtime:yfinance"
+    assert technical.source == "daily_bars:YfinanceFetcher + daily_bars:LongbridgeFetcher + realtime:yfinance"
+    overview = render_analysis_context_pack_overview(pack)
+    assert overview is not None
+    blocks = {block["key"]: block for block in overview["blocks"]}
+    assert blocks["technical"]["source"] == technical.source
+    assert blocks["technical"]["warnings"] == ["intraday_realtime_overlay"]
+    assert blocks["chip"]["status"] == "not_supported"
+
+
+@pytest.mark.parametrize(
+    "quote",
+    [None, {"source": "longbridge"}, {"source": "yfinance", "is_stale": True}],
+)
+def test_unverified_or_mismatched_provider_is_not_attributed_to_the_overlay(quote) -> None:
+    pack = AnalysisContextBuilder.build(
+        _artifacts(
+            base_context={"today": {"close": 175.0, "data_source": "YfinanceFetcher"}},
+            enhanced_context={"today": {"data_source": "realtime:yfinance", "is_estimated": True}},
+            realtime_quote=quote,
+            metadata={"technical_daily_sources": []},
+        )
+    )
+    assert pack.blocks["daily_bars"].source == "YfinanceFetcher"
+    technical = pack.blocks["technical"]
+    assert technical.source is None
+    assert technical.items["intraday_overlay"].source is None
+    assert technical.status == ContextFieldStatus.PARTIAL
 
 
 def test_chip_missing_defaults_to_missing_and_explicit_not_supported() -> None:
@@ -348,6 +402,15 @@ def test_chip_missing_defaults_to_missing_and_explicit_not_supported() -> None:
         not_supported.items["chip_distribution"].missing_reason
         == "chip_not_supported"
     )
+
+    us_artifacts = _artifacts(market="US", code="AAPL", chip_data=None)
+    us_chip = AnalysisContextBuilder.build(us_artifacts).blocks["chip"]
+    assert us_chip.status == ContextFieldStatus.NOT_SUPPORTED
+    assert us_chip.items["chip_distribution"].missing_reason == "chip_not_supported"
+
+    # A market classification cannot erase actual provider results.
+    available = AnalysisContextBuilder.build(_artifacts(market="us", code="AAPL")).blocks["chip"]
+    assert available.status == ContextFieldStatus.AVAILABLE
 
 
 @pytest.mark.parametrize(
@@ -414,6 +477,17 @@ def test_news_block_treats_blank_as_missing_and_records_pack_metadata() -> None:
     assert available.blocks["news"].status == ContextFieldStatus.AVAILABLE
     assert available.blocks["news"].items["content"].value == "news"
     assert available.metadata["news_result_count"] == 5
+    assert available.blocks["news"].source is None
+
+    attributed = AnalysisContextBuilder.build(
+        _artifacts(
+            news_context="Local and verified web news",
+            news_result_count=0,
+            metadata={"news_sources": ["Codex Web", "Local intelligence", "Codex Web", "unknown"]},
+        )
+    )
+    assert attributed.blocks["news"].status == ContextFieldStatus.AVAILABLE
+    assert attributed.blocks["news"].source == "Codex Web + Local intelligence"
 
 
 def test_data_quality_scores_fixed_blocks_and_limits_auxiliary_missing() -> None:

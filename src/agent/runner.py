@@ -26,7 +26,7 @@ from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional
 
-from src.agent.llm_adapter import LLMToolAdapter
+from src.agent.llm_adapter import ACTIVE_TOOL_ROUND, LLMToolAdapter, observe_model_submissions
 from src.agent.dashboard_payload import sanitize_agent_dashboard_payload
 from src.agent.protocols import StageFailureReason
 from src.agent.stream_events import stream_event
@@ -43,7 +43,7 @@ from src.agent.tools.execution import (
     serialize_tool_result,
 )
 from src.agent.stock_scope import StockScope
-from src.llm.usage import should_persist_usage_telemetry
+from src.search_service import search_budget
 from src.utils.data_processing import normalize_report_signal_attribution
 from src.storage import persist_llm_usage as _persist_usage
 
@@ -103,6 +103,7 @@ class RunLoopResult:
     failure_reason: Optional[StageFailureReason] = None
     # Raw messages list at the end of the loop (callers may want to persist)
     messages: List[Dict[str, Any]] = field(default_factory=list)
+    metrics: Dict[str, int] = field(default_factory=dict)
 
     @property
     def model(self) -> str:
@@ -323,6 +324,7 @@ def _build_budget_guard_result(
 # Core loop
 # ============================================================
 
+@search_budget()
 def run_agent_loop(
     *,
     messages: List[Dict[str, Any]],
@@ -367,6 +369,8 @@ def run_agent_loop(
     tool_decls = tool_registry.to_openai_tools()
 
     start_time = time.time()
+    wall_start = time.monotonic()
+    model_call_count = 0
     tool_calls_log: List[Dict[str, Any]] = []
     non_retriable_tool_results: Dict[str, str] = {}
     total_tokens = 0
@@ -380,7 +384,17 @@ def run_agent_loop(
     # even when the total budget is small.
     _MIN_STEP_BUDGET_S = 8.0
 
+    def _record_model_submission():
+        nonlocal model_call_count
+        model_call_count += 1
+
     def _finish(result: RunLoopResult) -> RunLoopResult:
+        result.metrics = {
+            "tool_call_count": len(result.tool_calls_log),
+            "wall_time_ms": round((time.monotonic() - wall_start) * 1000),
+        }
+        if model_call_count or type(llm_adapter) is LLMToolAdapter:
+            result.metrics["model_call_count"] = model_call_count
         if progress_callback and emit_stage_events:
             progress_callback(
                 stream_event(
@@ -456,19 +470,20 @@ def run_agent_loop(
             progress_callback(stream_event("thinking", step=step + 1, message=thinking_msg))
 
         # --- LLM call ---
-        response = llm_adapter.call_with_tools(
-            messages,
-            tool_decls,
-            timeout=remaining_timeout,
-        )
+        with observe_model_submissions(_record_model_submission):
+            response = llm_adapter.call_with_tools(
+                messages,
+                tool_decls,
+                timeout=remaining_timeout,
+            )
         provider_used = response.provider
         total_tokens += (response.usage or {}).get("total_tokens", 0)
         m = getattr(response, "model", "") or response.provider
         if m and m != "error":
             models_used.append(m)
         model_for_usage = m or response.provider
-        if model_for_usage and model_for_usage != "error" and should_persist_usage_telemetry(response.usage):
-            _persist_usage(response.usage, model_for_usage, call_type="agent")
+        if model_for_usage and response.provider != "error":
+            _persist_usage(response.usage, model_for_usage, call_type="agent", attempt_kind="initial", backend="litellm")
 
         remaining_timeout = _remaining_timeout_seconds(start_time, max_wall_clock_seconds)
         if remaining_timeout is not None and remaining_timeout <= 0:
@@ -498,6 +513,7 @@ def run_agent_loop(
                 "content": response.content,
                 "_trace_provider": response.provider,
                 "_trace_model": m,
+                ACTIVE_TOOL_ROUND: True,
                 "tool_calls": [
                     {
                         "id": tc.id,

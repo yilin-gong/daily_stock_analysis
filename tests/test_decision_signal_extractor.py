@@ -86,6 +86,47 @@ def test_build_payload_rejects_invalid_profile_source() -> None:
         )
 
 
+@pytest.mark.parametrize("source", ["missing", "failed"])
+def test_signal_extraction_does_not_turn_missing_model_action_into_watch_or_buy(source) -> None:
+    result = _result(
+        code="AAPL", name="Apple", action="watch", operation_advice="Watch", sentiment_score=82,
+        report_language="en", decision_action_source=source,
+    )
+    payload = build_decision_signal_payload_from_report(
+        result, trace_id="missing-action", query_source="api", report_type="simple",
+        profile_source=BUILD_PROFILE_SOURCE,
+    )
+    assert payload is None
+
+
+def test_signal_keeps_the_model_action_separate_from_applied_guardrail() -> None:
+    result = _result(
+        code="AAPL", name="Apple", action="watch", operation_advice="Watch", sentiment_score=82,
+        report_language="en", decision_action_source="model_action", decision_initial_action="buy",
+    )
+    result.dashboard["decision_stability"] = {"applied": True, "reason": "Adjusted for a stale quote"}
+    payload = build_decision_signal_payload_from_report(
+        result, trace_id="guarded-action", query_source="api", report_type="simple",
+        profile_source=BUILD_PROFILE_SOURCE,
+    )
+    assert (payload["action"], payload["action_label"]) == ("watch", "Watch")
+    assert payload["metadata"]["raw_action"] == "buy"
+    assert payload["metadata"]["decision_action_source"] == "model_action"
+    assert payload["metadata"]["action_adjustment_reason"] == "guardrail_applied"
+
+
+def test_unapplied_stability_does_not_override_score_alignment() -> None:
+    result = _result(operation_advice="Hold", action="hold", sentiment_score=82, report_language="en")
+    result.dashboard["decision_stability"] = {"applied": False, "reason": "Not applicable"}
+    payload = build_decision_signal_payload_from_report(
+        result, trace_id="unapplied-stability", query_source="api", report_type="simple",
+        profile_source=BUILD_PROFILE_SOURCE,
+    )
+    assert payload["action"] == "buy"
+    assert payload["metadata"]["action_adjustment_reason"] == "canonical_score_alignment"
+    assert "guardrail_reason" not in payload["metadata"]
+
+
 def test_build_payload_includes_tw_market() -> None:
     """A Taiwan (`tw`) stock is now first-class on the DecisionSignal write path
     (service VALID_MARKETS accepts tw, matching jp/kr).

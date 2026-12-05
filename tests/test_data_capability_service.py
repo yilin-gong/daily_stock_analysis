@@ -12,7 +12,9 @@ from unittest.mock import patch
 from fastapi.testclient import TestClient
 
 from api.app import create_app
+from api.v1.schemas.data_capability import DataCapabilityOverviewResponse
 from src.services.data_capability_service import DataCapabilityService
+from src.services.data_center_observations import DataCenterEvidence, DataCenterObservation
 
 
 class _Fetcher:
@@ -217,8 +219,8 @@ def test_provider_dataset_market_matrix_matches_fundamental_runtime_routes() -> 
         "us",
     ]
     assert "quote.realtime" not in _provider(overview, "pytdx")["datasets"]
-    assert "quote.realtime" not in _provider(overview, "finnhub")["datasets"]
-    assert "quote.realtime" not in _provider(overview, "alphavantage")["datasets"]
+    assert _provider(overview, "finnhub")["dataset_markets"]["quote.realtime"] == ["us"]
+    assert _provider(overview, "alphavantage")["dataset_markets"]["quote.realtime"] == ["us"]
     assert "index.daily" not in _provider(overview, "finnhub")["datasets"]
 
 
@@ -253,7 +255,7 @@ def test_realtime_dataset_quality_is_market_aware() -> None:
     quote_quality = _dataset(overview, "quote.realtime")
     priorities = {item["scenario"]: item for item in overview["priorities"]}
 
-    assert priorities["us.realtime"]["providers"] == ["yfinance", "longbridge"]
+    assert priorities["us.realtime"]["providers"] == ["yfinance"]
     assert quote_quality["status"] == "partial"
     assert quote_quality["coverage"]["markets"]["cn"]["status"] == "ok"
     assert quote_quality["coverage"]["markets"]["cn"]["source"] == "efinance"
@@ -590,6 +592,79 @@ def test_daily_dataset_quality_honors_market_specific_circuit_breakers() -> None
     assert "hk:source_status:yfinance:cooldown" in daily_quality["warnings"]
 
 
+def test_us_routes_expose_configured_backups_and_honor_daily_priority() -> None:
+    service = DataCapabilityService(
+        config=_config(finnhub_api_key="test", alphavantage_api_key="test"),
+        fetcher_manager=_FetcherManager([
+            _Fetcher("FinnhubFetcher", 2, available=True),
+            _Fetcher("AlphaVantageFetcher", 3, available=True),
+            _Fetcher("YfinanceFetcher", 0, available=True),
+        ]),
+    )
+    quote = DataCenterObservation("alphavantage", "2026-12-03T19:30:00+00:00")
+    daily = DataCenterObservation("finnhub", "2026-12-03T18:00:00+00:00")
+    evidence = DataCenterEvidence(
+        datasets={("quote.realtime", "us"): quote, ("kline.daily", "us"): daily},
+        providers={("alphavantage", "us"): quote, ("finnhub", "us"): daily},
+    )
+    with patch("src.services.data_capability_service.load_data_center_evidence", return_value=evidence):
+        overview = service.get_overview()
+
+    us_route = next(item for item in overview["priorities"] if item["scenario"] == "us.realtime")
+    assert us_route["providers"] == ["yfinance", "finnhub", "alphavantage"]
+    for name, observation in (("quote.realtime", quote), ("kline.daily", daily)):
+        dataset = _dataset(overview, name)
+        assert dataset["last_success"] == observation.last_success
+        assert dataset["coverage"]["observed_market"] == "us"
+        assert dataset["coverage"]["markets"]["us"]["source"] == "yfinance"
+        assert dataset["coverage"]["markets"]["us"]["observed_source"] == observation.provider
+        assert dataset["coverage"]["markets"]["us"]["last_success"] == observation.last_success
+
+
+def test_successful_observations_are_market_scoped_and_clear_news_no_success_warning(monkeypatch):
+    monkeypatch.setenv("APCA_API_KEY_ID", "test-alpaca-id")
+    monkeypatch.setenv("APCA_API_SECRET_KEY", "test-alpaca-secret")
+    service = DataCapabilityService(
+        config=_config(finnhub_api_key="test-finnhub-key"),
+        fetcher_manager=_FetcherManager([_Fetcher("YfinanceFetcher", 0), _Fetcher("FinnhubFetcher", 2)]),
+    )
+    quote = DataCenterObservation("yfinance", "2026-12-03T19:30:00+00:00")
+    news = DataCenterObservation("finnhub", "2026-12-03T19:32:00+00:00")
+    volume = DataCenterObservation("alpaca", "2026-12-03T19:31:00+00:00")
+    evidence = DataCenterEvidence(
+        datasets={
+            ("quote.realtime", "us"): quote,
+            ("news.events", "us"): news,
+            ("volume.profile", "us"): volume,
+        },
+        providers={(item.provider, "us"): item for item in (quote, news, volume)},
+    )
+    with patch("src.services.data_capability_service.load_data_center_evidence", return_value=evidence):
+        overview = DataCapabilityOverviewResponse.model_validate(service.get_overview()).model_dump()
+
+    quote_us = _dataset(overview, "quote.realtime")["coverage"]["markets"]["us"]
+    assert quote_us["status"] == "unknown"
+    assert quote_us["last_success"] == quote.last_success
+    assert _provider(overview, "yfinance")["observed_markets"] == {"us": quote.last_success}
+
+    news_quality = _dataset(overview, "news.events")
+    assert news_quality["last_success"] == news.last_success
+    assert news_quality["warnings"] == []
+    assert news_quality["coverage"]["markets"]["us"]["warnings"] == []
+
+    volume_us = _dataset(overview, "volume.profile")["coverage"]["markets"]["us"]
+    assert volume_us["status"] == "unknown"
+    assert volume_us["observed_source"] == "alpaca"
+    assert volume_us["last_success"] == volume.last_success
+    alpaca = _provider(overview, "alpaca")
+    assert alpaca["configured"] is True
+    assert alpaca["last_success"] == volume.last_success
+    assert alpaca["dataset_markets"] == {"volume.profile": ["us"]}
+    priority = next(item for item in overview["priorities"] if item["scenario"] == "us.volume.profile")
+    assert priority["providers"] == ["alpaca", "akshare"]
+    assert "test-alpaca" not in json.dumps(overview)
+
+
 def test_index_daily_quality_uses_only_the_executable_us_runtime_route() -> None:
     service = DataCapabilityService(
         config=_config(finnhub_api_key="key"),
@@ -919,6 +994,90 @@ def test_disabled_runtime_features_surface_dataset_quality_warnings() -> None:
     assert _dataset(overview, "news.events")["source"] is None
 
 
+def test_news_events_distinguishes_configured_channels_from_observations(tmp_path: Path) -> None:
+    from src.storage import DatabaseManager
+
+    private_key = "tavily-private-key-value"
+    private_url = "https://private.example/search?token=private"
+    service = DataCapabilityService(
+        config=_config(
+            news_intel_auto_fetch_enabled=True,
+            tavily_api_keys=[private_key],
+            searxng_base_urls=[private_url],
+        ),
+        fetcher_manager=_FetcherManager([]),
+    )
+
+    # Evidence loading can initialize the storage singleton. Bind both views
+    # to an empty test database so existing RSS subscriptions cannot leak in.
+    with patch.object(DatabaseManager, "_instance", None):
+        DatabaseManager(db_url=f"sqlite:///{tmp_path / 'news-capability.db'}")
+        try:
+            with patch.dict("os.environ", {"DSA_CODEX_NEWS_ENABLED": "true"}):
+                overview = service.get_overview()
+            with patch.dict("os.environ", {"DSA_CODEX_NEWS_ENABLED": "false"}):
+                unconfigured_overview = DataCapabilityService(
+                    config=_config(), fetcher_manager=_FetcherManager([]),
+                ).get_overview()
+        finally:
+            DatabaseManager.reset_instance()
+
+    quality = _dataset(overview, "news.events")
+    expected = ["intelligence", "codex_web", "tavily", "searxng"]
+    assert quality["coverage"]["configured_sources"] == expected
+    assert quality["status"] == "unknown"
+    assert quality["source"] is None
+    assert quality["last_success"] is None
+    assert quality["warnings"] == ["news_sources_configured_unverified"]
+    priority = next(item for item in overview["priorities"] if item["scenario"] == "news.events")
+    assert priority["providers"] == expected
+    assert private_key not in json.dumps(overview)
+    assert private_url not in json.dumps(overview)
+
+    quality = _dataset(unconfigured_overview, "news.events")
+    assert quality["status"] == "unconfigured"
+    assert quality["coverage"]["configured_sources"] == []
+    assert quality["warnings"] == ["news_sources_unconfigured"]
+
+
+def test_manual_intelligence_source_is_configured_only_when_enabled() -> None:
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import Session
+
+    from src.storage import Base, DatabaseManager, IntelligenceSource
+
+    engine = create_engine("sqlite://")
+    Base.metadata.create_all(engine)
+    private_url = "https://private.example/rss?token=private"
+    service = DataCapabilityService(config=_config(), fetcher_manager=_FetcherManager([]))
+
+    try:
+        with Session(engine) as session:
+            source = IntelligenceSource(name="Manual RSS", url=private_url, enabled=False)
+            session.add(source)
+            session.commit()
+            source_id = source.id
+
+        with patch.dict("os.environ", {"DSA_CODEX_NEWS_ENABLED": "false"}), patch.object(
+            DatabaseManager, "_instance", SimpleNamespace(get_session=lambda: Session(engine))
+        ):
+            assert _dataset(service.get_overview(), "news.events")["status"] == "unconfigured"
+
+            with Session(engine) as session:
+                session.get(IntelligenceSource, source_id).enabled = True
+                session.commit()
+
+            overview = service.get_overview()
+
+        quality = _dataset(overview, "news.events")
+        assert quality["coverage"]["configured_sources"] == ["intelligence"]
+        assert quality["status"] == "unknown"
+        assert quality["last_success"] is None
+        assert private_url not in json.dumps(overview)
+    finally:
+        engine.dispose()
+
+
 def test_enabled_alert_monitor_requires_a_registered_live_scheduler_task() -> None:
     service = DataCapabilityService(
         config=_config(agent_event_monitor_enabled=True),
@@ -964,6 +1123,8 @@ def test_data_capability_api_paths_return_valid_contract() -> None:
                 "warnings": [],
                 "last_error": None,
                 "cooldown": None,
+                "last_success": "2026-08-26T07:04:00+00:00",
+                "observed_markets": {"cn": "2026-08-26T07:04:00+00:00"},
             }
         ],
         "datasets": [

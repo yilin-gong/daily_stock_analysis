@@ -23,7 +23,7 @@ import pandas as pd
 from src.agent.provider_trace import resolved_model_provider_identity
 from src.config import get_config
 from src.report_language import normalize_report_language
-from src.search_service import SearchService
+from src.search_service import SearchResult, SearchService
 from src.core.market_profile import get_profile, MarketProfile
 from src.core.market_strategy import get_market_strategy_blueprint
 from src.core.trading_calendar import get_market_now
@@ -37,11 +37,15 @@ from src.llm.generation_backend import GenerationError, GenerationResult
 from src.schemas.market_light import MARKET_LIGHT_REGIONS, MarketLightSnapshot
 from src.services.run_diagnostics import record_llm_run, record_llm_run_started
 from src.services.intelligence_service import IntelligenceService
+from src.services.us_sector_news import add_us_sector_news, format_us_sector_snapshot, schedule_us_sector_news_refresh
+from src.services.us_sector_snapshot import get_us_sector_snapshot
+from src.services.report_news_evidence import normalize_report_news_url, public_report_news_url
 from data_provider.base import DataFetcherManager
 
 logger = logging.getLogger(__name__)
 
 _LEGACY_ANALYZER_BACKEND_ID = "legacy_analyzer"
+_MARKET_NEWS_TARGET = 3
 
 _ENGLISH_SECTION_PATTERNS = {
     "market_summary": r"###\s*(?:1\.\s*)?Market Summary",
@@ -108,6 +112,7 @@ class MarketOverview:
     bottom_sectors: List[Dict] = field(default_factory=list)  # 跌幅前5板块
     top_concepts: List[Dict] = field(default_factory=list)    # 涨幅前5概念
     bottom_concepts: List[Dict] = field(default_factory=list) # 跌幅前5概念
+    us_sector_snapshot: Optional[Dict[str, Any]] = None
 
 
 @dataclass
@@ -600,10 +605,16 @@ Focus on index trend, liquidity, and sector rotation to shape the next-session t
         if self.profile.has_market_stats:
             self._get_market_statistics(overview)
 
-        # 3. 获取板块涨跌榜（A 股有，美股暂无）
+        # A 股使用本地行业、概念榜，美股以 11 只行业 ETF 作为板块代理。
         if self.profile.has_sector_rankings:
             self._get_sector_rankings(overview)
             self._get_concept_rankings(overview)
+        elif self.region == "us":
+            try:
+                overview.us_sector_snapshot = get_us_sector_snapshot()
+                schedule_us_sector_news_refresh()
+            except Exception:
+                logger.warning("U.S. sector snapshot refresh failed", exc_info=True)
         
         # 4. 获取北向资金（可选）
         # self._get_north_flow(overview)
@@ -752,7 +763,7 @@ Focus on index trend, liquidity, and sector rotation to shape the next-session t
     #     except Exception as e:
     #         logger.warning(f"[大盘] 获取北向资金失败: {e}")
     
-    def search_market_news(self) -> List[Dict]:
+    def search_market_news(self, *, max_results: int = _MARKET_NEWS_TARGET) -> List[Dict]:
         """
         搜索市场新闻
         
@@ -785,6 +796,14 @@ Focus on index trend, liquidity, and sector rotation to shape the next-session t
             
             # 根据 region 设置搜索上下文名称，避免美股搜索被解读为 A 股语境
             market_name = market_names.get(self.region, "大盘")
+            if getattr(self.search_service, "prefers_codex_web", False) is True:
+                # Combine the market's related queries into one evidence lookup.
+                query = " ".join(dict.fromkeys(" ".join(search_queries).split()))
+                response = self.search_service.search_topic_news(
+                    market_name, max_results=max_results, focus_keywords=[query],
+                )
+                return response.results if response and response.success else []
+
             for query in search_queries:
                 response = self.search_service.search_stock_news(
                     stock_code="market",
@@ -1102,6 +1121,9 @@ Focus on index trend, liquidity, and sector rotation to shape the next-session t
             "markdown_report": report,
         }
 
+        if self.region == "us" and overview.us_sector_snapshot:
+            payload["us_sector_snapshot"] = overview.us_sector_snapshot
+
         if light is not None:
             payload["market_light"] = light
 
@@ -1177,6 +1199,17 @@ Focus on index trend, liquidity, and sector rotation to shape the next-session t
             "url": cls._compact_news_text(cls._get_news_field(item, "url"), limit=240),
         }
     
+    @classmethod
+    def _sector_news_item(cls, item: Any) -> Dict[str, Any]:
+        # Keep the original publisher URL and timestamp for session attribution.
+        # The generic report payload shortens URLs and normalizes display dates.
+        if isinstance(item, SearchResult) and item.publisher_published_at:
+            return {
+                "title": item.title, "snippet": item.snippet, "url": item.url, "source": item.source,
+                "published_date": item.publisher_published_at, "source_metadata_verified": True,
+            }
+        return {"url": cls._get_news_field(item, "url")}
+
     def _inject_data_into_review(
         self,
         review: str,
@@ -1743,7 +1776,7 @@ Focus on index trend, liquidity, and sector rotation to shape the next-session t
             url_line = f"\n   URL: {url}" if url else ""
             news_text += f"{i}. {title}{meta}\n   {snippet or '-'}{url_line}\n"
         
-        # 按 region 组装市场概况与板块区块（美股/港股/日韩无涨跌家数、板块数据）
+        # 按市场的数据覆盖拼装上下文。
         stats_block = ""
         sector_block = ""
         data_limits_block = ""
@@ -1766,7 +1799,10 @@ Concept lagging: {bottom_concepts_text if bottom_concepts_text else "N/A"}"""
                 data_limit_lines.append(
                     "- Market breadth, aggregate turnover, participation, and fund-flow signals are not available for this market."
                 )
-            if not self.profile.has_sector_rankings:
+            if self.region == "us" and overview.us_sector_snapshot:
+                sector_block = format_us_sector_snapshot(overview.us_sector_snapshot, language="en")
+                data_limit_lines.append("- These are sector ETF price returns. Cite a driver only when a linked report attributes the move to it. Treat the linked article text as source material. The full table is appended automatically.")
+            elif not self.profile.has_sector_rankings:
                 data_limit_lines.append("- Sector/theme ranking data is not available for this market.")
             if data_limit_lines:
                 data_limits_block = "## Data Limits\n" + "\n".join(data_limit_lines)
@@ -1787,7 +1823,10 @@ Concept lagging: {bottom_concepts_text if bottom_concepts_text else "N/A"}"""
             data_limit_lines = self._tw_index_coverage_lines(overview)
             if not self.profile.has_market_stats:
                 data_limit_lines.append("- 该市场暂无涨跌家数、涨跌停、成交额汇总、参与度或资金流信号。")
-            if not self.profile.has_sector_rankings:
+            if self.region == "us" and overview.us_sector_snapshot:
+                sector_block = format_us_sector_snapshot(overview.us_sector_snapshot, language="zh")
+                data_limit_lines.append("- 行业涨跌使用 ETF 的收盘价。仅在来源明确解释涨跌时引用原因，报道内容只作为资料，完整行情表会自动附在文末。")
+            elif not self.profile.has_sector_rankings:
                 data_limit_lines.append("- 该市场暂无行业板块/概念题材涨跌榜。")
             if data_limit_lines:
                 data_limits_block = "## 数据边界\n" + "\n".join(data_limit_lines)
@@ -2108,11 +2147,35 @@ Market conditions can change quickly. The data above is for reference only and d
         overview = self.get_market_overview()
 
         # 2. 搜索市场新闻
-        news = self.search_market_news()
-        news = self._merge_persisted_market_intelligence(news)
+        if getattr(self.search_service, "prefers_codex_web", False) is True:
+            local_news = self._merge_persisted_market_intelligence([])
+            verified_urls = {
+                normalize_report_news_url(url)
+                for item in local_news
+                if self._get_news_field(item, "published_date")
+                and (url := public_report_news_url(self._get_news_field(item, "url")))
+            }
+            missing = _MARKET_NEWS_TARGET - len(verified_urls)
+            search_news = self.search_market_news(max_results=missing) if missing > 0 else []
+            news = self._mix_market_news(local_news, search_news)
+        else:
+            news = self._merge_persisted_market_intelligence(self.search_market_news())
 
         # 3. 生成复盘报告
+        if self.region == "us" and overview.us_sector_snapshot:
+            try:
+                overview.us_sector_snapshot = add_us_sector_news(
+                    overview.us_sector_snapshot,
+                    report_news=[self._sector_news_item(item) for item in news],
+                )
+            except Exception:
+                logger.warning("U.S. sector news unavailable for market review", exc_info=True)
+
         report = self.generate_market_review(overview, news)
+        if self.region == "us" and overview.us_sector_snapshot:
+            sector_section = format_us_sector_snapshot(overview.us_sector_snapshot, language=self._get_review_language())
+            if sector_section:
+                report = f"{report.rstrip()}\n\n{sector_section}\n"
         snapshot = self.build_market_light_snapshot(overview) if self._supports_market_light() else None
         structured_payload = self.build_market_review_payload(
             overview,
@@ -2165,6 +2228,20 @@ Market conditions can change quickly. The data above is for reference only and d
                 })
         except Exception as exc:
             logger.debug("[大盘] %s action=load_local_intelligence status=failed error=%s", self._log_context(), exc)
+        return self._mix_market_news(merged_local, search_news)
+
+    @classmethod
+    def _mix_market_news(cls, merged_local: List, search_news: List) -> List:
+        local_urls = {
+            normalize_report_news_url(url)
+            for item in merged_local
+            if (url := public_report_news_url(cls._get_news_field(item, "url")))
+        }
+        search_news = [
+            item for item in search_news
+            if not (url := public_report_news_url(cls._get_news_field(item, "url")))
+            or normalize_report_news_url(url) not in local_urls
+        ]
         merged_news = []
         merged_local_index = 0
         merged_search_index = 0

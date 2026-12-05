@@ -101,7 +101,30 @@ export interface ChatResponse extends ChatStateFields {
   content: string;
   session_id: string;
   error?: string;
+  metrics?: ChatTurnMetrics;
   session_state?: { selected_skill_ids: string[] | null };
+}
+
+export interface ChatTurnMetrics {
+  stage_count?: number;
+  model_call_count?: number;
+  tool_call_count?: number;
+  wall_time_ms?: number;
+}
+
+export function decodeChatTurnMetrics(payload: unknown): ChatTurnMetrics | undefined {
+  if (!record(payload)) return undefined;
+
+  const metrics: ChatTurnMetrics = {};
+  const fields = ['stage_count', 'model_call_count', 'tool_call_count', 'wall_time_ms'] as const;
+  for (const field of fields) {
+    const value = payload[field];
+    const minimum = field === 'stage_count' ? 1 : 0;
+    if (typeof value === 'number' && Number.isSafeInteger(value) && value >= minimum) {
+      metrics[field] = value;
+    }
+  }
+  return Object.keys(metrics).length > 0 ? metrics : undefined;
 }
 
 export type AgentStatusResponse = AgentBackendStatusResponse;

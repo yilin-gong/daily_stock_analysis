@@ -32,6 +32,23 @@ describe('screeningApi', () => {
     window.localStorage.setItem('dsa.screening.variantSeed.v1', 'browser-seed');
   });
 
+  it('reads and maps the exact saved-run scorecard without starting screening', async () => {
+    const { signal } = new AbortController();
+    get.mockResolvedValueOnce({ data: {
+      run_id: 'run/id', candidate_count: 3,
+      comparison: { changes: [{ factor_changes: [{ previous_value: 0, change: 4 }] }] },
+      performance: { windows: [{ horizon_days: 5, equal_weight_return_pct: 0 }] },
+    } });
+
+    const result = await screeningApi.getRunScorecard('run/id', signal);
+
+    expect(get).toHaveBeenCalledExactlyOnceWith('/api/v1/screening/history/run%2Fid/scorecard', { signal });
+    expect(result.candidateCount).toBe(3);
+    expect(result.comparison.changes[0].factorChanges[0]).toEqual({ previousValue: 0, change: 4 });
+    expect(result.performance.windows[0]).toEqual({ horizonDays: 5, equalWeightReturnPct: 0 });
+    expect(post).not.toHaveBeenCalled();
+  });
+
   it.each(['screen', 'task', 'history'])('preserves item provenance through the %s response mapping', async (entry) => {
     const items = [
       { code: 'llm_thesis', text: '模型论点', source: 'llm', quality: 'inferred' },

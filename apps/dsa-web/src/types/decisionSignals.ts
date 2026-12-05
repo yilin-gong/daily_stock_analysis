@@ -266,6 +266,7 @@ export interface DecisionSignalProfileCalibrationBucket {
   hit: number;
   miss: number;
   neutral: number;
+  directionalSampleSize?: number;
   sampleSufficient: boolean;
   hitRatePct: number | null;
   avgStockReturnPct: number | null;

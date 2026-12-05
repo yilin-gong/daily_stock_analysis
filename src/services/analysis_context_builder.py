@@ -16,6 +16,7 @@ from src.schemas.analysis_context_pack import (
     ContextFieldStatus,
     DataQuality,
 )
+from src.services.us_volume_profile_evidence import is_valid_us_volume_profile
 
 
 _REALTIME_OVERLAY_WARNING = "intraday_realtime_overlay"
@@ -72,6 +73,7 @@ class PipelineAnalysisArtifacts:
     news_result_count: Optional[int]
     metadata: Dict[str, Any]
     portfolio_context: Optional[Dict[str, Any]] = None
+    us_volume_profile: Optional[Dict[str, Any]] = None
 
 
 class AnalysisContextBuilder:
@@ -88,7 +90,7 @@ class AnalysisContextBuilder:
 
         blocks["quote"] = _build_quote_block(artifacts)
         blocks["daily_bars"] = _build_daily_bars_block(artifacts)
-        technical_block, technical_warnings = _build_technical_block(artifacts)
+        technical_block, technical_warnings = _build_technical_block(artifacts, blocks["daily_bars"])
         blocks["technical"] = technical_block
         data_quality_warnings.extend(technical_warnings)
         blocks["chip"] = _build_chip_block(artifacts)
@@ -204,7 +206,6 @@ def _build_daily_bars_block(artifacts: PipelineAnalysisArtifacts) -> AnalysisCon
                     missing_reason="daily_bars_missing",
                 ),
             },
-            source="storage.get_analysis_context",
             metadata=metadata,
         )
 
@@ -214,14 +215,13 @@ def _build_daily_bars_block(artifacts: PipelineAnalysisArtifacts) -> AnalysisCon
         items[key] = AnalysisContextItem(
             status=ContextFieldStatus.AVAILABLE if value else ContextFieldStatus.MISSING,
             value=value or None,
-            source="storage.get_analysis_context",
+            source=_recorded_daily_source(value),
             missing_reason=None if value else f"{key}_missing",
         )
     if date_value:
         items["date"] = AnalysisContextItem(
             status=ContextFieldStatus.AVAILABLE,
             value=date_value,
-            source="storage.get_analysis_context",
             metadata={"date": date_value},
         )
 
@@ -232,16 +232,18 @@ def _build_daily_bars_block(artifacts: PipelineAnalysisArtifacts) -> AnalysisCon
         block_status = ContextFieldStatus.PARTIAL
     else:
         block_status = ContextFieldStatus.MISSING
+    sources = list(dict.fromkeys(item.source for item in items.values() if item.source))
     return AnalysisContextBlock(
         status=block_status,
         items=items,
-        source="storage.get_analysis_context",
+        source=" + ".join(sources) or None,
         metadata=metadata,
     )
 
 
 def _build_technical_block(
     artifacts: PipelineAnalysisArtifacts,
+    daily_bars: AnalysisContextBlock,
 ) -> tuple[AnalysisContextBlock, List[str]]:
     trend = _to_dict(artifacts.trend_result)
     if not trend:
@@ -264,6 +266,15 @@ def _build_technical_block(
     has_realtime_overlay = explicit_intraday_overlay or _has_realtime_overlay(
         artifacts.enhanced_context
     )
+    recorded_daily_sources = (artifacts.metadata or {}).get("technical_daily_sources")
+    if not isinstance(recorded_daily_sources, (list, tuple)):
+        recorded_daily_sources = [item.source for item in daily_bars.items.values()]
+    daily_sources = list(dict.fromkeys(
+        source for value in recorded_daily_sources if (source := _recorded_provider(value))
+    ))
+    daily_source = " + ".join(f"daily_bars:{source}" for source in daily_sources)
+    overlay_source = _realtime_overlay_source(artifacts) if has_realtime_overlay else None
+    source = " + ".join(value for value in (daily_source, overlay_source) if value)
     warnings = [_REALTIME_OVERLAY_WARNING] if has_realtime_overlay else []
     block_status = (
         ContextFieldStatus.PARTIAL
@@ -274,6 +285,7 @@ def _build_technical_block(
         "trend_result": AnalysisContextItem(
             status=ContextFieldStatus.AVAILABLE,
             value=trend,
+            source=source or None,
             warnings=list(warnings),
         )
     }
@@ -281,6 +293,7 @@ def _build_technical_block(
         items["intraday_overlay"] = AnalysisContextItem(
             status=ContextFieldStatus.ESTIMATED,
             value=(artifacts.enhanced_context or {}).get("today"),
+            source=overlay_source,
             warnings=list(warnings),
         )
 
@@ -288,13 +301,12 @@ def _build_technical_block(
         AnalysisContextBlock(
             status=block_status,
             items=items,
+            source=source or None,
             warnings=warnings,
             metadata={
                 key: value
                 for key, value in {
-                    "overlay_source": _realtime_overlay_source(
-                        artifacts.enhanced_context
-                    ),
+                    "overlay_source": overlay_source,
                     "is_partial_bar": _today_metadata_value(
                         artifacts.enhanced_context, "is_partial_bar", "isPartialBar"
                     ),
@@ -316,39 +328,62 @@ def _build_technical_block(
 
 def _build_chip_block(artifacts: PipelineAnalysisArtifacts) -> AnalysisContextBlock:
     chip = _to_dict(artifacts.chip_data)
+    us_market = (artifacts.market or "").strip().lower() == "us"
+    profile = artifacts.us_volume_profile if us_market else None
+    estimate = None
+    if is_valid_us_volume_profile(profile, artifacts.code):
+        estimate = AnalysisContextItem(
+            status=ContextFieldStatus.ESTIMATED,
+            value=profile,
+            source=profile["source"],
+            timestamp=profile["window_end"],
+            metadata={"method": "minute_close", "native_chip_distribution": False},
+        )
     if not chip:
-        not_supported = bool((artifacts.metadata or {}).get("chip_not_supported"))
+        not_supported = us_market or bool(
+            (artifacts.metadata or {}).get("chip_not_supported")
+        )
         status = (
             ContextFieldStatus.NOT_SUPPORTED
             if not_supported
             else ContextFieldStatus.MISSING
         )
+        items = {
+            "chip_distribution": AnalysisContextItem(
+                status=status,
+                missing_reason="chip_not_supported" if not_supported else "chip_distribution_missing",
+            )
+        }
+        if estimate is not None:
+            items["us_volume_profile"] = estimate
+            return AnalysisContextBlock(
+                status=ContextFieldStatus.ESTIMATED,
+                source=estimate.source,
+                timestamp=estimate.timestamp,
+                items=items,
+                metadata={"native_chip_status": status.value},
+            )
+        if isinstance(profile, Mapping) and profile.get("status") == "unavailable":
+            items["us_volume_profile"] = AnalysisContextItem(
+                status=ContextFieldStatus.MISSING,
+                missing_reason=profile.get("reason") or "us_volume_profile_missing",
+            )
         return AnalysisContextBlock(
             status=status,
-            items={
-                "chip_distribution": AnalysisContextItem(
-                    status=status,
-                    missing_reason=(
-                        "chip_not_supported"
-                        if not_supported
-                        else "chip_distribution_missing"
-                    ),
-                )
-            },
+            items=items,
         )
 
     source = _source_text(chip.get("source"))
+    items = {
+        key: AnalysisContextItem(status=ContextFieldStatus.AVAILABLE, value=value, source=source)
+        for key, value in chip.items()
+        if value is not None
+    }
+    if estimate is not None:
+        items["us_volume_profile"] = estimate
     return AnalysisContextBlock(
         status=ContextFieldStatus.AVAILABLE,
-        items={
-            key: AnalysisContextItem(
-                status=ContextFieldStatus.AVAILABLE,
-                value=value,
-                source=source,
-            )
-            for key, value in chip.items()
-            if value is not None
-        },
+        items=items,
         source=source,
         metadata={"date": chip.get("date")} if chip.get("date") else {},
     )
@@ -437,6 +472,12 @@ def _build_news_block(artifacts: PipelineAnalysisArtifacts) -> AnalysisContextBl
             metadata=metadata,
         )
 
+    recorded_sources = (artifacts.metadata or {}).get("news_sources")
+    sources = [
+        source
+        for value in recorded_sources
+        if (source := _recorded_provider(value))
+    ] if isinstance(recorded_sources, (list, tuple)) else []
     return AnalysisContextBlock(
         status=ContextFieldStatus.AVAILABLE,
         items={
@@ -445,6 +486,7 @@ def _build_news_block(artifacts: PipelineAnalysisArtifacts) -> AnalysisContextBl
                 value=content,
             )
         },
+        source=" + ".join(dict.fromkeys(sources)) or None,
         metadata=metadata,
     )
 
@@ -594,6 +636,22 @@ def _source_text(value: Any) -> Optional[str]:
     return text or None
 
 
+def _recorded_provider(value: Any) -> Optional[str]:
+    if not isinstance(value, str):
+        return None
+    source = value.strip()
+    if not source or source.lower() in {"unknown", "fallback", "storage.get_analysis_context"}:
+        return None
+    return source
+
+
+def _recorded_daily_source(bar: Any) -> Optional[str]:
+    if not isinstance(bar, Mapping):
+        return None
+    source = _recorded_provider(bar.get("data_source") or bar.get("dataSource"))
+    return source if source and not source.lower().startswith("realtime:") else None
+
+
 def _metadata_value(metadata: Dict[str, Any], *keys: str) -> Optional[str]:
     for key in keys:
         value = (metadata or {}).get(key)
@@ -726,12 +784,18 @@ def _has_realtime_overlay(enhanced_context: Dict[str, Any]) -> bool:
     return isinstance(data_source, str) and data_source.startswith("realtime:")
 
 
-def _realtime_overlay_source(enhanced_context: Dict[str, Any]) -> Optional[str]:
-    today = _today_dict(enhanced_context)
-    if today is None:
+def _realtime_overlay_source(artifacts: PipelineAnalysisArtifacts) -> Optional[str]:
+    value = _today_metadata_value(artifacts.enhanced_context, "data_source", "dataSource")
+    if not isinstance(value, str) or not value.startswith("realtime:"):
         return None
-    value = today.get("data_source") or today.get("dataSource")
-    return value if isinstance(value, str) and value else None
+    quote = _to_dict(artifacts.realtime_quote)
+    if _has_explicit_quote_stale_marker(artifacts, quote):
+        return None
+    overlay_provider = _recorded_provider(value.removeprefix("realtime:"))
+    quote_provider = _recorded_provider(_source_text(quote.get("source")))
+    if not overlay_provider or not quote_provider or overlay_provider.casefold() != quote_provider.casefold():
+        return None
+    return f"realtime:{quote_provider}"
 
 
 def _fundamental_status(status: str) -> ContextFieldStatus:

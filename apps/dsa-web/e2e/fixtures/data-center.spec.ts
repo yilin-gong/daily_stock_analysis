@@ -54,13 +54,11 @@ for (const state of ['partial', 'empty', 'error'] as const) {
     await page.goto('/data');
     await expect(page.getByRole('heading', { name: '数据中心', exact: true })).toBeVisible();
     if (state === 'partial') {
-      await expect(page.getByText('AkShare', { exact: true })).toBeVisible();
-      const row = page.getByRole('row').filter({ hasText: 'financial.snapshot' });
-      await expect(row.getByRole('cell', { name: 'cn: akshare', exact: true })).toBeVisible();
-      await expect(row.getByText('partial', { exact: true })).toBeVisible();
-      await expect(page.getByText('cn: tencent / us: yfinance', { exact: true })).toBeVisible();
-      await expect(page.getByRole('row').filter({ hasText: 'screening.snapshot' })).toContainText('unknown');
-      await expect(page.getByText('tencent → akshare', { exact: true })).toBeVisible();
+      const fundamentals = page.getByRole('article', { name: '基本面', exact: true });
+      await expect(fundamentals.getByText('AkShare', { exact: true }).first()).toBeVisible();
+      await expect(fundamentals.getByText('部分可用', { exact: true })).toBeVisible();
+      await expect(page.getByRole('article', { name: '选股行情', exact: true })).toContainText('未验证');
+      await expect(page.getByText('tencent → AkShare', { exact: true })).toBeVisible();
     } else if (state === 'empty') {
       await expect(page.getByText('暂无能力数据', { exact: true })).toBeVisible();
     } else {
@@ -77,17 +75,17 @@ for (const state of ['partial', 'empty', 'error'] as const) {
     }
     if (state === 'partial') {
       await page.setViewportSize({ width: 390, height: 844 });
-      const scroller = page.getByRole('table').locator('..');
-      await expect.poll(() => scroller.evaluate((element) => element.scrollWidth > element.clientWidth)).toBe(true);
+      const quote = page.getByRole('article', { name: '实时行情', exact: true });
+      await quote.getByText('查看各市场', { exact: true }).focus();
+      await page.keyboard.press('Enter');
+      await expect(quote.getByText('美股', { exact: true })).toBeVisible();
       await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
       const mobile = testInfo.outputPath('data-center-partial-390.png');
       await page.screenshot({ path: mobile, fullPage: true, animations: 'disabled' });
       await testInfo.attach('partial-mobile', { path: mobile, contentType: 'image/png' });
-      await scroller.evaluate((element) => { element.scrollLeft = element.scrollWidth; });
-      await expect.poll(() => scroller.evaluate((element) => element.scrollLeft)).toBeGreaterThan(0);
-      const mobileScrolled = testInfo.outputPath('data-center-partial-390-scrolled.png');
-      await page.screenshot({ path: mobileScrolled, fullPage: true, animations: 'disabled' });
-      await testInfo.attach('partial-mobile-scrolled', { path: mobileScrolled, contentType: 'image/png' });
+      await page.getByRole('combobox', { name: '查看市场' }).selectOption('us');
+      await expect(page.getByRole('article', { name: '实时行情 · 美股', exact: true })).toContainText('Yahoo Finance');
+      await expect(page.getByRole('article', { name: '基本面 · 美股', exact: true })).toContainText('不可用');
     }
   });
 }

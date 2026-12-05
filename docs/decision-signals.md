@@ -38,7 +38,8 @@ Web 展示必须把这些 wire value 映射为当前 UI 语言的用户可读标
 
 个股分析、技术评分 fallback、报告展示 fallback 与 `DecisionSignal` 提取共用 `decision-scale-v1` 口径。`decision_type` 只保留 `buy|hold|sell` 兼容统计；更细的可执行语义以八态 `action` 为准。
 
-- 用户侧可见面存在两类字段：`operation_advice` 保留文本口径（如“持有观察”），`action` 作为统一 8 态决策口径（如 `hold/watch/reduce`）用于风控、回测与列表展示。新生成或最终保存前重算的个股报告应优先让两者保持一致；历史记录或兼容载荷仍出现语义冲突时，默认以 `action` 为列表、回测、DecisionSignal 等结构化展示的优先字段，`operation_advice` 仅作说明文本保留。
+- `operation_advice` 保留建议文本，`action` 提供用于风控、回测和列表展示的八态结构化动作。新报告在补齐展示字段之前识别模型显式动作、可解析的全局建议，以及持仓状态已知时对应的持仓或空仓分支。优先级依次为 `model_action`、`model_advice`、`position_advice`；分支只有条件、没有可识别动作时，可作为参考文字保留。
+- 报告快照保存 `decision_action_source`。分析成功但没有动作证据时记为 `missing`，分析失败时记为 `failed`。两种情况下 `action` 和 `action_label` 均为空，自动提取与历史回填跳过该报告。证据来源可用时，提取器将其写入信号 metadata。风控调整保留原始与最终动作及原因。没有来源字段的旧报告继续使用已有兼容解析规则。
 
 | score | signal key | `action` | legacy `decision_type` | 语义 |
 | --- | --- | --- | --- | --- |
@@ -56,7 +57,7 @@ Web 展示必须把这些 wire value 映射为当前 UI 语言的用户可读标
 
 - `horizon` 和 `expires_at` 显式传入时优先。
 - 未传 `horizon` 时，`alert` 或盘前/盘中/午间休市/集合竞价阶段默认 `intraday`，盘后、非交易时段、未知阶段或缺少阶段时默认 `3d`。
-- `intraday` 过期时间优先读取低敏 `metadata.market_phase_summary.minutes_to_close/minutes_to_open`；缺失时按市场 fallback TTL。
+- 美股 `intraday` 信号有可核验的盘中阶段及 `metadata.market_phase_summary.session_date` 时，按该交易日的实际收盘时间过期，包括提前收盘。无法验证交易日收盘时使用阶段快照中的 `minutes_to_close/minutes_to_open`，缺失时按市场 fallback TTL。创建时已过期的 active 候选直接以 `expired` 保存。
 - `expired`、`invalidated`、`closed`、`archived` 不能通过 `PATCH /status` 直接恢复为 `active`。
 - 同源去重优先使用 `(source_report_id, source_type, market, stock_code, decision_profile, action, horizon, market_phase)`；没有 report 但有 `trace_id` 时使用 trace 维度。
 - `decision_profile` 参与信号身份：`NULL` 只与 `NULL` 匹配，非空 profile 只与相同 profile 匹配。Exact dedup、relaxed dedup、horizon/phase fill、expired refresh、active invalidation 和 stale backfill invalidation 都遵循该 same-profile 语义。
@@ -79,6 +80,8 @@ Web 展示必须把这些 wire value 映射为当前 UI 语言的用户可读标
 
 这些接口继承现有 `/api/v1/*` 管理员鉴权；`ADMIN_AUTH_ENABLED=true` 时需要有效管理员会话 Cookie。
 
+当前后验引擎版本为 `decision-signal-v2`。运行复盘会逐批重新评估旧信号，旧结果保留。可在 `/outcomes` 或 `/outcomes/stats` 的查询参数中传入 `engine_version=decision-signal-v1` 查看旧版本。美股复盘只使用实际已收盘交易日，并使用同一批次的 Yahoo Finance 复权价格。价格缺失或复权口径无法确认的结果可以重试。
+
 ## 决策风格历史表现
 
 #1758 在现有 `GET /api/v1/decision-signals/outcomes/stats` 响应中追加 `profile_calibration`，没有新增 endpoint、数据库表、配置项或行情请求。旧的全局统计字段和八类单维 breakdown 保持原口径；一条样本仍是一条 `(signal_id, horizon, engine_version)` outcome 记录，同一信号的不同复盘周期会分别计数，不能理解成独立信号数量。
@@ -98,12 +101,12 @@ Web 展示必须把这些 wire value 映射为当前 UI 语言的用户可读标
 - `profile_source` 读取关联信号的当前 metadata，只接受 `auto_default`、`backfill_defaulted`、`legacy_unknown`、`user_selected`，其他情况归入 `unknown`。这是当前归因而非 outcome 时点快照，metadata 被合法替换后统计归属可能变化。
 - `action`、`horizon`、`market_phase`、`data_quality_level` 读取 outcome 已冻结字段。新建 outcome 时 data quality 优先使用 `data_quality_summary` 的显式 level；summary 缺失或有效 JSON 中没有显式 level 时，才使用规范化后的 `metadata.data_quality_level`。已存在的 outcome 不会被这项读取规则静默重写。
 
-每个 bucket 独立使用 `completed >= 30` 的门槛，父 bucket、全局样本或其他 sibling bucket 都不能解锁它。样本不足时 counts 仍返回，但 `hit_rate_pct`、`avg_stock_return_pct`、`miss_rate_pct`、`unable_rate_pct`、`max_adverse_excursion_pct` 全部为 `null`；Web 只展示样本量和“样本不足，仅供观察。”。样本充足时：
+每个 bucket 独立使用 `directional_sample_size >= 30` 的门槛。对同一标的，按时间选择互不重叠的复盘区间。同一标的、同一锚点的多个报告取最早保存的报告，再选择最短的复盘周期。中性、未完成和无法评估的区间不计入 `directional_sample_size`。样本不足时仍返回原始记录计数，`hit_rate_pct`、`avg_stock_return_pct`、`miss_rate_pct`、`unable_rate_pct`、`max_adverse_excursion_pct` 为 `null`。页面显示样本量和“样本不足，仅供观察。”。
 
-- 命中率为 `hit / (hit + miss)`，未命中率为 `miss / (hit + miss)`，neutral 不进入这两个分母。
-- 无法评估率为 `unable / total`。
-- 标的平均区间涨跌沿用已有 completed outcome 的 `stock_return_pct` 平均值，不代表策略或组合收益。
-- 最大不利波动只使用 outcome 已保存的价格。`buy/add/hold/watch/alert` 按 `(start_price - min_low) / start_price`，`sell/reduce/avoid` 按 `(max_high - start_price) / start_price`，结果不小于 0；价格缺失、非有限或起始价非正时该行不可计算。Bucket 返回可计算行中的最大值；没有可计算行时为 `null`，不会为补齐指标读取行情。
+- 命中率及未命中率分别以选中区间的命中次数和未命中次数为分子，分母均为 `directional_sample_size`。
+- 无法评估率按原始记录计算 `unable / total`。
+- 标的平均区间涨跌为选中且已完成的区间 `stock_return_pct` 平均值，表示标的价格变化。
+- 最大不利波动使用选中且已完成的区间所保存的价格。`buy/add/hold/watch/alert` 按 `(start_price - min_low) / start_price`，`sell/reduce/avoid` 按 `(max_high - start_price) / start_price`，结果不小于 0。价格缺失、非有限或起始价非正时该行不可计算。Bucket 返回可计算行中的最大值。没有可计算行时为 `null`。
 
 Web 在原有“信号表现统计”卡片内提供“保守 / 均衡 / 进取”三个用户入口，固定默认选择均衡，并只提供“按建议动作”和“按复盘周期”两个细分视图。它不排名、不推荐风格，也不增加请求、路由、导航或设置项；旧后端没有 `profile_calibration` 时仍显示原统计卡片。
 
@@ -130,7 +133,7 @@ Web 在原有“信号表现统计”卡片内提供“保守 / 均衡 / 进取�
 - data quality 会归一为 `high`、`medium`、`low`、`poor`、`unknown`，guardrail 只使用归一化后的等级。
 - Preview 成功返回 `preview`、`item=null`、`created=false`；它不写库，也不进入列表、latest 或时间线。
 - Persist 成功返回 `preview=null`、后端权威 `item` 和 `persist_status`。`persist_status=created` 表示新建；`existing` 表示同一字段化 identity 的记录已存在且未被改写；`refreshed` 表示按既有 expired refresh / dimension-fill 语义复用并刷新记录。兼容字段 `created` 只在 `created` 时为 `true`。`persist_status` 只描述本次写入 disposition，不代表 `item.status` 必然为 active；新建的历史信号也可能因到期或被较新相反信号取代而以 `expired/invalidated` 返回。
-- Reassess persist 与 lazy backfill 使用同一历史生命周期：`created_at` 锚定来源报告时间，`expires_at` 从报告时间、horizon、market 及持久化的 `market_phase_summary` 计算。阶段摘要只保留 `phase/session_date/minutes_to_open/minutes_to_close`；不会用保存当天或实时行情重新赋予有效期。
+- Reassess persist 与 lazy backfill 使用同一历史生命周期。`created_at` 锚定来源报告时间，`expires_at` 从报告时间、horizon、market 及持久化的 `market_phase_summary` 计算。阶段摘要保留 `market/phase/session_date/minutes_to_open/minutes_to_close`；历史报告时间按原日期的应用时区解释。
 - 同 profile 相反信号的失效顺序同样按历史信号不可变的 `created_at` 判断，expired refresh 的 `updated_at` 不改变历史优先级。保存旧报告不得淘汰较新的相反信号；仍在有效期内但已被较新相反信号取代的历史 item 会以 `invalidated` 返回，且 API 返回失效处理后的最终数据库状态。
 - `created` item 写入 `source_type=analysis`、原 `source_report_id`、`source_agent=decision_profile_reassess`、`trigger_source=web:decision_profile_reassess` 和正式 `decision_profile`；metadata 保存 `profile_source=user_selected`、`profile_policy_version`、`signal_generation_version`、`scoring_version`、`scoring_breakdown`、`data_quality_level` 和完整 `guardrail_result`。
 - `existing` item 原样保留最初的 source fields 和 metadata。例如普通分析已经自动生成同 identity 的 `balanced/auto_default` 信号时，用户再次确认 balanced reassess 会返回该记录，不覆盖为 `user_selected`，也不会声称新建成功。终态 existing 不会重新激活。
@@ -166,7 +169,7 @@ Web 入口位于 `/decision-signals`：
 - 首页分析表单不提供 `decision_profile`；默认自动生成路径仍只使用 `balanced`。
 - Web 只能把信号标记为 `closed`、`invalidated` 或 `archived`，不提供 terminal 状态恢复为 active。
 - 历史报告详情不再内嵌展示报告绑定的 `source_type=analysis` 信号，也不会因打开报告详情触发 `source_report_id` 信号查询；需要查看报告来源信号时统一进入 `/decision-signals` 页面按来源报告 ID 精确筛选，或打开 `/decision-signals?sourceReportId=<recordId>` deep link。该筛选和 deep link 都会使用 `source_type=analysis + source_report_id` 的精确查询，以保留旧报告的 best-effort 懒回填入口。
-- 持仓页异步查询每个唯一持仓的 latest active 信号，单只查询失败只显示降级提示，不阻断组合快照或其他持仓信号。
+- 持仓页从组合快照读取每个持仓的最新建议，并显示动作、来源、日期和可用的来源报告链接。历史建议以历史状态展示，查询错误与没有建议分别提示。旧版快照缺少信号状态时，Web 兼容逐标的 latest active 查询。
 
 所有用户可见枚举必须使用 i18n 标签；技术 ID、股票代码、API 字段名、env key、URL 示例可以保留英文。
 
@@ -213,9 +216,24 @@ Web 入口位于 `/decision-signals`：
 - 通知只引用公开摘要字段：`action`、`horizon`、`reason`、`watch_conditions`、`risk_summary`、`source_report_id`。
 - 通知中的 `reason` 在脱敏后完整展示，避免固定字符数在句中截断；`watch_conditions` 和 `risk_summary` 仍保持紧凑摘要上限。
 - 通知不得输出 signal `metadata`、`evidence`、raw diagnostics、webhook URL、token 或 cookie。
-- `GET /api/v1/portfolio/risk` 的 `decision_signal_risk` 只统计当前持仓中的 active `sell/reduce/alert` 信号，查询失败时 fail-open。
+- `GET /api/v1/portfolio/risk` 与持仓快照按账户范围、市场、标的和 `as_of` 选择同一条最新建议。风险只统计仍处于有效期的 `sell/reduce/alert`，较早的防御建议不会覆盖更新的中性建议。查询失败时风险标为不可用。
 
 更多告警和通知细节见 `docs/alerts.md` 与 `docs/notifications.md`。
+
+## 持仓快照中的建议
+
+`GET /api/v1/portfolio/snapshot` 在 `accounts[].positions[]` 返回可选的 `decision_signal_state`、`decision_signal` 和 `holding_advice`。建议摘要可包含 `action`、`source_type`、`source_report_id`、`decision_profile`、`created_at` 和 `expires_at`。时间戳在可用时带 UTC 偏移。服务器按创建时间选择最新记录，同一时间按信号 ID 排序；当前快照使用当前时间截止，历史快照使用标的所在市场的 `as_of` 日期截止。
+
+| 状态 | 含义 |
+| --- | --- |
+| `active` | 当前快照的最新建议仍处于有效期 |
+| `historical` | 历史快照中的建议，或当前快照最新的已结束、失效或到期建议 |
+| `none` | 当前范围内无可展示建议 |
+| `unavailable` | 建议无法核验或加载失败 |
+
+历史日期用于筛选当日已创建的观测。历史建议保留保存时的动作，当前可见的终态无法重建其每次状态变化。最新记录已归档时，该标的显示无建议。
+
+`holding_advice` 是与该条信号匹配的来源报告中 `dashboard.core_conclusion.position_advice.has_position` 的文字。报告需属于同一市场和标的，且信号来源为分析或 Agent。没有匹配报告或持仓建议时返回空值。持仓原文保留条件和限定词；风险计数仍使用信号的结构化 `action`。
 
 ## 后验评估与反馈
 

@@ -1107,7 +1107,7 @@ describe('SettingsPage', () => {
     // Clear the initial load call from useEffect
     vi.clearAllMocks();
 
-    fireEvent.click(screen.getByRole('button', { name: '重置' }));
+    fireEvent.click(screen.getByRole('button', { name: '撤销未保存修改' }));
 
     // Reset should call resetDraft and NOT call load
     expect(resetDraft).toHaveBeenCalledTimes(1);
@@ -1324,7 +1324,7 @@ describe('SettingsPage', () => {
     vi.clearAllMocks();
 
     // Click reset button
-    fireEvent.click(screen.getByRole('button', { name: '重置' }));
+    fireEvent.click(screen.getByRole('button', { name: '撤销未保存修改' }));
 
     // Verify semantic: reset should only discard local changes
     // It should NOT trigger a network load
@@ -2193,7 +2193,7 @@ describe('SettingsPage', () => {
 
     act(() => { void router.navigate('/chat'); });
     fireEvent.click(await screen.findByRole('button', { name: '取消' }));
-    fireEvent.click(screen.getByRole('button', { name: '重置' }));
+    fireEvent.click(screen.getByRole('button', { name: '撤销未保存修改' }));
     await waitFor(() => expect(screen.getByTestId('scheduler-enabled-checkbox')).toBeChecked());
     expect(saveButton).toBeDisabled();
     act(() => { void router.navigate('/chat'); });
@@ -2988,7 +2988,7 @@ describe('SettingsPage', () => {
       page.rerenderSettingsPage();
       expect(await screen.findByLabelText('渠道名称')).toHaveValue('unsaved_name');
       expect(screen.getByLabelText('渠道名称')).toBeVisible();
-      fireEvent.click(screen.getByRole('button', { name: '重置' }));
+      fireEvent.click(screen.getByRole('button', { name: '撤销未保存修改' }));
       await waitFor(() => expect(beforeUnloadListeners.length).toBe(0));
       fireEvent.click(await screen.findByRole('button', { name: /primary/i }));
       expect(await screen.findByLabelText('渠道名称')).toHaveValue('primary');
@@ -3008,8 +3008,8 @@ describe('SettingsPage', () => {
       fireEvent.change(await screen.findByLabelText('Base URL'), { target: { value: 'https://draft.example.com/v1' } });
       fireEvent.click(screen.getByRole('button', { name: '保存 AI 配置' }));
       await waitFor(() => expect(updateSystemConfig).toHaveBeenCalledTimes(1));
-      expect(screen.getByRole('button', { name: '重置' })).toBeDisabled();
-      fireEvent.click(screen.getByRole('button', { name: '重置' }));
+      expect(screen.getByRole('button', { name: '撤销未保存修改' })).toBeDisabled();
+      fireEvent.click(screen.getByRole('button', { name: '撤销未保存修改' }));
       expect(resetDraft).not.toHaveBeenCalled();
 
       useSystemConfigMock.mockReturnValue({ ...configState, activeCategory: 'system' });
@@ -3038,7 +3038,7 @@ describe('SettingsPage', () => {
       });
       page.rerenderSettingsPage();
       await waitFor(() => expect(screen.getByText('当前没有未保存的改动')).not.toBeVisible());
-      expect(screen.getByRole('button', { name: '重置' })).toBeDisabled();
+      expect(screen.getByRole('button', { name: '撤销未保存修改' })).toBeDisabled();
       expect(screen.getByRole('button', { name: '导入 .env' })).toBeDisabled();
       expect(beforeUnloadListeners).toHaveLength(1);
       act(() => { void page.router.navigate('/chat'); });
@@ -3046,7 +3046,7 @@ describe('SettingsPage', () => {
 
       await act(async () => pendingRefresh.resolve());
       expect(await screen.findByText('配置已保存，可以继续离开此页面。')).toBeInTheDocument();
-      expect(screen.getByRole('button', { name: '重置' })).toBeEnabled();
+      expect(screen.getByRole('button', { name: '撤销未保存修改' })).toBeDisabled();
       expect(screen.getByRole('button', { name: '导入 .env' })).toBeEnabled();
       expect(beforeUnloadListeners).toHaveLength(0);
       expect(screen.queryByText('当前没有未保存的改动')).not.toBeInTheDocument();
@@ -3119,7 +3119,7 @@ describe('SettingsPage', () => {
         await waitFor(() => expect(importEnv).toHaveBeenCalledTimes(1));
         expect(resetDraft).not.toHaveBeenCalled();
         expect(screen.getByLabelText('渠道名称')).toHaveValue('');
-        expect(screen.getByRole('button', { name: '重置' })).toBeDisabled();
+        expect(screen.getByRole('button', { name: '撤销未保存修改' })).toBeDisabled();
 
         if (outcome === 'import-failed') {
           await act(async () => pendingImport.reject(new Error('import rejected')));
@@ -3157,7 +3157,7 @@ describe('SettingsPage', () => {
       await waitFor(() => expect(beforeUnloadListeners.length).toBe(1));
       act(() => { void router.navigate('/chat'); });
       fireEvent.click(await screen.findByRole('button', { name: '取消' }));
-      fireEvent.click(screen.getByRole('button', { name: '重置' }));
+      fireEvent.click(screen.getByRole('button', { name: '撤销未保存修改' }));
       await waitFor(() => expect(beforeUnloadListeners.length).toBe(0));
       expect(resetDraft).toHaveBeenCalledTimes(1);
       act(() => { void router.navigate('/chat'); });

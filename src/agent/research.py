@@ -26,6 +26,7 @@ from typing import Any, Callable, Dict, List, Optional
 from src.agent.llm_adapter import LLMToolAdapter
 from src.agent.runner import RunLoopResult, run_agent_loop
 from src.agent.tools.registry import ToolRegistry
+from src.search_service import search_budget
 
 logger = logging.getLogger(__name__)
 
@@ -67,6 +68,7 @@ class ResearchAgent:
         self.token_budget = token_budget
         self.max_sub_questions = max_sub_questions
 
+    @search_budget()
     def research(
         self,
         query: str,

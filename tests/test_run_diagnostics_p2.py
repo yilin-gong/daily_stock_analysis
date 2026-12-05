@@ -262,6 +262,25 @@ class RunDiagnosticsP2TestCase(unittest.TestCase):
         self.assertIn("trace_id: trace-p2", summary["copy_text"])
         self.assertNotIn("secret", summary["copy_text"])
 
+    def test_optional_quotes_and_stored_report_inputs_do_not_report_false_failures(self) -> None:
+        summary = build_run_diagnostic_summary(context_snapshot={
+            "diagnostics": {"provider_runs": [
+                {"data_type": "realtime_quote", "provider": "YfinanceFetcher", "success": True},
+                {"data_type": "realtime_quote", "provider": "AlphaVantageFetcher", "success": False},
+            ]},
+            "analysis_context_pack_overview": {"blocks": [
+                {"key": "daily_bars", "status": "available", "source": "yfinance"},
+                {"key": "news", "status": "available", "source": "Codex Web"},
+            ]},
+            "news_result_count": 0,
+        })
+
+        self.assertEqual(summary["components"]["realtime_quote"]["status"], "ok")
+        self.assertEqual(summary["components"]["realtime_quote"]["details"]["provider"], "YfinanceFetcher")
+        for component in ("daily_data", "news"):
+            self.assertEqual(summary["components"][component]["status"], "ok")
+            self.assertEqual(summary["components"][component]["details"]["evidence_scope"], "analysis_input_only")
+
     def test_daily_provider_success_with_missing_analysis_input_is_degraded(self) -> None:
         summary = build_run_diagnostic_summary(
             context_snapshot={

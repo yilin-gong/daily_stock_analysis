@@ -140,6 +140,20 @@ class PortfolioAlertsTestCase(unittest.TestCase):
         self.assertEqual(diagnostics["max_drawdown_pct"], 20.0)
         self.assertTrue(diagnostics["fx_stale"])
 
+    def test_unknown_concentration_and_drawdown_are_skipped(self) -> None:
+        report = _risk_report()
+        report["concentration"].update(coverage_complete=False, unavailable_reason="incomplete_valuation")
+        report["drawdown"]["unavailable_reason"] = "missing_fx"
+        for block in ("concentration", "drawdown"):
+            with self.subTest(block=block):
+                result = evaluate_portfolio_risk_alert(
+                    _risk_rule(f"portfolio_{block}"), risk_service=FakeRiskService(report),
+                )
+                self.assertFalse(result["triggered"])
+                self.assertEqual(result["record_status"], "skipped")
+                self.assertIsNone(result["observed_value"])
+                self.assertFalse(json.loads(result["diagnostics"])["data_available"])
+
     def test_price_stale_triggers_on_stale_or_missing_position_price(self) -> None:
         snapshot = {
             "as_of": "2026-05-20",

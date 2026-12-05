@@ -69,7 +69,9 @@ from src.agent.stock_scope import StockScopeResolution
 from src.agent.stream_events import stream_event
 from src.agent.tools.registry import ToolRegistry
 from src.config import AGENT_MAX_STEPS_DEFAULT, get_config
-from src.report_language import normalize_report_language
+from src.report_language import infer_decision_type_from_advice, normalize_report_language
+from src.schemas.decision_action import normalize_decision_action
+from src.search_service import search_budget
 
 if TYPE_CHECKING:
     from src.agent.executor import AgentResult
@@ -144,6 +146,16 @@ class OrchestratorResult:
     stats: Optional[AgentRunStats] = None
     runtime_facts: Optional[AgentRuntimeFacts] = None
     stage_trajectories: List[Dict[str, Any]] = field(default_factory=list)
+
+    def execution_metrics(self, wall_time_ms: int) -> Dict[str, int]:
+        metrics = {"wall_time_ms": wall_time_ms, "tool_call_count": len(self.tool_calls_log)}
+        if self.stats is not None:
+            stages = self.stats.stage_results
+            metrics["stage_count"] = len(stages)
+            model_counts = [stage.meta.get("model_call_count") for stage in stages]
+            if all(type(count) is int and count >= 0 for count in model_counts):
+                metrics["model_call_count"] = sum(model_counts)
+        return metrics
 
 
 @dataclass(frozen=True)
@@ -411,10 +423,19 @@ class AgentOrchestrator:
         Returns an ``AgentResult`` (same type as ``AgentExecutor.run``).
         """
         from src.agent.executor import AgentResult
+        from src.analyzer import known_report_position
 
         ctx = self._build_context(task, context)
         ctx.meta["response_mode"] = "dashboard"
+        ctx.meta["report_has_position"] = known_report_position((context or {}).get("portfolio_context"), ctx.stock_code)
+        started = time.monotonic()
         orch_result = self._execute_pipeline(ctx, parse_dashboard=True)
+        action_source, initial_action, position_sources = ctx.meta.get(
+            "observed_report_action", ("missing", None, {"has_position": "missing", "no_position": "missing"}),
+        )
+        risk_application = getattr(orch_result.runtime_facts, "risk_override_application", None)
+        if initial_action is not None and getattr(risk_application, "applied", False) is True and orch_result.success:
+            position_sources = {"has_position": "guardrail", "no_position": "guardrail"}
 
         return AgentResult(
             success=orch_result.success,
@@ -428,6 +449,10 @@ class AgentOrchestrator:
             error=orch_result.error,
             stage_trajectories=orch_result.stage_trajectories,
             runtime_facts=orch_result.runtime_facts,
+            metrics=orch_result.execution_metrics(round((time.monotonic() - started) * 1000)),
+            decision_action_source=action_source if orch_result.success else "failed",
+            decision_initial_action=initial_action,
+            decision_position_advice_sources=position_sources,
         )
 
     def chat(
@@ -527,11 +552,13 @@ class AgentOrchestrator:
         from src.agent.executor import AgentResult
         from src.agent.conversation import conversation_manager
 
+        started = time.monotonic()
         orch_result = self._execute_pipeline(
             turn.context,
             parse_dashboard=False,
             progress_callback=progress_callback,
         )
+        metrics = orch_result.execution_metrics(round((time.monotonic() - started) * 1000))
 
         # Persist assistant response
         if turn.accepted_snapshot is not None:
@@ -560,12 +587,43 @@ class AgentOrchestrator:
             error=orch_result.error,
             stage_trajectories=orch_result.stage_trajectories,
             runtime_facts=orch_result.runtime_facts,
+            metrics=metrics,
         )
 
     # -----------------------------------------------------------------
     # Pipeline execution
     # -----------------------------------------------------------------
 
+    @staticmethod
+    def _record_report_decision(ctx: AgentContext, result: StageResult) -> None:
+        """Keep the completed Decision stage's evidence before dashboard completion."""
+        from src.analyzer import model_position_advice_sources, read_model_decision
+
+        raw = getattr(result.opinion, "raw_data", None)
+        if not isinstance(raw, dict) or not raw:
+            return
+        dashboard = raw.get("dashboard")
+        dashboard = dashboard if isinstance(dashboard, dict) else raw
+        candidate = raw.get("action")
+        if not isinstance(candidate, str) or normalize_decision_action(candidate) is None:
+            candidate = dashboard.get("action")
+        raw_advice = raw.get("operation_advice")
+        if raw_advice is None:
+            raw_advice = dashboard.get("operation_advice")
+        action, advice, source = read_model_decision(
+            candidate, raw_advice, dashboard, has_position=ctx.meta.get("report_has_position"),
+        )
+        ctx.meta["observed_report_action"] = (source, action, model_position_advice_sources(raw_advice, dashboard))
+        final_dashboard = ctx.get_data("final_dashboard")
+        if source == "position_advice" and isinstance(final_dashboard, dict):
+            ctx.set_data("final_dashboard", {
+                **final_dashboard,
+                "action": action,
+                "operation_advice": advice,
+                "decision_type": infer_decision_type_from_advice(advice, default="hold"),
+            })
+
+    @search_budget()
     def _execute_pipeline(
         self,
         ctx: AgentContext,
@@ -824,6 +882,8 @@ class AgentOrchestrator:
                 progress_callback=progress_callback,
                 timeout_seconds=remaining_timeout_s,
             )
+            if parse_dashboard and agent.agent_name == "decision" and result.status == StageStatus.COMPLETED:
+                self._record_report_decision(ctx, result)
             stats.record_stage(result)
             stage_trajectories.append(_stage_trajectory_snapshot(result))
             all_tool_calls.extend(

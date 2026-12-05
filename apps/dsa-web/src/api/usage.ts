@@ -3,7 +3,13 @@ import { toCamelCase } from './utils';
 
 export type UsagePeriod = 'today' | 'month' | 'all';
 
-export type UsageCallTypeBreakdown = {
+type AttemptCounts = {
+  missingReceiptCalls?: number;
+  unknownReceiptCalls?: number;
+  integrityRetryCalls?: number;
+};
+
+export type UsageCallTypeBreakdown = AttemptCounts & {
   callType: string;
   calls: number;
   promptTokens: number;
@@ -11,7 +17,7 @@ export type UsageCallTypeBreakdown = {
   totalTokens: number;
 };
 
-export type UsageModelBreakdown = {
+export type UsageModelBreakdown = AttemptCounts & {
   model: string;
   calls: number;
   promptTokens: number;
@@ -29,12 +35,16 @@ export type UsageCallRecord = {
   promptTokens: number;
   completionTokens: number;
   totalTokens: number;
+  receiptStatus?: 'recorded' | 'missing' | 'unknown' | null;
+  attemptKind?: string | null;
+  backend?: string | null;
 };
 
-export type UsageDashboard = {
+export type UsageDashboard = AttemptCounts & {
   period: UsagePeriod;
   fromDate: string;
   toDate: string;
+  timeZone?: string | null;
   totalCalls: number;
   totalPromptTokens: number;
   totalCompletionTokens: number;

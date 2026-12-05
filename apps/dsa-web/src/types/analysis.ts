@@ -83,6 +83,8 @@ export interface ReportMeta {
   currentPrice?: number;
   changePct?: number;
   modelUsed?: string;  // 历史元数据快照，仅用于展示，不用于运行时模型选择
+  requestedModel?: string | null;
+  responseModel?: string | null;
   marketPhaseSummary?: MarketPhaseSummary | null;
   assetType?: 'stock' | 'index';  // 后端权威资产类型；index 用于隐藏 stock-only 自选操作
 }
@@ -360,13 +362,47 @@ export interface AnalysisContextPackOverview {
   metadata: AnalysisContextPackOverviewMetadata;
 }
 
+export interface UsVolumeProfileBin {
+  priceLow: number;
+  priceHigh: number;
+  volume: number;
+  volumePercent: number;
+}
+
+export type UsVolumeProfileUnavailableReason =
+  | 'unsupported_symbol'
+  | 'provider_unavailable'
+  | 'no_regular_session_data'
+  | 'temporarily_busy';
+
+export interface UsVolumeProfile {
+  stockCode: string;
+  status: 'available' | 'unavailable';
+  reason: UsVolumeProfileUnavailableReason | null;
+  source: 'akshare_eastmoney' | 'alpaca_sip';
+  usedInAnalysis?: boolean | null;
+  method: 'minute_close';
+  barIntervalMinutes: 1;
+  sessionTimezone: 'America/New_York';
+  providerSymbol: string | null;
+  windowStart: string | null;
+  windowEnd: string | null;
+  sessionCount: number;
+  includesCurrentPartialSession: boolean;
+  barCount: number;
+  totalVolume: number;
+  bins: UsVolumeProfileBin[];
+}
+
 /** Details section */
 export interface ReportDetails {
   newsContent?: string;
   emptyNewsDisclosure?: string;
+  newsSearchStatus?: NewsSearchStatus | null;
   rawResult?: Record<string, unknown>;
-  contextSnapshot?: Record<string, unknown> & { marketReviewPayload?: MarketReviewPayload };
+  contextSnapshot?: Record<string, unknown> & { marketReviewPayload?: MarketReviewPayload; usVolumeProfileUsedInAnalysis?: boolean };
   analysisContextPackOverview?: AnalysisContextPackOverview | null;
+  usVolumeProfile?: UsVolumeProfile | null;
   financialReport?: Record<string, unknown>;
   dividendMetrics?: Record<string, unknown>;
   belongBoards?: RelatedBoard[];
@@ -567,11 +603,18 @@ export interface HistoryListResponse {
   items: HistoryItem[];
 }
 
+export type NewsSearchStatus = 'results' | 'no_results' | 'filtered' | 'unconfigured' | 'error' | 'not_searched';
+
 /** News item */
 export interface NewsIntelItem {
   title: string;
   snippet: string;
   url: string;
+  publisher?: string | null;
+  publishedAt?: string | null;
+  sourceChannel?: string | null;
+  summary?: string | null;
+  verification?: 'source_metadata' | 'link_only' | null;
 }
 
 /** News response */

@@ -39,6 +39,7 @@ from src.notification_noise import (
 )
 from src.report_language import (
     get_localized_stock_name,
+    get_no_data_text,
     get_report_labels,
     get_signal_level,
     get_chip_unavailable_reason,
@@ -1410,8 +1411,8 @@ class NotificationService(
                     report_lines.extend([
                         f"| {labels['position_status_label']} | {labels['action_advice_label']} |",
                         "|---------|---------|",
-                        f"| 🆕 **{labels['no_position_label']}** | {pos_advice.get('no_position', self._get_display_operation_advice(result, report_language))} |",
-                        f"| 💼 **{labels['has_position_label']}** | {pos_advice.get('has_position', labels['continue_holding'])} |",
+                        f"| 🆕 **{labels['no_position_label']}** | {pos_advice.get('no_position') or get_no_data_text(report_language)} |",
+                        f"| 💼 **{labels['has_position_label']}** | {pos_advice.get('has_position') or get_no_data_text(report_language)} |",
                         "",
                     ])
 
@@ -2101,8 +2102,8 @@ class NotificationService(
             lines.extend([
                 f"### 💼 {labels['position_advice_heading']}",
                 "",
-                f"- 🆕 **{labels['no_position_label']}**: {pos_advice.get('no_position', self._get_display_operation_advice(result, report_language))}",
-                f"- 💼 **{labels['has_position_label']}**: {pos_advice.get('has_position', labels['continue_holding'])}",
+                f"- 🆕 **{labels['no_position_label']}**: {pos_advice.get('no_position') or get_no_data_text(report_language)}",
+                f"- 💼 **{labels['has_position_label']}**: {pos_advice.get('has_position') or get_no_data_text(report_language)}",
                 "",
             ])
 

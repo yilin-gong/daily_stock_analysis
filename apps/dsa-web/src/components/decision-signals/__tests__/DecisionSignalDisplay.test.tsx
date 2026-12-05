@@ -55,7 +55,7 @@ describe('DecisionSignalCard', () => {
     expect(screen.getByText('贵州茅台').closest('button')).toBeNull();
     expect(screen.getByText('72%')).toBeInTheDocument();
     expect(screen.getByText('风格: 进取')).toBeInTheDocument();
-    expect(screen.getByText('1600 - 1620')).toBeInTheDocument();
+    expect(screen.getByText('1600 - 1620 CNY')).toBeInTheDocument();
     expect(screen.getByText('业绩窗口')).toBeInTheDocument();
     expect(screen.getByText('跌破 1550')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: '查看 贵州茅台 AI 建议详情' }));
@@ -67,6 +67,19 @@ describe('DecisionSignalCard', () => {
     expect(screen.queryByText('3d')).not.toBeInTheDocument();
     expect(screen.queryByText('complete')).not.toBeInTheDocument();
     expect(screen.queryByText('intraday')).not.toBeInTheDocument();
+  });
+
+  it('renders US plan prices in USD and includes the local timezone on signal timestamps', () => {
+    const createdAt = '2026-12-04T15:00:00Z';
+    const marketSignal: DecisionSignalItem = { ...signal, market: 'us', stockCode: 'AAPL', stockName: 'Apple', createdAt };
+    const zoneLabel = new Intl.DateTimeFormat('zh-CN', { timeZoneName: 'short' })
+      .formatToParts(new Date(createdAt)).find((part) => part.type === 'timeZoneName')?.value;
+    expect(zoneLabel).toBeTruthy();
+    render(<DecisionSignalCard item={marketSignal} />);
+    expect(screen.getByText('1600 - 1620 USD')).toBeInTheDocument();
+    expect(screen.getByText('1550 USD')).toBeInTheDocument();
+    expect(screen.getByText('1700 USD')).toBeInTheDocument();
+    expect(screen.getAllByText((content) => Boolean(zoneLabel && content.includes(zoneLabel))).length).toBeGreaterThan(0);
   });
 
   it('renders non-interactive cards without a details button', () => {

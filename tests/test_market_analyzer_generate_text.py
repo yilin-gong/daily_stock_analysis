@@ -176,6 +176,9 @@ class TestAnalyzerGenerateText:
 
         assert result.success is True
         assert result.model_used == actual_model
+        payload = result.to_dict()
+        assert payload["requested_model"] == ("backup-route" if fallback else "primary-route")
+        assert payload["response_model"] == actual_model
         returned = [record.message for record in caplog.records if "[LLM返回]" in record.message]
         assert len(returned) == 1
         assert actual_model in returned[0]
@@ -240,7 +243,7 @@ class TestAnalyzerGenerateText:
                 generation_config={"max_tokens": 1024, "temperature": 0.5},
             )
 
-    def test_generate_text_does_not_persist_unavailable_usage(self):
+    def test_generate_text_persists_attempt_without_usage_receipt(self):
         analyzer = self._make_analyzer()
         usage = {
             "usage_available": False,
@@ -252,7 +255,9 @@ class TestAnalyzerGenerateText:
             result = analyzer.generate_text("写一份复盘")
 
         assert result == "复盘"
-        mock_persist.assert_not_called()
+        mock_persist.assert_called_once_with(
+            usage, "codex_cli", call_type="market_review", attempt_kind="initial", backend="codex_cli",
+        )
 
     def test_generate_text_with_metadata_returns_actual_backend_result(self):
         from src.llm.generation_backend import GenerationResult
@@ -274,6 +279,34 @@ class TestAnalyzerGenerateText:
             generation_config={"max_tokens": 2048, "temperature": 0.7},
             return_generation_result=True,
         )
+
+    def test_codex_cli_preserves_requested_model_without_claiming_response_model(self):
+        from src.config import Config
+        from src.llm.generation_backend import GenerationResult
+
+        analyzer = self._make_analyzer()
+        analyzer._config_override = Config(
+            generation_backend="codex_cli", generation_fallback_backend="", report_integrity_enabled=False,
+        )
+        generation = GenerationResult(
+            text=json.dumps({"sentiment_score": 70, "analysis_summary": "fixture"}),
+            model="synthetic-alias", provider="codex_cli", backend="codex_cli", usage={},
+            diagnostics={"requested_model": "synthetic-alias"},
+        )
+        mock_backend = MagicMock()
+        mock_backend.generate.return_value = generation
+        with (
+            patch.object(analyzer, "get_generation_backend_config_error", return_value=None),
+            patch.object(analyzer, "_get_generation_backend", return_value=mock_backend),
+            patch.object(analyzer, "_get_analysis_system_prompt", return_value="system"),
+            patch.object(analyzer, "_get_skill_prompt_sections", return_value=(None, None, True)),
+            patch.object(analyzer, "_format_prompt", return_value="prompt"),
+            patch("src.analyzer.persist_llm_usage"),
+        ):
+            result = analyzer.analyze({"code": "AAPL", "stock_name": "fixture"})
+
+        assert result.success and result.model_used == "synthetic-alias"
+        assert result.requested_model == "synthetic-alias" and result.response_model is None
 
     def test_generate_text_with_metadata_resolves_router_alias_provider(self):
         analyzer = self._make_analyzer()
@@ -901,11 +934,13 @@ class TestAnalyzerGenerateText:
             "provider/fallback-model",
             call_type="analysis",
             stock_code="600519",
+            attempt_kind="initial",
+            backend="litellm",
         )
         primary_backend.generate.assert_called_once()
         fallback_backend.generate.assert_called_once()
 
-    def test_analyze_does_not_persist_unavailable_usage(self):
+    def test_analyze_persists_attempt_without_usage_receipt(self):
         analyzer = self._make_analyzer()
         analyzer._config_override = SimpleNamespace(
             generation_backend="codex_cli",
@@ -944,7 +979,9 @@ class TestAnalyzerGenerateText:
             result = analyzer.analyze({"code": "600519", "stock_name": "贵州茅台"})
 
         assert result.success is True
-        mock_persist.assert_not_called()
+        mock_persist.assert_called_once_with(
+            usage, "codex_cli", call_type="analysis", stock_code="600519", attempt_kind="initial", backend="codex_cli",
+        )
 
     def test_generate_text_returns_none_on_failure(self):
         analyzer = self._make_analyzer()
@@ -2800,7 +2837,7 @@ class TestAnalyzerGenerateText:
                  side_effect=[(False, ["analysis_summary"]), (True, [])],
              ), \
              patch.object(analyzer, "_build_integrity_retry_prompt", return_value="retry prompt"), \
-             patch("src.analyzer.persist_llm_usage"):
+             patch("src.analyzer.persist_llm_usage") as persisted_usage:
             result = analyzer.analyze(
                 {"code": "600519", "stock_name": "贵州茅台"},
                 progress_callback=lambda progress, message: progress_updates.append((progress, message)),
@@ -2810,6 +2847,9 @@ class TestAnalyzerGenerateText:
         assert [progress for progress, _ in progress_updates] == [68, 93, 94, 95]
         assert "补全重试" in progress_updates[2][1]
         assert "解析 JSON" in progress_updates[3][1]
+        assert persisted_usage.call_count == 2
+        assert all(call.args[0]["total_tokens"] == 3 for call in persisted_usage.call_args_list)
+        assert [call.kwargs["attempt_kind"] for call in persisted_usage.call_args_list] == ["initial", "integrity_retry"]
 
     def test_analyze_persists_provider_usage_from_private_stream_hidden_usage_best_effort(self):
         analyzer = self._make_analyzer()
@@ -2873,7 +2913,9 @@ class TestAnalyzerGenerateText:
         assert usage_arg["transport"] == "litellm"
         assert usage_arg["message_count"] == 2
         assert json.loads(usage_arg["known_dynamic_marker_positions"]) == []
-        assert mock_usage.call_args.kwargs == {"call_type": "analysis", "stock_code": "600519"}
+        assert mock_usage.call_args.kwargs == {
+            "call_type": "analysis", "stock_code": "600519", "attempt_kind": "initial", "backend": "litellm",
+        }
 
     def test_analyze_records_marker_positions_from_real_prompt_format(self):
         analyzer = self._make_analyzer()
@@ -3026,6 +3068,7 @@ class TestAnalyzerGenerateText:
         import json as _json
         valid_json = _json.dumps({"sentiment_score": 70, "trend_prediction": "看多"})
         dispatch_calls = []
+        observe_response = MagicMock()
 
         def fake_dispatch(model, call_kwargs, **kwargs):
             dispatch_calls.append(model)
@@ -3044,12 +3087,16 @@ class TestAnalyzerGenerateText:
                 "test prompt",
                 {"max_tokens": 128, "temperature": 0.7},
                 response_validator=analyzer._validate_json_response,
+                audit_context={"model_response_observer": observe_response},
             )
 
         assert "primary" in dispatch_calls[0], "primary model should be tried first"
         assert len(dispatch_calls) == 2, "fallback model should be tried after primary JSON failure"
         assert "fallback" in model_used
         assert valid_json == text
+        assert [call.args[1] for call in observe_response.call_args_list] == dispatch_calls
+        assert observe_response.call_args_list[0].args[0].get("total_tokens", 0) == 0
+        assert observe_response.call_args_list[1].args[0]["total_tokens"] == 30
 
     def test_all_models_invalid_json_raises_all_models_failed_error(self):
         """When all models return non-JSON, _AllModelsFailedError is raised with last_response_text."""
@@ -3150,8 +3197,8 @@ class TestAnalyzerGenerateText:
         mock_fill.assert_called_once()
         assert "dashboard.core_conclusion.one_sentence" in mock_fill.call_args[0][1]
 
-        # persist_llm_usage was called with the last model and usage
-        mock_usage.assert_called_once()
+        # Both model turns consumed tokens even though they failed validation.
+        assert mock_usage.call_count == 2
         usage_args = mock_usage.call_args
         assert usage_args[0][0] == {"prompt_tokens": 10, "completion_tokens": 20, "total_tokens": 30}
         assert usage_args[0][1] == "provider/fallback-model"

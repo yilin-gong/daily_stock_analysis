@@ -59,6 +59,7 @@ from src.llm.local_cli_backend import (
     redact_diagnostic_text,
     resolve_local_cli_preset,
 )
+from src.storage import persist_llm_usage
 
 HealthStatus = str
 
@@ -399,6 +400,10 @@ class GenerationBackendStatusService:
             },
             response_validator=self._json_smoke_validator if request.mode == "json" else self._text_smoke_validator,
             audit_context={"call_type": "generation_backend_smoke", "backend": request.backend_id},
+        )
+        persist_llm_usage(
+            getattr(result, "usage", None), getattr(result, "model", None) or request.backend_id,
+            call_type="backend_smoke", attempt_kind="initial", backend=request.backend_id,
         )
         if request.mode == "json":
             self._json_smoke_validator(result.text)

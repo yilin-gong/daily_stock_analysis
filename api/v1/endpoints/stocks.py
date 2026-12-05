@@ -12,14 +12,18 @@
 """
 
 import logging
+from datetime import datetime, timedelta
 from typing import Optional
 import re
 
 from fastapi import APIRouter, File, HTTPException, Query, Request, UploadFile, Depends
 
-from api.deps import get_system_config_service
+from api.deps import get_config_dep, get_system_config_service
 
 from api.v1.schemas.stocks import (
+    AnalystPriceTargetsResponse,
+    EarningsCalendarLookup,
+    EarningsCalendarResponse,
     ExtractFromImageResponse,
     ExtractItem,
     KLineData,
@@ -29,6 +33,8 @@ from api.v1.schemas.stocks import (
 )
 from api.v1.schemas.history import WatchlistRequest, WatchlistResponse
 from api.v1.schemas.common import ErrorResponse
+from src.config import Config
+from src.core.trading_calendar import get_market_now
 from src.services.image_stock_extractor import (
     ALLOWED_MIME,
     MAX_SIZE_BYTES,
@@ -44,8 +50,11 @@ from src.services.stock_profile_service import InvalidStockProfileCode, StockPro
 from src.services.run_diagnostics import sanitize_diagnostic_text
 from src.services.stock_list_parser import split_stock_list
 from src.services.system_config_service import SystemConfigService
+from src.services.us_analyst_price_targets import get_us_analyst_price_targets
+from src.services.us_earnings_calendar import earnings_symbol, get_tracked_us_earnings, summarize_tracked_earnings
 from src.services.watchlist_quotes import WatchlistQuotesResponse, read_watchlist_quotes
 from data_provider.base import normalize_stock_code
+from data_provider.us_index_mapping import is_us_stock_code
 
 logger = logging.getLogger(__name__)
 
@@ -349,6 +358,44 @@ def get_watchlist_quotes(service: SystemConfigService = Depends(get_system_confi
     return read_watchlist_quotes(_read_watchlist_codes(service))
 
 
+@router.post("/earnings-calendar", response_model=EarningsCalendarResponse, summary="Filter upcoming US earnings")
+def lookup_earnings_calendar(
+    request: EarningsCalendarLookup,
+    config: Config = Depends(get_config_dep),
+) -> EarningsCalendarResponse:
+    """Read upcoming earnings observations and coalesce a bounded shared refresh."""
+    symbols = {symbol for code in request.stock_codes if is_us_stock_code(symbol := earnings_symbol(code))}
+    if not symbols:
+        return EarningsCalendarResponse(status="ready")
+
+    now = get_market_now("us")
+    start, end = now.date(), now.date() + timedelta(days=95)
+    evidence = get_tracked_us_earnings(sorted(symbols), config=config, now=now, end=end)
+    events, counts = summarize_tracked_earnings(evidence, symbols, start=start, end=end)
+    sources = {event["source"] for event in events}
+    resolved = sum(counts.get(status, 0) for status in ("confirmed_date", "confirmed_no_event", "not_applicable"))
+    status = "ready" if resolved == len(symbols) else "partial" if events or resolved else "unavailable"
+    if events and len(events) == counts.get("stale", 0) and resolved == 0:
+        status = "stale"
+    pending = bool(symbols & evidence.pending)
+    reason = "public_pending" if pending else next((reason for key, reason in (
+        ("stale", "cached_earnings_stale"),
+        ("provider_unavailable", "provider_unavailable"), ("unverified", "earnings_unverified"),
+        ("estimated_date", "unverified_earnings_date"),
+    ) if counts.get(key)), None)
+    return EarningsCalendarResponse(
+        source="mixed" if len(sources) > 1 else next(iter(sources), None),
+        status=status,
+        reason=reason,
+        fetched_at=evidence.fetched_at,
+        requested_symbol_count=len(symbols),
+        matched_symbol_count=len(events),
+        reason_counts=counts,
+        refresh_pending=pending,
+        events=events,
+    )
+
+
 @router.post(
     "/watchlist/add",
     response_model=WatchlistResponse,
@@ -449,6 +496,23 @@ def get_stock_profile(
             status_code=500,
             detail={"error": "internal_error", "message": "获取个股研究聚合档案失败"},
         )
+
+
+@router.get(
+    "/{stock_code}/analyst-price-targets",
+    response_model=AnalystPriceTargetsResponse,
+    responses={400: {"description": "股票代码无效", "model": ErrorResponse}},
+    summary="获取美股分析师共识目标价",
+    description="单独查询外部目标价缓存，缺失时异步刷新。目标价不属于已保存报告的历史行情。",
+)
+def get_analyst_price_targets(
+    stock_code: str,
+    config: Config = Depends(get_config_dep),
+) -> AnalystPriceTargetsResponse:
+    canonical = normalize_stock_code(stock_code).upper()
+    if not is_us_stock_code(canonical):
+        canonical = _validate_and_normalize_stock_code(stock_code)
+    return AnalystPriceTargetsResponse.model_validate(get_us_analyst_price_targets(canonical, config=config))
 
 
 @router.get(

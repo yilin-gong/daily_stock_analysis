@@ -5,9 +5,11 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from collections.abc import Mapping
 from datetime import datetime
 from typing import Any, Dict, List, Optional
+from urllib.parse import urlsplit
 
 from src.analysis_context_pack_prompt import (
     SENSITIVE_MARKERS,
@@ -17,11 +19,21 @@ from src.analysis_context_pack_prompt import (
 )
 from src.market_phase_summary import MARKET_PHASE_SUMMARY_KEY
 from src.schemas.analysis_context_pack import ContextFieldStatus
+from src.services.us_volume_profile_evidence import is_valid_us_volume_profile
 
 
 ANALYSIS_CONTEXT_PACK_OVERVIEW_KEY = "analysis_context_pack_overview"
 _ALL_STATUSES = tuple(status.value for status in ContextFieldStatus)
 _DATA_QUALITY_BLOCK_KEYS = {"quote", "daily_bars", "technical", "news", "fundamentals", "chip"}
+HISTORICAL_PROVENANCE_WARNING = "historical_provenance_incomplete"
+US_VOLUME_PROFILE_USED_KEY = "us_volume_profile_used_in_analysis"
+_US_VOLUME_PROFILE_REASONS = {"unsupported_symbol", "provider_unavailable", "no_regular_session_data", "temporarily_busy"}
+_LEGACY_SOURCE_NAMES = {"fallback", "unknown", "storage.get_analysis_context"}
+_LEGACY_US_QUOTE_PROVIDERS = {
+    "yfinancefetcher": "yfinance",
+    "finnhubfetcher": "finnhub",
+    "alphavantagefetcher": "alphavantage",
+}
 logger = logging.getLogger(__name__)
 
 
@@ -92,7 +104,9 @@ def render_analysis_context_pack_overview(
         return None
 
 
-def extract_analysis_context_pack_overview(context_snapshot: Any) -> Optional[Dict[str, Any]]:
+def extract_analysis_context_pack_overview(
+    context_snapshot: Any, *, restore_historical_provenance: bool = False
+) -> Optional[Dict[str, Any]]:
     """Extract the persisted public overview from a context snapshot."""
     snapshot = _as_mapping(context_snapshot)
     if not snapshot:
@@ -100,7 +114,211 @@ def extract_analysis_context_pack_overview(context_snapshot: Any) -> Optional[Di
     overview = snapshot.get(ANALYSIS_CONTEXT_PACK_OVERVIEW_KEY)
     if not isinstance(overview, Mapping):
         return None
-    return _sanitize_persisted_overview(overview)
+    sanitized = _sanitize_persisted_overview(overview)
+    if sanitized is not None and restore_historical_provenance:
+        _restore_recorded_provenance(sanitized, snapshot)
+    return sanitized
+
+
+def _recorded_provider(value: Any) -> Optional[str]:
+    if not isinstance(value, str):
+        return None
+    source = value.strip()
+    if not re.fullmatch(r"[\w][\w .-]{0,79}", source) or source.casefold() in _LEGACY_SOURCE_NAMES:
+        return None
+    visible = _safe_text(source)
+    return visible if visible != "[REDACTED]" else None
+
+
+def _legacy_quote_provider(snapshot: Mapping[str, Any], quote: Mapping[str, Any], code: str) -> Optional[str]:
+    if str(quote.get("code") or "").casefold() != code.casefold():
+        return None
+    diagnostics = _as_mapping(snapshot.get("diagnostics")) or {}
+    if str(diagnostics.get("stock_code") or "").casefold() != code.casefold():
+        return None
+    runs = diagnostics.get("provider_runs")
+    if not isinstance(runs, list):
+        return None
+    successful = [
+        run for run in runs
+        if isinstance(run, Mapping)
+        and run.get("data_type") == "realtime_quote"
+        and run.get("operation") == "get_realtime_quote"
+        and run.get("success") is True
+    ]
+    if len(successful) != 1:
+        return None
+    return _LEGACY_US_QUOTE_PROVIDERS.get(str(successful[0].get("provider") or "").casefold())
+
+
+def _snapshot_news_sources(snapshot: Mapping[str, Any], enhanced: Mapping[str, Any], code: str) -> list[str]:
+    channels = {"Codex 网页新闻": "Codex Web", "本地资讯证据池": "Local intelligence"}
+    sources: dict[str, None] = {}
+    for content in (snapshot.get("news_retrieval_content"), snapshot.get("news_content"), enhanced.get("news_context")):
+        if not isinstance(content, str):
+            continue
+        evidence_channel = None
+        evidence_row = False
+        search_provider = None
+        for line in content.splitlines():
+            if line.startswith("## "):
+                header = re.fullmatch(r"## (Codex 网页新闻|本地资讯证据池)（.+/([^/]+)）", line)
+                evidence_channel = channels[header[1]] if header and header[2].casefold() == code.casefold() else None
+                evidence_row = False
+                search_provider = None
+            elif line.startswith(("📰 最新消息 ", "📋 公司公告 ", "📈 机构分析 ", "⚠️ 风险排查 ", "📊 业绩预期 ", "🏭 行业分析 ")):
+                provider = re.search(r" \(来源: ([^\n()]+)\):$", line)
+                search_provider = _recorded_provider(provider[1]) if provider else None
+                evidence_channel = None
+            elif search_provider and re.match(r"^  1\. \S", line):
+                sources[search_provider] = None
+                search_provider = None
+            elif evidence_channel and re.match(r"^[1-9][0-9]*\. \S", line):
+                evidence_row = evidence_channel != "Codex Web" or "（Codex Web · " in line
+            elif evidence_row and evidence_channel and line.startswith("   来源："):
+                try:
+                    url = urlsplit(line.removeprefix("   来源：").strip())
+                    valid = url.scheme in {"http", "https"} and url.hostname and url.username is None
+                except ValueError:
+                    valid = False
+                if valid:
+                    sources[evidence_channel] = None
+                    evidence_channel = None
+    return list(sources)
+
+
+def recorded_us_volume_profile(snapshot: Mapping[str, Any], stock_code: str) -> dict[str, Any]:
+    """Read persisted minute-volume provenance without turning an appendix into model input."""
+    profile = _as_mapping(snapshot.get("us_volume_profile")) or {}
+    if is_valid_us_volume_profile(profile, stock_code):
+        used = snapshot.get(US_VOLUME_PROFILE_USED_KEY)
+        return {
+            "source": profile["source"],
+            "timestamp": profile["window_end"],
+            "retrieved_at": _public_timestamps({"fetched_at": profile.get("retrieved_at")}).get("fetched_at"),
+            "bar_count": profile["bar_count"],
+            "used_in_analysis": used if isinstance(used, bool) else None,
+        }
+    reason = profile.get("reason")
+    if profile.get("status") == "unavailable" and isinstance(reason, str) and reason in _US_VOLUME_PROFILE_REASONS:
+        saved_code = str(profile.get("stock_code") or "").upper().removesuffix(".US").replace("-", ".").replace("_", ".")
+        report_code = stock_code.upper().removesuffix(".US").replace("-", ".").replace("_", ".")
+        if saved_code and saved_code == report_code:
+            return {"reason": reason, "used_in_analysis": False if snapshot.get(US_VOLUME_PROFILE_USED_KEY) is False else None}
+    return {}
+
+
+def reconcile_us_volume_profile_overview(overview: Dict[str, Any], profile: Mapping[str, Any]) -> None:
+    """Use proven input for the input summary and preserve legacy block status otherwise."""
+    chip = next((block for block in overview["blocks"] if block["key"] == "chip"), None)
+    if profile.get("used_in_analysis") is True:
+        if chip is None:
+            chip = {"key": "chip", "label": "chip", "warnings": [], "missing_reasons": []}
+            overview["blocks"].append(chip)
+        changed_status = chip.get("status") != "estimated"
+        chip.update(status="estimated", source=profile["source"], timestamp=profile["timestamp"], missing_reasons=[])
+        chip.setdefault("provider_timestamp", profile["timestamp"])
+        if profile.get("retrieved_at"):
+            chip.setdefault("fetched_at", profile["retrieved_at"])
+        chip["warnings"] = [warning for warning in chip["warnings"]
+                            if warning not in {"chip_not_supported", "us_volume_profile_saved_only"}]
+        if changed_status:
+            _recount_overview(overview)
+    elif chip and chip["status"] in {"missing", "not_supported", "fetch_failed"}:
+        if profile.get("source") and "us_volume_profile_saved_only" not in chip["warnings"]:
+            chip["warnings"].append("us_volume_profile_saved_only")
+        reason = profile.get("reason")
+        if reason:
+            code = f"us_volume_profile_{reason}"
+            if code not in chip["missing_reasons"] and reason not in chip["missing_reasons"]:
+                chip["missing_reasons"] = [code, *chip["missing_reasons"]][:3]
+
+
+def _recount_overview(overview: Dict[str, Any]) -> None:
+    for status in overview["counts"]:
+        overview["counts"][status] = sum(block["status"] == status for block in overview["blocks"])
+    # A stored score cannot describe a changed set of block statuses.
+    overview.pop("data_quality", None)
+
+
+def _restore_recorded_provenance(overview: Dict[str, Any], snapshot: Mapping[str, Any]) -> None:
+    """Fill public sources from the report's own evidence, without fetching current data."""
+    blocks = {block["key"]: block for block in overview["blocks"]}
+    enhanced = _as_mapping(snapshot.get("enhanced_context")) or {}
+    subject = overview["subject"]
+    quote = _as_mapping(snapshot.get("realtime_quote_raw")) or _as_mapping(enhanced.get("realtime")) or {}
+    quote_block = blocks.get("quote")
+    quote_provider = _recorded_provider(quote.get("source"))
+    is_us = str(subject.get("market") or "").casefold() == "us"
+    historical = False
+    corrected_status = False
+
+    if quote_block and quote_block["status"] not in {"missing", "not_supported", "fetch_failed"}:
+        legacy_quote = is_us and str(quote.get("source") or "").casefold() == "fallback"
+        if not quote_provider and legacy_quote:
+            quote_provider = _legacy_quote_provider(snapshot, quote, subject["code"])
+        if not _recorded_provider(quote_block["source"]):
+            quote_block["source"] = quote_provider
+            historical = legacy_quote or bool(quote_provider)
+        for key, value in _public_timestamps(quote).items():
+            if key not in quote_block:
+                quote_block[key] = value
+                historical = True
+        price = quote.get("price")
+        if (
+            legacy_quote
+            and quote_block["status"] == "fallback"
+            and "realtime_provider_fallback" in quote_block["warnings"]
+            and not (quote.get("fallback_from") or quote.get("fallbackFrom"))
+            and isinstance(price, (int, float)) and not isinstance(price, bool)
+            and 0 < price < float("inf")
+        ):
+            # Older US fetchers used "fallback" as a provider name even on success.
+            quote_block["status"] = "partial"
+            quote_block["warnings"] = [
+                "historical_quote_origin_incomplete" if warning == "realtime_provider_fallback" else warning
+                for warning in quote_block["warnings"]
+            ]
+            historical = corrected_status = True
+
+    daily = blocks.get("daily_bars")
+    if (
+        daily and daily["status"] in {"available", "partial"}
+        and (not daily["source"] or daily["source"].casefold() in _LEGACY_SOURCE_NAMES)
+    ):
+        daily_context = _as_mapping(enhanced.get("analysis_context")) or enhanced
+        sources = {}
+        for key in ("today", "yesterday"):
+            bar = _as_mapping(daily_context.get(key)) or {}
+            provider = _recorded_provider(bar.get("data_source") or bar.get("dataSource"))
+            if provider and bar.get("close") is not None:
+                sources[provider] = None
+        historical |= bool(sources) or daily["source"] == "storage.get_analysis_context"
+        daily["source"] = " + ".join(sources) or None
+
+    technical = blocks.get("technical")
+    if technical and not technical["source"] and "intraday_realtime_overlay" in technical["warnings"]:
+        today = _as_mapping(enhanced.get("today")) or {}
+        marker = today.get("data_source") or today.get("dataSource")
+        if quote_provider and isinstance(marker, str) and marker in {f"realtime:{quote_provider}", "realtime:fallback"}:
+            if marker != "realtime:fallback" or str(quote.get("source") or "").casefold() == "fallback":
+                technical["source"] = f"realtime:{quote_provider}"
+                historical = True
+
+    if is_us:
+        reconcile_us_volume_profile_overview(overview, recorded_us_volume_profile(snapshot, subject["code"]))
+
+    news = blocks.get("news")
+    if news and news["status"] == "available" and not news["source"]:
+        sources = _snapshot_news_sources(snapshot, enhanced, subject["code"])
+        if sources:
+            news["source"] = " + ".join(sources)
+            historical = True
+
+    if corrected_status:
+        _recount_overview(overview)
+    if historical and HISTORICAL_PROVENANCE_WARNING not in overview["warnings"]:
+        overview["warnings"].append(HISTORICAL_PROVENANCE_WARNING)
 
 
 def sanitize_context_snapshot_for_api(context_snapshot: Any) -> Any:
@@ -111,6 +329,7 @@ def sanitize_context_snapshot_for_api(context_snapshot: Any) -> Any:
         sanitized.pop(ANALYSIS_CONTEXT_PACK_OVERVIEW_KEY, None)
         sanitized.pop(MARKET_PHASE_SUMMARY_KEY, None)
         sanitized.pop("daily_market_context_summary", None)
+        sanitized.pop("technical_chart_snapshot", None)
         sanitized.pop("portfolio_context", None)
         enhanced_context = sanitized.get("enhanced_context")
         if isinstance(enhanced_context, Mapping):
