@@ -14,6 +14,7 @@ from zoneinfo import ZoneInfo
 import requests
 
 from data_provider.us_index_mapping import is_us_stock_code
+from src.search_service import scheduled_news_search_only
 from src.services.report_news_evidence import FINNHUB_NEWS_SECTION, normalize_report_news_url, public_report_news_url
 from src.services.run_diagnostics import record_provider_run
 
@@ -167,6 +168,8 @@ def _fetch_with_cache(
 
 def get_finnhub_company_news_context(config, *, code: str, market: str) -> str | None:
     """Return dated original links for this report. Failures leave other news available."""
+    if scheduled_news_search_only():
+        return None
     api_key = (getattr(config, "finnhub_api_key", None) or "").strip()
     display_code = code.strip().upper()
     symbol = _symbol(display_code)

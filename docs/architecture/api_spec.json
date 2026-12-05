@@ -419,7 +419,7 @@
         "tags": [
           "History"
         ],
-        "summary": "获取报告生成时点的日线与技术指标",
+        "summary": "获取报告生成时点的 K 线与技术指标",
         "operationId": "get_history_technical_chart_api_v1_history__record_id__technical_chart_get",
         "parameters": [
           {
@@ -445,6 +445,22 @@
               "default": 60,
               "title": "Limit"
             }
+          },
+          {
+            "name": "interval",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "enum": [
+                "1d",
+                "1h"
+              ],
+              "type": "string",
+              "description": "日线 1d 或常规交易时段小时线 1h",
+              "default": "1d",
+              "title": "Interval"
+            },
+            "description": "日线 1d 或常规交易时段小时线 1h"
           }
         ],
         "responses": {
@@ -3571,6 +3587,27 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/stocks/watchlist/quotes": {
+      "get": {
+        "tags": [
+          "Stocks"
+        ],
+        "summary": "获取自选美股行情快照",
+        "operationId": "get_watchlist_quotes_api_v1_stocks_watchlist_quotes_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WatchlistQuotesResponse"
                 }
               }
             }
@@ -10880,6 +10917,18 @@
               }
             ],
             "description": "美股分时成交量分布估算"
+          },
+          "stock_move_explanation": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/StockMoveExplanation"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "本次报告的可核实价格变动与关联消息"
           }
         },
         "type": "object",
@@ -12127,6 +12176,15 @@
             ],
             "title": "Market"
           },
+          "interval": {
+            "type": "string",
+            "enum": [
+              "1d",
+              "1h"
+            ],
+            "title": "Interval",
+            "default": "1d"
+          },
           "report_at": {
             "anyOf": [
               {
@@ -12150,6 +12208,44 @@
               }
             ],
             "title": "As Of Session"
+          },
+          "as_of_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "As Of At",
+            "description": "End of the latest eligible hourly bar"
+          },
+          "session_timezone": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Session Timezone",
+            "description": "IANA timezone of the hourly market session"
+          },
+          "provider_fetched_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Provider Fetched At",
+            "description": "When the hourly provider data was retrieved"
           },
           "status": {
             "type": "string",
@@ -12264,6 +12360,44 @@
             "type": "string",
             "format": "date",
             "title": "Date"
+          },
+          "timestamp": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Timestamp",
+            "description": "Start of the hourly regular-session bar"
+          },
+          "ended_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ended At",
+            "description": "End of the hourly regular-session bar"
+          },
+          "shortened": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Shortened",
+            "description": "Regular-session interval shorter than one hour"
           },
           "open": {
             "type": "number",
@@ -12542,6 +12676,19 @@
             "type": "string",
             "format": "date",
             "title": "Date"
+          },
+          "timestamp": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Timestamp",
+            "description": "Start of the matching hourly bar"
           },
           "squeeze_state": {
             "anyOf": [
@@ -14740,6 +14887,556 @@
         ],
         "title": "HomeKeyDates",
         "type": "object"
+      },
+      "StockMoveCatalyst": {
+        "properties": {
+          "title": {
+            "title": "Title",
+            "type": "string"
+          },
+          "url": {
+            "title": "Url",
+            "type": "string"
+          },
+          "publisher": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Publisher"
+          },
+          "published_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Published At"
+          },
+          "relationship": {
+            "enum": [
+              "issuer_event",
+              "related_issuer_coverage",
+              "reported_explanation"
+            ],
+            "title": "Relationship",
+            "type": "string"
+          },
+          "reported_factor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Reported Factor"
+          }
+        },
+        "required": [
+          "title",
+          "url",
+          "relationship"
+        ],
+        "title": "StockMoveCatalyst",
+        "type": "object"
+      },
+      "StockMoveComparison": {
+        "properties": {
+          "kind": {
+            "enum": [
+              "benchmark",
+              "sector"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "symbol": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Symbol"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "session_date": {
+            "format": "date",
+            "title": "Session Date",
+            "type": "string"
+          },
+          "change_pct": {
+            "title": "Change Pct",
+            "type": "number"
+          },
+          "relative_change_pct": {
+            "title": "Relative Change Pct",
+            "type": "number"
+          },
+          "relationship": {
+            "enum": [
+              "same_direction",
+              "opposite_direction",
+              "flat"
+            ],
+            "title": "Relationship",
+            "type": "string"
+          },
+          "source": {
+            "title": "Source",
+            "type": "string"
+          },
+          "source_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Source Url"
+          }
+        },
+        "required": [
+          "kind",
+          "name",
+          "session_date",
+          "change_pct",
+          "relative_change_pct",
+          "relationship",
+          "source"
+        ],
+        "title": "StockMoveComparison",
+        "type": "object"
+      },
+      "StockMoveRationale": {
+        "properties": {
+          "kind": {
+            "enum": [
+              "publisher_attribution",
+              "issuer_event",
+              "co_movement",
+              "unknown"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "text": {
+            "title": "Text",
+            "type": "string"
+          },
+          "source_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Source Url"
+          }
+        },
+        "required": [
+          "kind",
+          "text"
+        ],
+        "title": "StockMoveRationale",
+        "type": "object"
+      },
+      "StockMoveExplanation": {
+        "properties": {
+          "stock_code": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Stock Code"
+          },
+          "status": {
+            "enum": [
+              "available",
+              "unavailable"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "enum": [
+                  "missing_market_session",
+                  "missing_comparable_prices"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Reason"
+          },
+          "market": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Market"
+          },
+          "phase": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Phase"
+          },
+          "session_date": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Session Date"
+          },
+          "previous_session_date": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Previous Session Date"
+          },
+          "observed_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Observed At"
+          },
+          "direction": {
+            "anyOf": [
+              {
+                "enum": [
+                  "up",
+                  "down",
+                  "flat"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Direction"
+          },
+          "change_pct": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Change Pct"
+          },
+          "price": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Price"
+          },
+          "previous_close": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Previous Close"
+          },
+          "currency": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Currency"
+          },
+          "basis": {
+            "anyOf": [
+              {
+                "enum": [
+                  "completed_daily_close",
+                  "session_quote"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Basis"
+          },
+          "price_basis": {
+            "anyOf": [
+              {
+                "enum": [
+                  "unadjusted",
+                  "provider_adjusted",
+                  "split_dividend_adjusted"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Price Basis"
+          },
+          "source": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Source"
+          },
+          "explanation": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/StockMoveRationale"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "catalysts": {
+            "items": {
+              "$ref": "#/components/schemas/StockMoveCatalyst"
+            },
+            "title": "Catalysts",
+            "type": "array"
+          },
+          "comparisons": {
+            "items": {
+              "$ref": "#/components/schemas/StockMoveComparison"
+            },
+            "title": "Comparisons",
+            "type": "array"
+          }
+        },
+        "required": [
+          "status"
+        ],
+        "title": "StockMoveExplanation",
+        "type": "object"
+      },
+      "WatchlistQuote": {
+        "properties": {
+          "stock_code": {
+            "type": "string",
+            "title": "Stock Code"
+          },
+          "current_price": {
+            "type": "number",
+            "title": "Current Price"
+          },
+          "change_percent": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Change Percent"
+          },
+          "fetched_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Fetched At"
+          },
+          "provider_timestamp": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Provider Timestamp"
+          },
+          "provider_date": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Provider Date"
+          },
+          "stale": {
+            "type": "boolean",
+            "title": "Stale"
+          }
+        },
+        "type": "object",
+        "required": [
+          "stock_code",
+          "current_price",
+          "fetched_at",
+          "stale"
+        ],
+        "title": "WatchlistQuote"
+      },
+      "WatchlistQuotesResponse": {
+        "properties": {
+          "market_state": {
+            "type": "string",
+            "enum": [
+              "open",
+              "closed",
+              "unknown"
+            ],
+            "title": "Market State"
+          },
+          "updated_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Updated At"
+          },
+          "next_refresh_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Refresh At"
+          },
+          "hourly_analysis_enabled": {
+            "type": "boolean",
+            "title": "Hourly Analysis Enabled",
+            "default": false
+          },
+          "after_close_review_delay_minutes": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "After Close Review Delay Minutes"
+          },
+          "quotes": {
+            "items": {
+              "$ref": "#/components/schemas/WatchlistQuote"
+            },
+            "type": "array",
+            "title": "Quotes"
+          }
+        },
+        "type": "object",
+        "required": [
+          "market_state",
+          "quotes"
+        ],
+        "title": "WatchlistQuotesResponse"
       }
     },
     "securitySchemes": {

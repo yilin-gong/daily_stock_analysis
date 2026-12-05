@@ -5,9 +5,15 @@ from pathlib import Path
 
 
 _NEWS_MERGE = '''\
+        yahoo_context = None
+        if scheduled_news_search_only() and not (has_ticker_news or symbol_links):
+            yahoo_context = get_yahoo_issuer_news_context(
+                self.config, code=code, stock_name=stock_name, market=market,
+            )
         return combine_report_news_context(
             (finnhub_context, "Finnhub"),
             (saved_context, "Local intelligence"),
+            (yahoo_context, "Yahoo Finance RSS"),
         )
 '''
 
@@ -19,10 +25,19 @@ _CODEX_FALLBACK = '''\
             web_context = get_report_news_context(
                 self.config, code=code, market=market, stock_name=stock_name, saved_context=saved_context,
             )
+        yahoo_context = None
+        if (
+            scheduled_news_search_only() and not (has_ticker_news or symbol_links)
+            and not report_news_context_for_analysis(web_context)
+        ):
+            yahoo_context = get_yahoo_issuer_news_context(
+                self.config, code=code, stock_name=stock_name, market=market,
+            )
         return combine_report_news_context(
             (finnhub_context, "Finnhub"),
             (saved_context, "Local intelligence"),
             (web_context, "Codex Web"),
+            (yahoo_context, "Yahoo Finance RSS"),
         )
 '''
 
@@ -41,16 +56,27 @@ _LEGACY_NEWS_PRIORITY = '''\
             )
             web_context = None
             finnhub_context = None
+            yahoo_context = None
             intel_results = None
             if not symbol_links:
                 web_context = get_report_news_context(
                     self.config, code=code, market=market, stock_name=stock_name, saved_context=saved_context,
                 )
                 if not report_news_context_for_analysis(web_context):
-                    finnhub_context = get_finnhub_company_news_context(self.config, code=code, market=market)
+                    if scheduled_news_search_only():
+                        yahoo_context = get_yahoo_issuer_news_context(
+                            self.config, code=code, stock_name=stock_name, market=market,
+                        )
+                        if not yahoo_context and search_available:
+                            public = self.search_service.search_stock_news(
+                                symbol, stock_name, max_results=3, _after_codex=True,
+                            )
+                            intel_results = {"latest_news": public}
+                    else:
+                        finnhub_context = get_finnhub_company_news_context(self.config, code=code, market=market)
                 # A screened opened link still gives the reader a source to
                 # inspect, so it can save credits without entering the prompt.
-                if not (web_context or finnhub_context) and search_available:
+                if not scheduled_news_search_only() and not (web_context or finnhub_context) and search_available:
                     fallback = self.search_service.search_report_tavily_fallback(symbol, stock_name)
                     if fallback is not None:
                         intel_results = {"latest_news": fallback}
@@ -58,6 +84,7 @@ _LEGACY_NEWS_PRIORITY = '''\
                 (finnhub_context, "Finnhub"),
                 (saved_context, "Local intelligence"),
                 (web_context, "Codex Web"),
+                (yahoo_context, "Yahoo Finance RSS"),
             )
             return intel_results, context, sources
 '''

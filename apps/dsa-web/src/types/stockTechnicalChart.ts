@@ -1,9 +1,14 @@
+export type StockTechnicalInterval = '1d' | '1h';
+
 export type StockTechnicalChartLoadPhase = 'loading' | 'error' | 'ready';
 
 type TrendDirection = 'bullish' | 'bearish';
 
 export interface StockTechnicalBar {
   date: string;
+  timestamp?: string | null;
+  endedAt?: string | null;
+  shortened?: boolean | null;
   open: number;
   high: number;
   low: number;
@@ -30,6 +35,7 @@ export interface StockTechnicalBar {
 
 export interface StockTechnicalMomentumPoint {
   date: string;
+  timestamp?: string | null;
   squeezeState: 'on' | 'off' | 'neutral' | null;
   squeezeReleased: boolean | null;
   momentum: number | null;
@@ -54,6 +60,10 @@ export interface StockTechnicalChartData {
   stockCode: string;
   market: string | null;
   reportAt: string | null;
+  interval?: StockTechnicalInterval;
+  asOfAt?: string | null;
+  sessionTimezone?: string | null;
+  providerFetchedAt?: string | null;
   asOfSession: string | null;
   status: 'available' | 'partial' | 'unavailable';
   reason: string | null;

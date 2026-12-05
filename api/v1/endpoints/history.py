@@ -29,6 +29,7 @@ from api.v1.schemas.history import (
     ReportStrategy,
     ReportDetails,
     ReportTechnicalChart,
+    ReportTechnicalChartInterval,
     MarkdownReportResponse,
     RunDiagnosticSummaryResponse,
     StockBarItem,
@@ -49,6 +50,7 @@ from src.services.report_technical_chart import (
     DEFAULT_VISIBLE_BARS, MAX_VISIBLE_BARS, MIN_VISIBLE_BARS, load_report_technical_chart,
 )
 from src.services.analysis_service import asset_type_from_canonical_code
+from src.services.stock_move_report import historical_report_move
 from src.schemas.decision_action import build_action_fields
 from src.utils.data_processing import (
     normalize_model_used,
@@ -679,6 +681,10 @@ def get_history_detail(
             sector_rankings=extracted_boards.get("sector_rankings"),
             concept_rankings=extracted_boards.get("concept_rankings"),
             market_structure=market_structure,
+            stock_move_explanation=historical_report_move(
+                code=meta.stock_code, name=meta.stock_name or meta.stock_code, context_snapshot=context_snapshot,
+                news_content=result.get("news_content"), raw_result=raw_result,
+            ),
         )
         
         return AnalysisReport(
@@ -705,14 +711,15 @@ def get_history_detail(
     "/{record_id}/technical-chart",
     response_model=ReportTechnicalChart,
     responses={404: {"description": "报告不存在", "model": ErrorResponse}},
-    summary="获取报告生成时点的日线与技术指标",
+    summary="获取报告生成时点的 K 线与技术指标",
 )
 def get_history_technical_chart(
     record_id: int = Path(..., gt=0, description="已保存报告的数值主键"),
     limit: int = Query(DEFAULT_VISIBLE_BARS, ge=MIN_VISIBLE_BARS, le=MAX_VISIBLE_BARS),
+    interval: ReportTechnicalChartInterval = Query("1d", description="日线 1d 或常规交易时段小时线 1h"),
     db_manager: DatabaseManager = Depends(get_database_manager),
 ) -> ReportTechnicalChart:
-    payload = load_report_technical_chart(db_manager, record_id, limit=limit)
+    payload = load_report_technical_chart(db_manager, record_id, limit=limit, interval=interval)
     if payload is None:
         raise HTTPException(status_code=404, detail={"error": "not_found", "message": "未找到该分析报告"})
     return ReportTechnicalChart.model_validate(payload)

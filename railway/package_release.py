@@ -34,6 +34,7 @@ WATCHLIST_SOURCES = {
 }
 REPAIR_SOURCES = (
     "THIRD_PARTY_NOTICES.md",
+    "main.py",
     "api/v1/endpoints/agent.py",
     "api/v1/endpoints/alerts.py",
     "api/v1/endpoints/analysis.py",
@@ -69,6 +70,7 @@ REPAIR_SOURCES = (
     "src/agent/llm_adapter.py",
     "src/agent/memory.py",
     "src/agent/news_evidence.py",
+    "src/agent/litellm_route_resolution.py",
     "src/agent/orchestrator.py",
     "src/agent/research.py",
     "src/agent/runner.py",
@@ -128,15 +130,21 @@ REPAIR_SOURCES = (
     "src/services/portfolio_service.py",
     "src/services/portfolio_signal_service.py",
     "src/services/report_chart_price_cache.py",
+    "src/services/report_hourly_chart.py",
     "src/services/report_momentum_indicators.py",
     "src/services/report_news_evidence.py",
+    "src/services/report_renderer.py",
     "src/services/report_technical_chart.py",
     "src/services/run_diagnostics.py",
     "src/services/run_flow.py",
     "src/services/runtime_scheduler.py",
+    "src/services/us_session_scheduler.py",
     "src/services/screening_scorecard.py",
     "src/services/screening_scorecard_prices.py",
     "src/services/stock_daily_window_resolver.py",
+    "src/services/stock_move_comparisons.py",
+    "src/services/stock_move_explanation.py",
+    "src/services/stock_move_report.py",
     "src/services/stock_profile_service.py",
     "src/services/system_config_service.py",
     "src/services/tavily_daily_budget.py",
@@ -154,7 +162,9 @@ REPAIR_SOURCES = (
     "src/services/us_volume_profile.py",
     "src/services/us_volume_profile_evidence.py",
     "src/services/volume_supertrend.py",
+    "src/services/yahoo_issuer_news.py",
     "src/storage.py",
+    "templates/report_markdown.j2",
 )
 
 

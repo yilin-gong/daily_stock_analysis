@@ -136,6 +136,7 @@ export function HomeKeyDates({ section, language, hasError, canRecheckPending, r
         {coverage.length ? <details className={styles.coverage} data-testid="home-key-date-coverage">
           <summary>{copy.coverage}<ChevronDown size={14} aria-hidden="true" /></summary>
           <p className={styles.status}>{copy.coverageNotes}</p>
+          <p className={styles.status}>{copy.coverageCadence}</p>
           <ul className={styles.keyDateCoverage}>{coverage.map(({ source, status, reason, refreshPending }) => {
             if (!Object.hasOwn(copy.coverageNames, source) || !Object.hasOwn(copy.coverageStatus, status)) return null;
             const why = reason && Object.hasOwn(copy.coverageReasons, reason) ? copy.coverageReasons[reason as keyof typeof copy.coverageReasons] : null;

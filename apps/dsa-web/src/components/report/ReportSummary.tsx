@@ -8,6 +8,7 @@ import { ReportDiagnostics } from './ReportDiagnostics';
 import { AnalysisContextSummary } from './AnalysisContextSummary';
 import { MarketReviewReportView } from './MarketReviewReportView';
 import { ReportAnalystTargets } from './ReportAnalystTargets';
+import { ReportPriceMove } from './ReportPriceMove';
 import { ReportUsVolumeProfile } from './ReportUsVolumeProfile';
 import { getReportText, normalizeReportLanguage } from '../../utils/reportLanguage';
 
@@ -77,6 +78,10 @@ export const ReportSummary: React.FC<ReportSummaryProps> = ({
         isHistory={isHistory}
         watchlist={watchlist}
       />
+
+      {isUsStockReport && details?.stockMoveExplanation ? (
+        <ReportPriceMove move={details.stockMoveExplanation} stockCode={meta.stockCode} language={reportLanguage} />
+      ) : null}
 
       {isUsStockReport ? (
         <ReportAnalystTargets key={meta.stockCode} symbol={meta.stockCode} language={reportLanguage} />

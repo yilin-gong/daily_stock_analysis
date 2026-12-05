@@ -64,6 +64,7 @@ from src.schemas.decision_action import (
 from bot.models import BotMessage
 from src.utils.sanitize import sanitize_diagnostic_text
 from src.formatters import strip_hidden_markdown_metadata
+from src.services.stock_move_report import format_report_move
 from src.utils.data_processing import (
     signal_attribution_has_content,
     signal_attribution_weight_items,
@@ -985,6 +986,8 @@ class NotificationService(
                     "",
                 ])
                 self._append_market_snapshot(report_lines, result)
+                if stock_move := format_report_move(getattr(result, "stock_move_explanation", None), report_language):
+                    report_lines.extend([stock_move, ""])
 
                 # 核心看点
                 if hasattr(result, 'key_points') and result.key_points:
@@ -1417,6 +1420,8 @@ class NotificationService(
                     ])
 
                 self._append_market_snapshot(report_lines, result)
+                if stock_move := format_report_move(getattr(result, "stock_move_explanation", None), report_language):
+                    report_lines.extend([stock_move, ""])
 
                 # ========== 数据透视 ==========
                 data_persp = dashboard.get('data_perspective', {}) if dashboard else {}
@@ -1993,6 +1998,8 @@ class NotificationService(
             lines.extend([excerpt, ""])
 
         self._append_market_snapshot(lines, result)
+        if stock_move := format_report_move(getattr(result, "stock_move_explanation", None), report_language):
+            lines.extend([stock_move, ""])
 
         # 核心决策（一句话）
         one_sentence = core.get('one_sentence', result.analysis_summary) if core else result.analysis_summary

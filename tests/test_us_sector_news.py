@@ -4,6 +4,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime
 from threading import Event
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 
@@ -111,7 +112,8 @@ def test_native_metadata_is_optional_and_prices_must_match_the_session(monkeypat
     markdown = news.format_us_sector_snapshot(result, "en")
     assert "2026-11-27" in markdown and "2026-11-25" in markdown
     assert "[Alpaca SIP](<https://docs.alpaca.markets/reference/stockbars>)" in markdown
-    assert "Missing ETF prices for STL, OLD." in markdown
+    assert "Prices: 1/11" in markdown and "Missing ETF prices" in markdown
+    assert "STL" not in markdown and "OLD" not in markdown
     assert "-3.60%" not in markdown and "-8.90%" not in markdown
     assert "Contemporaneous coverage" in markdown and "2026-11-27 13:25 EST" in markdown
 
@@ -256,6 +258,25 @@ def test_no_native_cost_without_configuration_or_if_free_evidence_already_explai
     monkeypatch.setattr(news, "_get_native_provider", lambda: SimpleNamespace(is_available=True, search=never_search))
     news._refresh_native_coverage(snapshot, day)
     assert news._read_native_day(day) == (None, [])
+
+
+def test_grouped_codex_covers_unexplained_sectors_even_when_one_free_source_has_a_driver(monkeypatch):
+    from src.services.us_sector_snapshot import _SECTORS
+
+    snapshot = _snapshot(*(_row(sector, symbol, index - 5) for index, (sector, _, symbol, _, _) in enumerate(_SECTORS)))
+    day = snapshot["as_of_date"]
+    free = _article("Tech stocks climb due to stronger chip earnings", "free-tech", "2026-11-27T12:45:00-05:00")
+    monkeypatch.setattr(news, "_feed_articles", (free,))
+    monkeypatch.setattr(news, "_load_saved_news", lambda *args: ())
+    search = Mock(side_effect=lambda query, **_: SearchResponse(query, [], "codex_web"))
+    monkeypatch.setattr(news, "_get_native_provider", lambda: SimpleNamespace(is_available=True, search=search))
+
+    news._refresh_native_coverage(snapshot, day)
+    news._refresh_native_coverage(snapshot, day)
+    search.assert_called_once()
+    query = search.call_args.args[0]
+    assert "XLK" not in query
+    assert all(symbol in query for _, _, symbol, _, _ in _SECTORS if symbol != "XLK")
 
 
 def test_native_failure_does_not_retry_the_same_session_or_hide_prices(monkeypatch):

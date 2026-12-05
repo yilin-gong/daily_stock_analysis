@@ -49,6 +49,8 @@ class WatchlistQuotesResponse(BaseModel):
     market_state: _MarketState
     updated_at: Optional[datetime] = None
     next_refresh_at: Optional[datetime] = None
+    hourly_analysis_enabled: bool = False
+    after_close_review_delay_minutes: Optional[int] = None
     quotes: list[WatchlistQuote]
 
 
@@ -346,6 +348,10 @@ async def run_watchlist_quote_worker() -> None:
 
 
 def read_watchlist_quotes(stock_codes: list[str]) -> WatchlistQuotesResponse:
+    from src.config import get_config
+    from src.services.us_session_scheduler import us_session_report_schedule
+
+    hourly_analysis, review_delay = us_session_report_schedule(get_config())
     now = datetime.now(timezone.utc)
     state = _session_slot(now)
     snapshot = _read_snapshot(_snapshot_path())
@@ -367,5 +373,7 @@ def read_watchlist_quotes(stock_codes: list[str]) -> WatchlistQuotesResponse:
         market_state=state.market_state,
         updated_at=_as_utc(snapshot.get("updated_at")),
         next_refresh_at=state.next if watchlist_quotes_enabled() else None,
+        hourly_analysis_enabled=hourly_analysis,
+        after_close_review_delay_minutes=review_delay,
         quotes=quotes,
     )

@@ -88,6 +88,7 @@ def _resolve_templates_dir() -> Path:
 
 
 from src.services.empty_news import empty_news_disclosure
+from src.services.stock_move_report import format_report_move
 
 
 def render(
@@ -165,6 +166,7 @@ def render(
         sorted_enriched.append({
             "result": r,
             "empty_news_disclosure": empty_news_disclosure(r, report_language),
+            "stock_move": format_report_move(getattr(r, "stock_move_explanation", None), report_language),
             "signal_text": display_advice,
             "signal_emoji": se,
             "stock_name": _escape_md(rn),

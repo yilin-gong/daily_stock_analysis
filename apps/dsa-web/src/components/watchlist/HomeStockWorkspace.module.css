@@ -162,6 +162,25 @@
   outline-offset: -3px;
 }
 
+.symbolLine {
+  display: flex;
+  min-width: 0;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 3px 6px;
+}
+
+.adviceBadge {
+  padding-inline: 5px;
+  font-size: 10px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.adviceBadge[data-previous='true'] {
+  background: transparent;
+}
+
 .symbol {
   display: block;
   overflow: hidden;

@@ -81,6 +81,10 @@
 
 {{ market_snapshot(result) }}
 
+{% if e.stock_move %}
+{{ e.stock_move }}
+{% endif %}
+
 {% if data_persp %}
 ### 📊 {{ labels.data_perspective_heading }}
 

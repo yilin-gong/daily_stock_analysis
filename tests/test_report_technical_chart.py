@@ -19,6 +19,7 @@ from api.v1.schemas.history import ReportTechnicalChart
 from src.config import Config
 from src.core.trading_calendar import get_trading_dates
 from src.services import report_chart_price_cache as durables
+from src.services import report_hourly_chart as hourly
 from src.services import report_technical_chart as charts
 from src.storage import AnalysisHistory, DatabaseManager, ReportChartPriceWindow, StockDaily
 
@@ -268,6 +269,112 @@ def test_detail_keeps_compact_candles_in_storage_and_off_general_api(db, monkeyp
         assert payload["bars"][-1]["ema20"] is not None
         assert "ema20" not in payload["momentum_indicators"]["points"][-1]
     assert json.loads(db.get_analysis_history_by_id(record_id).context_snapshot)[charts.SNAPSHOT_KEY] == snapshot
+
+
+def _hourly_edition(slots, *, omit=None):
+    raw = []
+    for index, slot in enumerate(slots):
+        if slot.start == omit:
+            continue
+        close = 100 + index
+        raw.append((slot.start, {
+            "open": close - 1, "high": close + 2, "low": close - 2, "close": close, "volume": 1000,
+        }))
+    # An in-progress next slot can have a provider row but is never a candle.
+    raw.append((slots[-1].end, {"open": 999, "high": 999, "low": 999, "close": 999, "volume": 10}))
+    return hourly._Edition(hourly._bars(raw, slots), "Yahoo Finance", slots[-1].end, slots[-1].end)
+
+
+def test_saved_hourly_route_keeps_daily_default_and_clips_at_actual_close(db, monkeypatch):
+    db.save_daily_data(_price_rows(), "AAPL", "YfinanceFetcher")
+    snapshot = charts.capture_report_technical_chart(
+        stock_code="AAPL", db_manager=db,
+        market_phase_summary={"market": "us", "market_local_time": BEFORE_CLOSE},
+    )
+    before = _report(db, frozen=snapshot)
+    after = _report(db, phase_time=AFTER_CLOSE)
+    unsupported = _report(db, code="MARKET", report_type="market_review")
+    calls = []
+
+    def resolve(_, symbol, slots, _now):
+        calls.append((symbol, slots[-1].end))
+        return _hourly_edition(slots), False
+
+    monkeypatch.setattr(hourly, "_resolve", resolve)
+    app = FastAPI()
+    app.include_router(router, prefix="/api/v1/history")
+    app.dependency_overrides[get_database_manager] = lambda: db
+    path = f"/api/v1/history/{before}/technical-chart"
+    with TestClient(app) as client:
+        daily = client.get(path).json()
+        assert daily == client.get(path, params={"interval": "1d"}).json()
+        assert daily["interval"] == "1d"
+        assert daily["as_of_session"] == PREVIOUS_CLOSE.isoformat()
+        assert not calls
+        assert client.get(path, params={"interval": "30m"}).status_code == 422
+        assert client.get(path, params={"interval": "1h", "limit": 19}).status_code == 422
+        assert client.get("/api/v1/history/9999/technical-chart", params={"interval": "1h"}).status_code == 404
+        empty = client.get(f"/api/v1/history/{unsupported}/technical-chart", params={"interval": "1h"}).json()
+        assert (empty["status"], empty["reason"], empty["bars"]) == ("unavailable", "unsupported_asset", [])
+        assert not calls
+
+        params = {"interval": "1h", "limit": 20}
+        response = client.get(path, params=params)
+        assert response.status_code == 200, response.text
+        before_data = response.json()
+        after_data = client.get(f"/api/v1/history/{after}/technical-chart", params=params).json()
+    assert len(calls) == 2
+    assert before_data["report_id"] == before
+    assert before_data["interval"] == "1h"
+    assert before_data["market"] == "us"
+    assert before_data["session_timezone"] == "America/New_York"
+    assert before_data["status"] == "available"
+    assert before_data["as_of_at"] == "2026-11-27T12:30:00-05:00"
+    assert before_data["bars"][-1]["timestamp"] == "2026-11-27T11:30:00-05:00"
+    assert not before_data["bars"][-1]["shortened"]
+    assert after_data["report_id"] == after
+    assert after_data["as_of_at"] == "2026-11-27T13:00:00-05:00"
+    assert after_data["bars"][-1]["timestamp"] == "2026-11-27T12:30:00-05:00"
+    assert after_data["bars"][-1]["shortened"]
+    assert all(bar["close"] != 999 for bar in before_data["bars"] + after_data["bars"])
+
+    bars = before_data["bars"]
+    last = bars[-1]
+    points = before_data["momentum_indicators"]["points"]
+    assert len(bars) == len(points) == 20
+    assert [(bar["date"], bar["timestamp"]) for bar in bars] == [
+        (point["date"], point["timestamp"]) for point in points
+    ]
+    assert len({bar["date"] for bar in bars}) < len(bars)
+    assert not any(bar["session_break"] for bar in bars)
+    assert last["ema20"] == pytest.approx(sum(bar["close"] for bar in bars) / len(bars))
+    assert last["ema50"] is not None
+    assert last["bb_upper"] > last["bb_lower"]
+    assert last["macd"] == pytest.approx(7.0)
+    assert last["volume_sma20"] == 1000
+    assert last["ai_score"] is not None
+    assert points[-1]["tsi"] == pytest.approx(100)
+    assert points[-1]["rsi"] == pytest.approx(100)
+    assert points[-1]["squeeze_state"] is not None
+
+
+def test_hourly_indicators_reset_at_an_omitted_exchange_slot(db, monkeypatch):
+    record_id = _report(db)
+
+    def resolve(_, _symbol, slots, _now):
+        return _hourly_edition(slots, omit=slots[-5].start), False
+
+    monkeypatch.setattr(hourly, "_resolve", resolve)
+    chart = charts.load_report_technical_chart(db, record_id, interval="1h", limit=20)
+    assert chart["status"] == "partial"
+    assert chart["reason"] == "missing_sessions"
+    assert chart["bars"][-5]["ema20"] is not None
+    assert chart["bars"][-4]["session_break"]
+    assert len([bar for bar in chart["bars"] if bar["session_break"]]) == 1
+    for bar, point in zip(chart["bars"][-4:], chart["momentum_indicators"]["points"][-4:], strict=True):
+        assert bar["timestamp"] == point["timestamp"]
+        assert bar["ema20"] is bar["supertrend"] is bar["macd"] is None
+        assert point["squeeze_state"] is point["tsi"] is point["rsi"] is None
 
 
 def test_provider_failure_cooldown_allows_retry_and_coalesces_active_fetch(monkeypatch):

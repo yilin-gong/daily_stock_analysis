@@ -11,10 +11,11 @@
 """
 
 import logging
+import math
 import re
 import time
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import date, datetime, timedelta
 from inspect import getattr_static
 from typing import Optional, Dict, Any, List
 
@@ -23,10 +24,10 @@ import pandas as pd
 from src.agent.provider_trace import resolved_model_provider_identity
 from src.config import get_config
 from src.report_language import normalize_report_language
-from src.search_service import SearchResult, SearchService
+from src.search_service import SearchResult, SearchService, scheduled_news_search_only
 from src.core.market_profile import get_profile, MarketProfile
 from src.core.market_strategy import get_market_strategy_blueprint
-from src.core.trading_calendar import get_market_now
+from src.core.trading_calendar import get_market_now, get_trading_session_close
 from src.llm.backend_registry import (
     LOCAL_CLI_GENERATION_BACKEND_IDS,
     LITELLM_BACKEND_ID,
@@ -37,10 +38,24 @@ from src.llm.generation_backend import GenerationError, GenerationResult
 from src.schemas.market_light import MARKET_LIGHT_REGIONS, MarketLightSnapshot
 from src.services.run_diagnostics import record_llm_run, record_llm_run_started
 from src.services.intelligence_service import IntelligenceService
-from src.services.us_sector_news import add_us_sector_news, format_us_sector_snapshot, schedule_us_sector_news_refresh
-from src.services.us_sector_snapshot import get_us_sector_snapshot
+from src.services.us_sector_news import (
+    add_us_sector_news,
+    complete_us_sector_review_snapshot,
+    format_us_sector_snapshot,
+    schedule_us_sector_news_refresh,
+    wait_for_us_sector_news,
+)
+from src.services.us_sector_snapshot import (
+    _CloseWindow,
+    _completed_window,
+    _fetch_yahoo,
+    get_us_sector_snapshot,
+    is_complete_us_sector_review_snapshot,
+    unavailable_us_sector_snapshot,
+)
 from src.services.report_news_evidence import normalize_report_news_url, public_report_news_url
 from data_provider.base import DataFetcherManager
+from data_provider.us_index_mapping import get_us_index_yf_symbol
 
 logger = logging.getLogger(__name__)
 
@@ -70,13 +85,15 @@ class MarketIndex:
     current: float = 0.0         # 当前点位
     change: float = 0.0          # 涨跌点数
     change_pct: float = 0.0      # 涨跌幅(%)
-    open: float = 0.0            # 开盘点位
-    high: float = 0.0            # 最高点位
-    low: float = 0.0             # 最低点位
+    open: Optional[float] = 0.0  # 开盘点位
+    high: Optional[float] = 0.0  # 最高点位
+    low: Optional[float] = 0.0   # 最低点位
     prev_close: float = 0.0      # 昨收点位
-    volume: float = 0.0          # 成交量（手）
-    amount: float = 0.0          # 成交额（元）
-    amplitude: float = 0.0       # 振幅(%)
+    volume: Optional[float] = 0.0  # 成交量（手）
+    amount: Optional[float] = 0.0  # 成交额（元）
+    amplitude: Optional[float] = 0.0  # 振幅(%)
+    session_date: Optional[str] = None
+    source: Optional[str] = None
     
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -91,6 +108,7 @@ class MarketIndex:
             'volume': self.volume,
             'amount': self.amount,
             'amplitude': self.amplitude,
+            **({'session_date': self.session_date, 'source': self.source} if self.session_date else {}),
         }
 
 
@@ -587,19 +605,22 @@ Focus on index trend, liquidity, and sector rotation to shape the next-session t
             }
         return mapping[mood_key]
 
-    def get_market_overview(self) -> MarketOverview:
+    def get_market_overview(self, *, us_closes: Optional[_CloseWindow] = None,
+                            review_time: Optional[datetime] = None) -> MarketOverview:
         """
         获取市场概览数据
         
         Returns:
             MarketOverview: 市场概览数据对象
         """
-        now = get_market_now("tw") if self.region == "tw" else datetime.now()
-        today = now.strftime('%Y-%m-%d')
-        overview = MarketOverview(date=today)
+        now = get_market_now(self.region, current_time=review_time) if review_time else (
+            get_market_now(self.region) if self.region in {"tw", "us"} else datetime.now()
+        )
+        overview = MarketOverview(date=(us_closes.latest if us_closes else now.date()).isoformat())
         
         # 1. 获取主要指数行情（按 region 切换 A 股/美股）
-        overview.indices = self._get_main_indices()
+        if us_closes is None:
+            overview.indices = self._get_main_indices()
 
         # 2. 获取涨跌统计（A 股有，美股无等效数据）
         if self.profile.has_market_stats:
@@ -611,15 +632,42 @@ Focus on index trend, liquidity, and sector rotation to shape the next-session t
             self._get_concept_rankings(overview)
         elif self.region == "us":
             try:
-                overview.us_sector_snapshot = get_us_sector_snapshot()
-                schedule_us_sector_news_refresh()
+                overview.us_sector_snapshot = complete_us_sector_review_snapshot(get_us_sector_snapshot(now))
             except Exception:
                 logger.warning("U.S. sector snapshot refresh failed", exc_info=True)
+                overview.us_sector_snapshot = complete_us_sector_review_snapshot(unavailable_us_sector_snapshot(now))
+            if us_closes:
+                if not is_complete_us_sector_review_snapshot(overview.us_sector_snapshot, us_closes.latest, review_time=now):
+                    return overview
+                overview.indices = self._get_us_completed_indices(us_closes)
+            try:
+                schedule_us_sector_news_refresh(overview.us_sector_snapshot)
+            except Exception as exc:
+                logger.info("U.S. sector news refresh could not be started (%s)", type(exc).__name__)
         
         # 4. 获取北向资金（可选）
         # self._get_north_flow(overview)
         
         return overview
+
+    @staticmethod
+    def _get_us_completed_indices(window: _CloseWindow) -> List[MarketIndex]:
+        """Only use daily bars with both exact session labels in a closing review."""
+        symbols = [(code, *get_us_index_yf_symbol(code)) for code in ("SPX", "IXIC", "DJI", "VIX")]
+        data = _fetch_yahoo(tuple(symbol for _, symbol, _ in symbols), window)
+        results = []
+        for code, symbol, name in symbols:
+            prices = data.get(symbol, {})
+            previous = prices.get(window.previous)
+            price = prices.get(window.latest)
+            if not all(type(value) in (int, float) and math.isfinite(value) and value > 0 for value in (previous, price)):
+                continue
+            results.append(MarketIndex(
+                code=code, name=name, current=price, change=price - previous, change_pct=(price / previous - 1) * 100,
+                prev_close=previous, open=None, high=None, low=None, volume=None, amount=None, amplitude=None,
+                session_date=window.latest.isoformat(), source="yfinance",
+            ))
+        return results
 
     
     def _get_main_indices(self) -> List[MarketIndex]:
@@ -763,7 +811,8 @@ Focus on index trend, liquidity, and sector rotation to shape the next-session t
     #     except Exception as e:
     #         logger.warning(f"[大盘] 获取北向资金失败: {e}")
     
-    def search_market_news(self, *, max_results: int = _MARKET_NEWS_TARGET) -> List[Dict]:
+    def search_market_news(self, *, max_results: int = _MARKET_NEWS_TARGET,
+                           session_date: Optional[date] = None) -> List[Dict]:
         """
         搜索市场新闻
         
@@ -796,9 +845,12 @@ Focus on index trend, liquidity, and sector rotation to shape the next-session t
             
             # 根据 region 设置搜索上下文名称，避免美股搜索被解读为 A 股语境
             market_name = market_names.get(self.region, "大盘")
-            if getattr(self.search_service, "prefers_codex_web", False) is True:
+            if session_date or getattr(self.search_service, "prefers_codex_web", False) is True or scheduled_news_search_only():
                 # Combine the market's related queries into one evidence lookup.
                 query = " ".join(dict.fromkeys(" ".join(search_queries).split()))
+                if session_date:
+                    query = (f"U.S. regular-session closing news for New York trading date {session_date}. "
+                             f"Original publisher coverage on that closing session only. Exclude later sessions. {query}")
                 response = self.search_service.search_topic_news(
                     market_name, max_results=max_results, focus_keywords=[query],
                 )
@@ -2139,15 +2191,36 @@ Market conditions can change quickly. The data above is for reference only and d
 *复盘时间: {datetime.now().strftime('%H:%M')}*
 """
     
-    def _run_daily_review_parts(self) -> MarketLightReviewResult:
+    def _run_daily_review_parts(self, *, scheduled: bool = False, expected_us_session: Optional[date] = None,
+                                review_time: Optional[datetime] = None) -> MarketLightReviewResult:
         """Run market review once and keep report/snapshot on the same overview."""
         logger.info("========== 开始大盘复盘分析 ==========")
 
         # 1. 获取市场概览
-        overview = self.get_market_overview()
+        us_closes = None
+        if self.region == "us" and expected_us_session is not None:
+            if review_time is None or review_time.utcoffset() is None:
+                raise ValueError("A dated U.S. closing review requires an aware observation time")
+            us_closes = _completed_window(review_time)
+            if us_closes is None or us_closes.latest != expected_us_session:
+                raise ValueError("The requested U.S. closing session could not be verified")
+            overview = self.get_market_overview(us_closes=us_closes, review_time=review_time)
+            if not is_complete_us_sector_review_snapshot(
+                overview.us_sector_snapshot, expected_us_session, review_time=review_time, allow_partial=True,
+            ):
+                return MarketLightReviewResult(overview=overview, report="", market_light_snapshot=None)
+        else:
+            overview = self.get_market_overview()
+        scheduled_us = scheduled and self.region == "us"
+        partial_close = bool(us_closes and overview.us_sector_snapshot["status"] != "ready")
+        news_deadline = time.monotonic() + 40.0
 
         # 2. 搜索市场新闻
-        if getattr(self.search_service, "prefers_codex_web", False) is True:
+        if partial_close:
+            news = []
+        elif us_closes:
+            news = self._us_close_session_news(us_closes, review_time)
+        elif getattr(self.search_service, "prefers_codex_web", False) is True or scheduled_news_search_only():
             local_news = self._merge_persisted_market_intelligence([])
             verified_urls = {
                 normalize_report_news_url(url)
@@ -2162,20 +2235,42 @@ Market conditions can change quickly. The data above is for reference only and d
             news = self._merge_persisted_market_intelligence(self.search_market_news())
 
         # 3. 生成复盘报告
-        if self.region == "us" and overview.us_sector_snapshot:
-            try:
-                overview.us_sector_snapshot = add_us_sector_news(
-                    overview.us_sector_snapshot,
-                    report_news=[self._sector_news_item(item) for item in news],
-                )
-            except Exception:
-                logger.warning("U.S. sector news unavailable for market review", exc_info=True)
+        sector_snapshot = overview.us_sector_snapshot if self.region == "us" else None
+        priced = sector_snapshot and sector_snapshot["coverage"]["priced_sectors"]
+        sector_news = [self._sector_news_item(item) for item in news] if priced else []
+        if priced:
+            overview.us_sector_snapshot = self._enrich_review_sectors(sector_snapshot, sector_news, review_time=review_time)
 
-        report = self.generate_market_review(overview, news)
-        if self.region == "us" and overview.us_sector_snapshot:
+        try:
+            if partial_close:
+                report = {
+                    "en": "Some closing prices are unverified. The sector table marks these gaps.",
+                    "ko": "일부 종가를 확인하지 못했습니다. 섹터 표에 누락된 데이터를 표시했습니다.",
+                }.get(self._get_output_language(), "部分板块的收盘价尚未核实，缺少数据的板块已在表中标明。")
+            else:
+                report = self.generate_market_review(overview, news)
+        except Exception as exc:
+            if not scheduled_us or not sector_snapshot:
+                raise
+            logger.warning("Scheduled U.S. review is using stored market data after narrative failure (%s)", type(exc).__name__)
+            report = self._generate_template_review(overview, news)
+            note = ("The model review was unavailable. This report uses the recorded market observations."
+                    if self._get_review_language() == "en" else "本次模型正文暂不可用，复盘保留已取得的行情与来源。")
+            report = f"{report.rstrip()}\n\n{note}\n"
+        if sector_snapshot:
+            if priced:
+                if scheduled_us and not partial_close:
+                    wait_for_us_sector_news(sector_snapshot, max(0.0, news_deadline - time.monotonic()))
+                overview.us_sector_snapshot = self._enrich_review_sectors(
+                    overview.us_sector_snapshot, sector_news, review_time=review_time,
+                )
             sector_section = format_us_sector_snapshot(overview.us_sector_snapshot, language=self._get_review_language())
-            if sector_section:
-                report = f"{report.rstrip()}\n\n{sector_section}\n"
+            report = f"{(report or '').rstrip()}\n\n{sector_section}\n".strip()
+        if us_closes:
+            # The deterministic session label must not drift with the wall clock or a generated heading.
+            title = self._get_review_title(overview.date)
+            first_line, _, rest = report.partition("\n")
+            report = f"{title}\n\n{(rest if first_line.startswith(('# ', '## ')) else report).lstrip()}"
         snapshot = self.build_market_light_snapshot(overview) if self._supports_market_light() else None
         structured_payload = self.build_market_review_payload(
             overview,
@@ -2193,7 +2288,50 @@ Market conditions can change quickly. The data above is for reference only and d
             structured_payload=structured_payload,
         )
 
-    def _merge_persisted_market_intelligence(self, news: List) -> List:
+    @staticmethod
+    def _enrich_review_sectors(snapshot: Dict[str, Any], report_news: List[Dict[str, Any]], *,
+                               review_time: Optional[datetime] = None) -> Dict[str, Any]:
+        try:
+            return complete_us_sector_review_snapshot(add_us_sector_news(
+                snapshot, report_news=report_news, **({"review_time": review_time} if review_time is not None else {}),
+            ))
+        except Exception as exc:
+            logger.info("U.S. sector news unavailable for market review (%s)", type(exc).__name__)
+            return snapshot
+
+    def _us_close_session_news(self, window: _CloseWindow, review_time: datetime) -> List:
+        """Use only verified publication times in the reviewed session and closing recap window."""
+        since = get_trading_session_close("us", window.previous)
+        through = min(review_time, window.latest_close + timedelta(hours=4))
+        if since is None or since >= through:
+            return []
+
+        def scoped(items: List) -> List:
+            selected = []
+            for item in items:
+                stamp = self._get_news_field(item, "publisher_published_at")
+                if not isinstance(item, SearchResult):
+                    stamp = stamp or self._get_news_field(item, "published_date")
+                updated = self._get_news_field(item, "updated_at")
+                try:
+                    published_at = datetime.fromisoformat(stamp)
+                    latest_at = datetime.fromisoformat(updated) if updated else published_at
+                except (TypeError, ValueError):
+                    continue
+                if (published_at.utcoffset() is not None and latest_at.utcoffset() is not None
+                        and since < published_at <= latest_at <= through
+                        and public_report_news_url(self._get_news_field(item, "url"))):
+                    selected.append(item)
+            return selected
+
+        lookback_days = max(1, (get_market_now("us", current_time=review_time).date() - since.date()).days + 1)
+        stored = scoped(self._merge_persisted_market_intelligence([], published_days=lookback_days))
+        urls = {normalize_report_news_url(self._get_news_field(item, "url")) for item in stored}
+        missing = _MARKET_NEWS_TARGET - len(urls)
+        fresh = scoped(self.search_market_news(max_results=missing, session_date=window.latest)) if missing > 0 else []
+        return self._mix_market_news(stored, fresh)
+
+    def _merge_persisted_market_intelligence(self, news: List, *, published_days: Optional[int] = None) -> List:
         """Merge local persisted market intelligence and search news with bounded prompt/payload slot preservation."""
         search_news = list(news or [])
         merged_local = []
@@ -2204,11 +2342,12 @@ Market conditions can change quickly. The data above is for reference only and d
         }
         try:
             service = IntelligenceService(config=self.config)
-            service.refresh_auto_sources()
+            if published_days is None and not scheduled_news_search_only():
+                service.refresh_auto_sources()
             payload = service.list_items(
                 scope_type="market",
                 market=self.region,
-                published_days=max(1, int(self.config.get_effective_news_window_days() or 1)),
+                published_days=published_days or max(1, int(self.config.get_effective_news_window_days() or 1)),
                 page=1,
                 page_size=6,
             )
@@ -2263,9 +2402,10 @@ Market conditions can change quickly. The data above is for reference only and d
         """
         return self.run_daily_review_with_snapshot().report
 
-    def run_daily_review_with_snapshot(self) -> MarketLightReviewResult:
+    def run_daily_review_with_snapshot(self, *, scheduled: bool = False, expected_us_session: Optional[date] = None,
+                                       review_time: Optional[datetime] = None) -> MarketLightReviewResult:
         """Run daily review and return the report plus its structured Market Light snapshot."""
-        return self._run_daily_review_parts()
+        return self._run_daily_review_parts(scheduled=scheduled, expected_us_session=expected_us_session, review_time=review_time)
 
 
 # 测试入口

@@ -7,8 +7,8 @@ import pytest
 
 from src.config import Config
 from src.repositories.portfolio_repo import PortfolioRepository
-from src.services import portfolio_risk_service, portfolio_service
-from src.services.portfolio_market_quotes import UsPortfolioPrice
+from src.services import alpaca_volume_data, portfolio_market_quotes, portfolio_risk_service, portfolio_service
+from src.services.portfolio_market_quotes import UsPortfolioHistory, UsPortfolioPrice
 from src.services.portfolio_risk_service import PortfolioRiskService
 from src.services.portfolio_service import PortfolioService
 from src.storage import DatabaseManager
@@ -236,3 +236,70 @@ def test_us_drawdown_resumes_bounded_repairs_without_rewriting_completed_days(us
     assert second["first_snapshot_date"] == MONDAY.isoformat()
     after = _history_rows(repository, account_id, as_of=thursday)
     assert {day: after[day].updated_at for day in completed_days} == completed_days
+
+
+@pytest.mark.parametrize(("after_split_close", "expected_drawdown"), [(200.0, 0.0), (180.0, 10.0)])
+def test_drawdown_rejects_then_repairs_cached_reverse_split_marks(usd_portfolio, monkeypatch, after_split_close, expected_drawdown):
+    repo, risk_service, account_id = usd_portfolio
+    service = risk_service.portfolio_service
+    service.record_corporate_action(
+        account_id=account_id, symbol="AAPL", effective_date=TUESDAY,
+        action_type="split_adjustment", split_ratio=0.5, market="us", currency="USD",
+    )
+    service.get_portfolio_snapshot(
+        account_id=account_id, as_of=MONDAY, include_realtime=False,
+        historical_us_prices={"AAPL": UsPortfolioPrice(200, MONDAY, "history_close", "yfinance", False)},
+    )
+    monkeypatch.setattr(portfolio_risk_service, "get_us_portfolio_history", lambda *args: {
+        "AAPL": {MONDAY: 200, TUESDAY: after_split_close},
+    })
+    monkeypatch.setattr(portfolio_risk_service, "get_us_portfolio_raw_history", lambda *a, **kw: UsPortfolioHistory({}, {}))
+
+    def report():
+        return risk_service.get_risk_report(account_id=account_id, as_of=TUESDAY, include_realtime=False)["drawdown"]
+
+    unavailable = report()
+    assert unavailable["unavailable_reason"] == "missing_prices"
+    assert unavailable["excluded_missing_price_dates"] == 1
+    assert not unavailable["alert"]
+    assert _history_rows(repo, account_id)[MONDAY].total_equity == 2000
+
+    monkeypatch.setattr(portfolio_risk_service, "get_us_portfolio_raw_history", lambda *a, **kw: UsPortfolioHistory({
+        "AAPL": {MONDAY: 100},
+    }, {}))
+    repaired = report()
+    assert repaired["series_points"] == 2
+    assert repaired["unavailable_reason"] is None
+    assert repaired["current_drawdown_pct"] == pytest.approx(expected_drawdown)
+    row = _history_rows(repo, account_id)[MONDAY]
+    assert json.loads(row.payload)["positions"][0]["price_provider"] == "alpaca_sip_raw"
+
+
+def test_cash_only_withdrawal_keeps_investment_drawdown_flat(usd_portfolio):
+    _, risk_service, _ = usd_portfolio
+    service = risk_service.portfolio_service
+    account = service.create_account(name="Cash-only fixture", broker=None, market="us", base_currency="USD")["id"]
+    service.record_cash_ledger(account_id=account, event_date=MONDAY, direction="in", amount=100, currency="USD")
+    service.record_cash_ledger(account_id=account, event_date=TUESDAY, direction="out", amount=50, currency="USD")
+    result = risk_service.get_risk_report(account_id=account, as_of=TUESDAY, include_realtime=False)["drawdown"]
+    assert result["series_points"] == 2
+    assert result["max_drawdown_pct"] == result["current_drawdown_pct"] == 0
+    assert result["unavailable_reason"] is None
+
+
+def test_raw_drawdown_provider_keeps_interior_exchange_sessions(monkeypatch):
+    monkeypatch.setattr(alpaca_volume_data, "_credentials", lambda: ("fixture", "fixture"))
+
+    async def raw(symbols, start, end, credentials):
+        assert (symbols, start, end) == (("AAPL",), MONDAY, WEDNESDAY)
+        return {"bars": {"AAPL": [
+            {"t": "2026-01-04T05:00:00Z", "c": 999},
+            {"t": "2026-01-05T05:00:00Z", "c": 100},
+            {"t": "2026-01-06T05:00:00Z", "c": 104},
+            {"t": "2026-01-07T05:00:00Z", "c": 98},
+            {"t": "2026-01-08T05:00:00Z", "c": 999},
+        ]}}
+
+    monkeypatch.setattr(portfolio_market_quotes, "_request_alpaca_raw_history", raw)
+    result = portfolio_market_quotes._download_us_raw_history(("AAPL",), MONDAY, WEDNESDAY)
+    assert result.closes == {"AAPL": {MONDAY: 100, TUESDAY: 104, WEDNESDAY: 98}}

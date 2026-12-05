@@ -200,6 +200,7 @@ def calculate_volume_supertrend(
     rows: Sequence[Mapping[str, object]],
     *,
     expected_dates: Sequence[date | str] | None = None,
+    bar_slots: Sequence[int] | None = None,
     length: int = 10,
     factor: float = 2.5,
     neighbors: int = 3,
@@ -208,10 +209,10 @@ def calculate_volume_supertrend(
     prediction_length: int = 100,
     moving_average: MovingAverage = "WMA",
 ) -> list[VolumeSuperTrendPoint]:
-    """Return one point per daily OHLCV candle, in the same order.
+    """Return one point per OHLCV candle, in the same order.
 
-    An optional ordered exchange calendar identifies omitted sessions. Invalid
-    candles and missing exchange sessions start a new warmup. A direction is
+    Ordered exchange dates or hourly slot positions identify missing intervals.
+    Invalid candles and missing intervals start a new warmup. A direction is
     exposed once the band is computable, and a KNN classification only after
     every training label in the lookback has actually been computed.
     """
@@ -224,6 +225,8 @@ def calculate_volume_supertrend(
     multiplier = _number(factor)
     if multiplier is None or moving_average not in _AVERAGES:
         raise ValueError("Invalid Volume SuperTrend factor or moving average")
+    if bar_slots is not None and (expected_dates is not None or len(bar_slots) != len(rows)):
+        raise ValueError("Hourly Volume SuperTrend requires one exchange-slot position per candle")
     calendar: dict[date, int] | None = None
     if expected_dates is not None:
         trading_days = [_as_date(day) for day in expected_dates]
@@ -233,23 +236,24 @@ def calculate_volume_supertrend(
 
     points: list[VolumeSuperTrendPoint] = []
     trend: _Trend | None = None
-    previous_day = None
-    previous_session = None
-    for row in rows:
+    previous_key = None
+    previous_slot = None
+    for index, row in enumerate(rows):
         day = _as_date(row.get("date"))
-        if previous_day is not None and day <= previous_day:
+        key = bar_slots[index] if bar_slots is not None else day
+        if previous_key is not None and key <= previous_key:
             raise ValueError("Volume SuperTrend candles must be unique and ascending")
-        previous_day = day
-        session = calendar.get(day) if calendar is not None else None
+        previous_key = key
+        slot = bar_slots[index] if bar_slots is not None else calendar.get(day) if calendar is not None else None
         candle = _read_candle(row)
         point = _empty_point(day)
         points.append(point)
-        if candle is None or (calendar is not None and session is None):
+        if candle is None or (calendar is not None and slot is None):
             trend = None
-            previous_session = None
+            previous_slot = None
             continue
-        if trend is None or (previous_session is not None and session != previous_session + 1):
+        if trend is None or (previous_slot is not None and slot != previous_slot + 1):
             trend = _Trend(length, multiplier, neighbors, data_points, price_length, prediction_length, moving_average)
         trend.push(point, *candle)
-        previous_session = session
+        previous_slot = slot
     return points

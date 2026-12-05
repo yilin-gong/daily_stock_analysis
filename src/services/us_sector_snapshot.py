@@ -80,8 +80,71 @@ def _completed_window(now: datetime) -> _CloseWindow | None:
 def _close_price(value: object) -> float | None:
     if not isinstance(value, (int, float)) or isinstance(value, bool):
         return None
-    value = float(value)
+    try:
+        value = float(value)
+    except OverflowError:
+        return None
     return value if isfinite(value) and value > 0 else None
+
+
+def is_complete_us_sector_review_snapshot(
+    snapshot: object, expected_session: date, *, review_time: datetime, allow_partial: bool = False,
+) -> bool:
+    """Verify the consecutive closes, all ETF identities and the price coverage claimed."""
+    if not isinstance(snapshot, dict) or review_time.utcoffset() is None:
+        return False
+    window = _completed_window(review_time)
+    if window is None or window.latest != expected_session:
+        return False
+    try:
+        observed_close = datetime.fromisoformat(snapshot.get("as_of") or "")
+    except (TypeError, ValueError):
+        return False
+    expected = {(sector_id, symbol) for sector_id, _, symbol, _, _ in _SECTORS}
+    rows, coverage = snapshot.get("sectors"), snapshot.get("coverage")
+    if not (
+        snapshot.get("market") == "us"
+        and snapshot.get("as_of_date") == expected_session.isoformat()
+        and snapshot.get("previous_session_date") == window.previous.isoformat()
+        and observed_close == window.latest_close
+        and isinstance(rows, list) and len(rows) == len(expected)
+        and isinstance(coverage, dict) and coverage.get("total_sectors") == len(expected)
+    ):
+        return False
+    priced = 0
+    for row in rows:
+        if not isinstance(row, dict):
+            return False
+        sector_id, symbol = row.get("sector_id"), row.get("symbol")
+        if not isinstance(sector_id, str) or not isinstance(symbol, str) or (sector_id, symbol) not in expected:
+            return False
+        if row.get("as_of_date") != expected_session.isoformat():
+            return False
+        expected.remove((sector_id, symbol))
+        if row.get("status") == "missing" and allow_partial:
+            if any(row.get(key) is not None for key in ("close", "previous_close", "change_pct", "provider")):
+                return False
+            continue
+        close = _close_price(row.get("close"))
+        previous = _close_price(row.get("previous_close"))
+        change = row.get("change_pct")
+        if not isinstance(change, (int, float)) or isinstance(change, bool):
+            return False
+        try:
+            change = float(change)
+        except OverflowError:
+            return False
+        if not (
+            row.get("status") == "available"
+            and isinstance(row.get("provider"), str) and row["provider"]
+            and close is not None and previous is not None
+            and isfinite(change)
+            and abs(change - (close / previous - 1) * 100) <= 0.001
+        ):
+            return False
+        priced += 1
+    actual_status = "ready" if priced == len(rows) else "partial" if priced else "unavailable"
+    return not expected and coverage.get("priced_sectors") == priced and snapshot.get("status") == actual_status
 
 
 def _alpaca_history(payload: dict, window: _CloseWindow) -> dict[str, dict[date, float]]:
@@ -177,6 +240,12 @@ def _blank_snapshot(window: _CloseWindow | None, reason: str) -> dict:
             for sector_id, name, symbol, slug, name_zh in _SECTORS
         ],
     }
+
+
+def unavailable_us_sector_snapshot(now: datetime) -> dict:
+    """Keep the eleven ETF identities if a report cannot obtain prices."""
+    window = _completed_window(now)
+    return _blank_snapshot(window, "provider_unavailable" if window else "trading_calendar_unavailable")
 
 
 def _apply_prices(snapshot: dict, history: dict[str, dict[date, float]], window: _CloseWindow, provider: str) -> None:

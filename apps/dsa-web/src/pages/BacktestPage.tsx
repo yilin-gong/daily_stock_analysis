@@ -788,7 +788,12 @@ const BacktestPage: React.FC = () => {
                             </span>
                           </td>
                           <td className="backtest-table-cell">{outcomeBadge(row.outcome, language)}</td>
-                          <td className="backtest-table-cell">{statusBadge(row.evalStatus, language)}</td>
+                          <td className="backtest-table-cell">
+                            {statusBadge(row.evalStatus, language)}
+                            {row.simulatedExitReason === 'unverified_target_price_basis' && (
+                              <span className="mt-1 block text-xs text-secondary-text">{text.targetReplayUnknownBasis}</span>
+                            )}
+                          </td>
                         </tr>
                       );
                     })}

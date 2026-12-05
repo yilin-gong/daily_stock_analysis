@@ -4,10 +4,11 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, datetime, timezone
 from math import isfinite
 from typing import List, Optional, Sequence, Tuple
 
+from src.core.trading_calendar import get_trading_session_close
 from src.repositories.stock_repo import StockRepository
 from src.storage import StockDaily
 
@@ -28,6 +29,7 @@ def resolve_stock_daily_window(
     expected_start_date: date,
     eval_window_days: int,
     expected_forward_dates: Optional[Sequence[date]] = None,
+    require_completed_us_basis: bool = False,
 ) -> Optional[StockDailyWindow]:
     """Choose one coherent window anchored to the expected trading session.
 
@@ -62,6 +64,10 @@ def resolve_stock_daily_window(
             forward_bars = stock_repo.get_forward_bars(
                 code=code, analysis_date=start_bar.date, eval_window_days=required_bars,
             )
+        if require_completed_us_basis and us_daily_price_window_reason(
+            (start_bar, *forward_bars), sources={"YfinanceFetcher", "LongbridgeFetcher"},
+        ):
+            continue
         key = (
             len(forward_bars) >= required_bars,
             len(forward_bars),
@@ -80,3 +86,21 @@ def resolve_stock_daily_window(
 
 def _valid_close(bar: StockDaily) -> bool:
     return bar.close is not None and isfinite(bar.close) and bar.close > 0
+
+
+def us_daily_price_window_reason(bars: Sequence[StockDaily], *, sources: set[str]) -> str | None:
+    """Require one known adjusted edition acquired after its last regular close."""
+    first = bars[0]
+    batch = first.updated_at
+    if not isinstance(batch, datetime) or first.data_source not in sources or any(
+        bar.data_source != first.data_source or bar.updated_at != batch for bar in bars
+    ):
+        return "inconsistent_price_basis"
+    close = get_trading_session_close("us", bars[-1].date)
+    if close is None:
+        return "trading_calendar_unavailable"
+    # Existing StockDaily stamps use deployment-local wall time. The newest
+    # scheduled close proves completion of all earlier bars in this edition.
+    if not close <= batch.astimezone(timezone.utc) <= datetime.now(timezone.utc):
+        return "incomplete_daily_bar"
+    return None

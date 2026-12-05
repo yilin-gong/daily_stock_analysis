@@ -3027,6 +3027,28 @@ class DatabaseManager(metaclass=_DatabaseManagerMeta):
 
             return list(results)
 
+    @staticmethod
+    def _scheduled_us_review_coverage(context: Any) -> Optional[Tuple[date, int]]:
+        from src.services.us_sector_snapshot import _PUBLICATION_DELAY, is_complete_us_sector_review_snapshot
+
+        payload = context.get("market_review_payload") if isinstance(context, dict) else None
+        if not isinstance(payload, dict) or payload.get("region") != "us":
+            return None
+        sector_snapshot = payload.get("us_sector_snapshot")
+        if not isinstance(sector_snapshot, dict):
+            return None
+        try:
+            session_date = date.fromisoformat(payload.get("date"))
+            close = datetime.fromisoformat(sector_snapshot.get("as_of"))
+            review_time = close + _PUBLICATION_DELAY
+        except (TypeError, ValueError, OverflowError):
+            return None
+        if payload.get("date") != session_date.isoformat() or not is_complete_us_sector_review_snapshot(
+            sector_snapshot, session_date, review_time=review_time, allow_partial=True,
+        ):
+            return None
+        return session_date, sector_snapshot["coverage"]["priced_sectors"]
+
     def save_analysis_history(
         self,
         result: Any,
@@ -3034,7 +3056,8 @@ class DatabaseManager(metaclass=_DatabaseManagerMeta):
         report_type: str,
         news_content: Optional[str],
         context_snapshot: Optional[Dict[str, Any]] = None,
-        save_snapshot: bool = True
+        save_snapshot: bool = True,
+        replace_existing_review: bool = False,
     ) -> int:
         """
         保存分析结果历史记录。
@@ -3052,8 +3075,14 @@ class DatabaseManager(metaclass=_DatabaseManagerMeta):
             context_text = self._safe_json_dumps(context_snapshot)
 
         try:
+            review_coverage = None
+            if replace_existing_review and report_type == "market_review" and query_id:
+                review_coverage = self._scheduled_us_review_coverage(context_snapshot) if context_text else None
+                if review_coverage is None:
+                    return 0
+
             def _write(session: Session) -> int:
-                history = AnalysisHistory(
+                values = dict(
                     query_id=query_id,
                     code=result.code,
                     name=result.name,
@@ -3071,7 +3100,30 @@ class DatabaseManager(metaclass=_DatabaseManagerMeta):
                     take_profit=sniper_points.get("take_profit"),
                     created_at=datetime.now(),
                 )
-                session.add(history)
+                history = None
+                if review_coverage is not None:
+                    history = session.scalar(
+                        select(AnalysisHistory).where(
+                            AnalysisHistory.query_id == query_id,
+                            AnalysisHistory.code == result.code,
+                            AnalysisHistory.report_type == "market_review",
+                        ).order_by(desc(AnalysisHistory.id)).limit(1)
+                    )
+                if history is None:
+                    history = AnalysisHistory(**values)
+                    session.add(history)
+                else:
+                    try:
+                        existing_context = json.loads(history.context_snapshot or "{}")
+                    except (ValueError, RecursionError):
+                        existing_context = None
+                    existing_coverage = self._scheduled_us_review_coverage(existing_context)
+                    if existing_coverage is not None and (
+                        existing_coverage[0] != review_coverage[0] or existing_coverage[1] >= review_coverage[1]
+                    ):
+                        return int(history.id or 0)
+                    for key, value in values.items():
+                        setattr(history, key, value)
                 session.flush()
                 return int(history.id or 0)
             return self._run_write_transaction(
@@ -3089,6 +3141,7 @@ class DatabaseManager(metaclass=_DatabaseManagerMeta):
         code: Optional[str] = None,
         diagnostics: Optional[Dict[str, Any]] = None,
         notification_runs: Optional[List[Dict[str, Any]]] = None,
+        expected_market_review_generated_at: Optional[str] = None,
     ) -> int:
         """
         更新已保存分析历史的运行诊断快照。
@@ -3122,6 +3175,14 @@ class DatabaseManager(metaclass=_DatabaseManagerMeta):
                             context_snapshot = parsed
                     except Exception:
                         context_snapshot = {}
+
+                if expected_market_review_generated_at is not None:
+                    payload = context_snapshot.get("market_review_payload")
+                    if (
+                        row.report_type != "market_review" or not isinstance(payload, dict)
+                        or payload.get("generated_at") != expected_market_review_generated_at
+                    ):
+                        return 0
 
                 if diagnostics is not None:
                     context_snapshot["diagnostics"] = diagnostics

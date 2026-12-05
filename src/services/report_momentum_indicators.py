@@ -1,4 +1,4 @@
-"""Causal daily price overlays, momentum, and volume context for report charts."""
+"""Causal price overlays, momentum, and volume context for report charts."""
 
 from __future__ import annotations
 
@@ -216,9 +216,13 @@ def _apply_segment(bars: Sequence[_Prices], points: Sequence[dict]) -> None:
 
 
 def build_momentum_indicators(
-    bars: Sequence[Mapping[str, object]], *, expected_dates: Sequence[date | str] | None = None,
+    bars: Sequence[Mapping[str, object]], *,
+    expected_dates: Sequence[date | str] | None = None,
+    bar_slots: Sequence[int] | None = None,
 ) -> dict:
-    """Compute only on supplied source bars. Missing known sessions reset all warmups."""
+    """Reset warmups at gaps in the exchange dates or supplied exchange-slot positions."""
+    if bar_slots is not None and (expected_dates is not None or len(bar_slots) != len(bars)):
+        raise ValueError("Hourly indicators require one exchange-slot position per candle")
     expected = None
     if expected_dates is not None:
         sessions = sorted({day for value in expected_dates if (day := _date_key(value))})
@@ -226,17 +230,25 @@ def build_momentum_indicators(
     points: list[dict] = []
     segment_points: list[dict] = []
     segment_bars: list[_Prices] = []
-    previous_date = None
+    previous_key = None
+    previous_slot = None
 
-    for bar in bars:
+    for index, bar in enumerate(bars):
         day = _date_key(bar.get("date"))
-        if day is None or (previous_date is not None and day <= previous_date):
+        if day is None:
             raise ValueError("Indicator bars require unique, ascending ISO session dates")
+        key = bar_slots[index] if bar_slots is not None else day
+        if previous_key is not None and key <= previous_key:
+            message = (
+                "Indicator bars require unique, ascending ISO session dates" if bar_slots is None
+                else "Hourly indicator bars require unique, ascending exchange slots"
+            )
+            raise ValueError(message)
         price = _valid_prices(bar)
-        missing_session = expected is not None and (day not in expected or (
-            previous_date is not None and expected[day] != expected.get(previous_date, -2) + 1
-        ))
-        if missing_session or price is None:
+        slot = bar_slots[index] if bar_slots is not None else expected.get(day) if expected is not None else None
+        outside_calendar = expected is not None and slot is None
+        has_gap = previous_slot is not None and slot != previous_slot + 1
+        if outside_calendar or has_gap or price is None:
             _apply_segment(segment_bars, segment_points)
             segment_bars.clear()
             segment_points.clear()
@@ -247,10 +259,10 @@ def build_momentum_indicators(
             volume_sma20=None,
         )
         points.append(point)
-        if price is not None and (expected is None or day in expected):
+        if price is not None and not outside_calendar:
             segment_bars.append(price)
             segment_points.append(point)
-        previous_date = day
+        previous_key, previous_slot = key, slot
 
     _apply_segment(segment_bars, segment_points)
     return {

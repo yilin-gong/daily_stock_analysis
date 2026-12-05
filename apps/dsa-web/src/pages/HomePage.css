@@ -76,8 +76,6 @@
 .research-search__submit:disabled { cursor: default; opacity: .62; }
 .research-search__submit:not(:disabled):hover { filter: brightness(1.08); }
 .research-workspace { min-width: 0; scroll-margin-block: 1rem; }
-.research-rail .home-recent-reports { border-color: var(--border-subtle); border-radius: .8rem; }
-.research-rail .home-recent-reports__header { padding-inline: 1rem; }
 .research-tools { border-top: 1px solid var(--border-subtle-hover); }
 .research-tools summary {
   display: flex; align-items: center; gap: .6rem; color: hsl(var(--secondary-text));

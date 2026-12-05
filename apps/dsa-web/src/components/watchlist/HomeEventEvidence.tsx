@@ -2,6 +2,7 @@ import type { HomeEventEvidence as Evidence, HomeEventFactDetails, HomeEventMetr
 import type { UiLanguage } from '../../i18n/uiText';
 import { HOME_KEY_DATES_TEXT } from '../../locales/homeKeyDates';
 import { safeHomeEventSource } from '../../utils/homeEventDisplay';
+import { ComparisonBadge, type ComparisonDirection } from '../common/ComparisonBadge';
 import styles from './HomeAttention.module.css';
 
 type EventCopy = (typeof HOME_KEY_DATES_TEXT)[UiLanguage];
@@ -38,8 +39,10 @@ function metricLabel(metric: HomeEventMetric, copy: EventCopy) {
   return Object.hasOwn(copy.metrics, metric.key) ? copy.metrics[metric.key as keyof EventCopy['metrics']] : metric.label?.trim();
 }
 
-function comparison(actual: number, reference: number): 'above' | 'equal' | 'below' {
-  return actual === reference ? 'equal' : actual > reference ? 'above' : 'below';
+function comparison(actual: number, reference: number, formatter: Intl.NumberFormat): ComparisonDirection | null {
+  if (actual === reference) return 'equal';
+  if (formatter.format(actual) === formatter.format(reference)) return null;
+  return actual > reference ? 'above' : 'below';
 }
 
 function ExternalFactLink({ href, label }: { href: string | null; label: string }) {
@@ -95,10 +98,11 @@ export function HomeEventFacts({ evidence, details, kind, language, source, stoc
           const currentSource = safeHomeEventSource(metric.sourceUrl, source);
           const priorSource = safeHomeEventSource(metric.previousSourceUrl, source);
           const consensusSource = safeHomeEventSource(metric.consensusSourceUrl, source);
-          const change = evidence.resultStatus === 'published' && finite(metric.actual)
-            ? earnings && finite(metric.consensus) ? copy.comparedWithConsensus[comparison(metric.actual, metric.consensus)]
-              : !earnings && finite(metric.previous) ? copy.comparedWithPrevious[comparison(metric.actual, metric.previous)] : null
-            : null;
+          // The API only pairs normalized values within one metric. A standalone EPS
+          // forecast is kept separate from reported EPS when their basis differs.
+          const actual = evidence.resultStatus === 'published' && metric.key !== 'eps_consensus' && metric.unit?.trim() ? metric.actual : null;
+          const consensus = finite(actual) && finite(metric.consensus) ? comparison(actual, metric.consensus, formatter) : null;
+          const previous = finite(actual) && finite(metric.previous) ? comparison(actual, metric.previous, formatter) : null;
           return (
             <li key={metric.key}>
               <div className={styles.metricTitle}><strong>{metricLabel(metric, copy)}</strong>{currentPeriod ? <span>{currentPeriod}</span> : null}</div>
@@ -107,7 +111,8 @@ export function HomeEventFacts({ evidence, details, kind, language, source, stoc
                 {finite(metric.consensus) ? <div><dt>{copy.consensus}</dt><dd>{metricValue(metric, metric.consensus, formatter, copy)}{metric.consensusCount && Number.isInteger(metric.consensusCount) && metric.consensusCount > 0 ? <small>{copy.analysts(metric.consensusCount)}</small> : null}</dd></div> : null}
                 {finite(metric.previous) ? <div><dt>{copy.previous}{priorPeriod ? ` · ${priorPeriod}` : ''}</dt><dd>{metricValue(metric, metric.previous, formatter, copy)}</dd></div> : null}
               </dl>
-              {change ? <span className={styles.metricComparison}>{change}</span> : null}
+              {consensus ? <ComparisonBadge direction={consensus} label={copy.comparedWithConsensus[consensus]} /> : null}
+              {previous ? <ComparisonBadge direction={previous} label={copy.comparedWithPrevious[previous]} /> : null}
               {currentSource || priorSource || consensusSource ? <div className={styles.factLinks}>
                 <ExternalFactLink href={currentSource} label={copy.metricSource} />
                 {priorSource !== currentSource ? <ExternalFactLink href={priorSource} label={copy.previousSource} /> : null}

@@ -1,8 +1,9 @@
 import { useEffect, useId, useState } from 'react';
 import { ChartCandlestick, ChevronDown, Pause, Play, RefreshCw, RotateCcw, SlidersHorizontal } from 'lucide-react';
 import type { ReportLanguage } from '../../types/analysis';
-import type { StockTechnicalBar, StockTechnicalChartData, StockTechnicalChartLoadPhase } from '../../types/stockTechnicalChart';
+import type { StockTechnicalBar, StockTechnicalChartData, StockTechnicalChartLoadPhase, StockTechnicalInterval } from '../../types/stockTechnicalChart';
 import { normalizeReportLanguage } from '../../utils/reportLanguage';
+import { chartBarKey, hourTimestamp, NEW_YORK, sessionTimestamp } from '../../utils/stockTechnicalTime';
 import { StockTechnicalChart, type StockTechnicalChartLayers } from './StockTechnicalChart';
 import { STOCK_TECHNICAL_TEXT } from './stockTechnicalText';
 import styles from './StockTechnicalPanel.module.css';
@@ -13,6 +14,9 @@ export interface StockTechnicalPanelProps {
   phase: StockTechnicalChartLoadPhase;
   onRetry: () => void;
   language?: ReportLanguage;
+  interval?: StockTechnicalInterval;
+  playbackScope?: number;
+  onIntervalChange?: (interval: StockTechnicalInterval) => void;
 }
 
 const NUMBER_LOCALES = { zh: 'zh-CN', en: 'en-US', ko: 'ko-KR' } as const;
@@ -28,26 +32,26 @@ const LAYER_CHOICES = [
 const PLAYBACK_STEP_MS = 900;
 const DATE_NAVIGATION_KEYS = new Set(['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End', 'PageUp', 'PageDown']);
 type Text = (typeof STOCK_TECHNICAL_TEXT)[ReportLanguage];
-type Playback = { reportId: number; date: string; playing: boolean };
-type Inspection = { reportId: number; through: string; hover: string | null; pinned: string | null };
+type Playback = { scope: string; barKey: string; playing: boolean };
+type Inspection = { scope: string; through: string; hover: string | null; pinned: string | null };
 type Reading = { label: string; value: string; direction?: 'bullish' | 'bearish' | 'neutral' };
 
-function dayTimestamp(date: string | null | undefined) {
-  if (!date || !/^\d{4}-\d{2}-\d{2}$/.test(date)) return NaN;
-  const stamp = Date.parse(`${date}T12:00:00Z`);
-  return Number.isFinite(stamp) && new Date(stamp).toISOString().slice(0, 10) === date ? stamp : NaN;
-}
-
-function observedBars(bars: StockTechnicalBar[], cutoff: string | null) {
+function observedBars(data: StockTechnicalChartData, cutoff: string | null) {
+  const hourly = data.interval === '1h';
+  const hourlyCutoff = hourTimestamp(data.asOfAt);
   const distinct = new Map<string, StockTechnicalBar>();
-  for (const bar of bars) {
-    if (Number.isFinite(dayTimestamp(bar.date)) && (!cutoff || bar.date <= cutoff)
+  for (const bar of data.bars) {
+    const start = hourTimestamp(bar.timestamp);
+    const end = hourTimestamp(bar.endedAt);
+    if (Number.isFinite(sessionTimestamp(bar.date)) && (!cutoff || bar.date <= cutoff)
+      && (!hourly || (Number.isFinite(start) && start < end && end <= hourlyCutoff))
       && [bar.open, bar.high, bar.low, bar.close].every((value) => Number.isFinite(value) && value > 0)
       && bar.high >= Math.max(bar.open, bar.close) && bar.low <= Math.min(bar.open, bar.close)) {
-      distinct.set(bar.date, bar);
+      distinct.set(chartBarKey(bar), bar);
     }
   }
-  return [...distinct.values()].sort((left, right) => left.date.localeCompare(right.date));
+  return [...distinct.values()].sort((left, right) => hourly
+    ? hourTimestamp(left.timestamp) - hourTimestamp(right.timestamp) : left.date.localeCompare(right.date));
 }
 
 function sourceLabel(source: string) {
@@ -67,7 +71,7 @@ function signalEvents(bar: StockTechnicalBar) {
   return events;
 }
 
-function indicatorLegend(layers: StockTechnicalChartLayers, text: Text) {
+function indicatorLegend(layers: StockTechnicalChartLayers, text: Omit<Text, 'volumeAverage'> & { volumeAverage: string }) {
   return [
     ...(layers.trend ? [
       { icon: 'band-up', label: `${text.band} · ${text.bullish}` }, { icon: 'band-down', label: text.bearish },
@@ -87,7 +91,9 @@ function indicatorLegend(layers: StockTechnicalChartLayers, text: Text) {
   ];
 }
 
-export function StockTechnicalPanel({ stockCode, data, phase, onRetry, language }: StockTechnicalPanelProps) {
+export function StockTechnicalPanel({
+  stockCode, data, phase, onRetry, language, interval = data?.interval ?? '1d', playbackScope = 0, onIntervalChange,
+}: StockTechnicalPanelProps) {
   const id = useId();
   const [layers, setLayers] = useState<StockTechnicalChartLayers>(DEFAULT_LAYERS);
   const [playback, setPlayback] = useState<Playback | null>(null);
@@ -95,60 +101,82 @@ export function StockTechnicalPanel({ stockCode, data, phase, onRetry, language 
   const reportLanguage = normalizeReportLanguage(language);
   const text = STOCK_TECHNICAL_TEXT[reportLanguage];
   const locale = NUMBER_LOCALES[reportLanguage];
-  const asOfSession = Number.isFinite(dayTimestamp(data?.asOfSession)) ? data?.asOfSession ?? null : null;
-  const timeline = data && data.status !== 'unavailable' ? observedBars(data.bars, asOfSession) : [];
-  const reportId = data?.reportId;
-  const sameReportPlayback = playback?.reportId === reportId ? playback : null;
-  const pickedIndex = sameReportPlayback ? timeline.findIndex((bar) => bar.date === sameReportPlayback.date) : -1;
+  const hourly = interval === '1h';
+  const periodText = hourly ? text.hourly : text;
+  const asOfSession = Number.isFinite(sessionTimestamp(data?.asOfSession)) ? data?.asOfSession ?? null : null;
+  const timeline = data && data.status !== 'unavailable' ? observedBars(data, asOfSession) : [];
+  const scope = data ? `${data.reportId}:${interval}:${playbackScope}` : undefined;
+  const scopedPlayback = playback?.scope === scope ? playback : null;
+  const pickedIndex = scopedPlayback ? timeline.findIndex((bar) => chartBarKey(bar) === scopedPlayback.barKey) : -1;
   const selectedIndex = pickedIndex >= 0 ? pickedIndex : timeline.length - 1;
   const selected = timeline[selectedIndex];
-  const selectedDate = selected?.date;
+  const selectedKey = selected ? chartBarKey(selected) : undefined;
   const atEnd = selectedIndex === timeline.length - 1;
-  // Feed every plot and date-derived label the same observed prefix during playback or scrubbing.
+  // Plots, indicators, marker history and the tooltip all receive the same observed prefix.
   const bars = atEnd ? timeline : timeline.slice(0, selectedIndex + 1);
-  const activeInspection = inspection?.reportId === reportId && inspection?.through === selectedDate ? inspection : null;
-  const inspectedDate = activeInspection?.hover ?? activeInspection?.pinned;
-  const inspectedIndex = inspectedDate ? bars.findIndex(({ date }) => date === inspectedDate) : -1;
+  const activeInspection = inspection?.scope === scope && inspection?.through === selectedKey ? inspection : null;
+  const inspectedKey = activeInspection?.hover ?? activeInspection?.pinned;
+  const inspectedIndex = inspectedKey ? bars.findIndex((bar) => chartBarKey(bar) === inspectedKey) : -1;
   const cursorIndex = inspectedIndex >= 0 ? inspectedIndex : selectedIndex;
   const readingBar = bars[cursorIndex];
-  const nextDate = timeline[selectedIndex + 1]?.date;
+  const next = timeline[selectedIndex + 1];
+  const nextKey = next ? chartBarKey(next) : undefined;
   const nextIsLast = selectedIndex + 1 === timeline.length - 1;
   const canPlay = phase === 'ready' && timeline.length > 1;
-  const playing = Boolean(canPlay && sameReportPlayback?.playing && nextDate);
+  const playing = Boolean(canPlay && scopedPlayback?.playing && nextKey);
 
   useEffect(() => {
-    if (!playing || reportId === undefined || !nextDate) return;
+    if (!playing || scope === undefined || !nextKey) return;
     const timer = window.setTimeout(() => {
-      setPlayback((current) => current?.reportId === reportId && current.playing && current.date === selectedDate
-        ? { reportId, date: nextDate, playing: !nextIsLast }
+      setPlayback((current) => current?.scope === scope && current.playing && current.barKey === selectedKey
+        ? { scope, barKey: nextKey, playing: !nextIsLast }
         : current);
     }, PLAYBACK_STEP_MS);
     return () => window.clearTimeout(timer);
-  }, [nextDate, nextIsLast, playing, reportId, selectedDate]);
+  }, [nextKey, nextIsLast, playing, scope, selectedKey]);
 
   const dateFormatter = new Intl.DateTimeFormat(locale, { year: 'numeric', month: 'short', day: 'numeric', timeZone: 'UTC' });
   const axisDateFormatter = new Intl.DateTimeFormat(locale, { month: 'short', day: 'numeric', timeZone: 'UTC' });
+  const intradayDateFormatter = new Intl.DateTimeFormat(locale, {
+    month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23', timeZone: NEW_YORK,
+  });
+  const clockFormatter = new Intl.DateTimeFormat(locale, {
+    hour: '2-digit', minute: '2-digit', hourCycle: 'h23', timeZone: NEW_YORK,
+  });
   const priceFormatter = new Intl.NumberFormat(locale, { minimumFractionDigits: 2, maximumFractionDigits: 4 });
   const compactFormatter = new Intl.NumberFormat(locale, { notation: 'compact', maximumFractionDigits: 1 });
   const volumeFormatter = new Intl.NumberFormat(locale, { maximumFractionDigits: 0 });
   const formatPrice = (value: number) => priceFormatter.format(value);
   const formatPoint = (value: number | null | undefined) => typeof value === 'number' && Number.isFinite(value) ? formatPrice(value) : '—';
   const formatVolume = (value: number | null | undefined) => typeof value === 'number' && Number.isFinite(value) ? volumeFormatter.format(value) : '—';
-  const labelDate = (date: string) => dateFormatter.format(dayTimestamp(date));
+  const labelDate = (date: string) => dateFormatter.format(sessionTimestamp(date));
+  const labelBar = (bar: StockTechnicalBar) => {
+    if (!hourly) return labelDate(bar.date);
+    const start = clockFormatter.format(hourTimestamp(bar.timestamp));
+    const end = clockFormatter.format(hourTimestamp(bar.endedAt));
+    return `${labelDate(bar.date)} ${start}–${end} ${text.exchangeTime}`;
+  };
+  const labelBarAxis = (date: string, bar?: StockTechnicalBar) => hourly && bar?.timestamp
+    ? intradayDateFormatter.format(hourTimestamp(bar.timestamp))
+    : axisDateFormatter.format(sessionTimestamp(date));
+  const barDateTime = (bar: StockTechnicalBar) => bar.timestamp ?? bar.date;
+  const asOfAt = data?.asOfAt && Number.isFinite(hourTimestamp(data.asOfAt)) ? data.asOfAt : null;
   const market = data?.market?.trim().toUpperCase();
   const currency = market === 'US' ? 'USD' : null;
   const priceBasis = data?.priceBasis === 'provider_adjusted' ? text.adjusted : data?.priceBasis === 'unadjusted' ? text.raw : text.unknownBasis;
   const provenanceByMode = { report_snapshot: text.snapshot, local_reconstruction: text.local, provider_reconstruction: text.provider };
   const provenance = data?.dataMode ? provenanceByMode[data.dataMode] : undefined;
-  const reason = data?.reason && Object.hasOwn(text.reasons, data.reason) ? text.reasons[data.reason as keyof Text['reasons']] : null;
+  const reason = (data?.reason && hourly && Object.hasOwn(text.hourlyReasons, data.reason)
+    ? text.hourlyReasons[data.reason as keyof Text['hourlyReasons']] : null)
+    ?? (data?.reason && Object.hasOwn(text.reasons, data.reason) ? text.reasons[data.reason as keyof Text['reasons']] : null);
   const hasVolume = bars.some(({ volume }) => volume !== null && Number.isFinite(volume) && volume >= 0);
   const hasAverageVolume = bars.some(({ volumeSma20 }) => typeof volumeSma20 === 'number' && Number.isFinite(volumeSma20));
   const showVolume = layers.volume && (hasVolume || (layers.volumeAverage && hasAverageVolume));
-  const pointsByDate = new Map((data?.momentumIndicators?.points ?? []).map((point) => [point.date, point]));
-  const momentum = bars.map(({ date }) => pointsByDate.get(date));
+  const pointsByBar = new Map((data?.momentumIndicators?.points ?? []).map((point) => [chartBarKey(point), point]));
+  const momentum = bars.map((bar) => pointsByBar.get(chartBarKey(bar)));
   const activePoint = momentum[cursorIndex];
   const recentEvents = layers.trend
-    ? bars.flatMap((bar) => signalEvents(bar).map((event) => ({ ...event, date: bar.date }))).slice(-4).reverse()
+    ? bars.flatMap((bar) => signalEvents(bar).map((event) => ({ ...event, bar }))).slice(-4).reverse()
     : [];
   const params = data?.indicators?.supertrend;
   const overlayParams = data?.indicators;
@@ -165,49 +193,51 @@ export function StockTechnicalPanel({ stockCode, data, phase, onRetry, language 
       ...(name === 'volume' && !checked ? { volumeAverage: false } : {}),
     }));
   };
-  const selectDate = (date: string) => {
-    if (reportId === undefined) return;
+  const select = (barKey: string) => {
+    if (scope === undefined) return;
     setInspection(null);
-    setPlayback({ reportId, date, playing: false });
+    setPlayback({ scope, barKey, playing: false });
   };
   const selectBar = (index: number) => {
-    if (timeline[index]) selectDate(timeline[index].date);
+    if (timeline[index]) select(chartBarKey(timeline[index]));
   };
   const togglePlayback = () => {
-    if (!canPlay || reportId === undefined || !selected) return;
+    if (!canPlay || scope === undefined || !selected) return;
     const start = !playing && atEnd ? timeline[0] : selected;
     setInspection(null);
-    setPlayback({ reportId, date: start.date, playing: !playing });
+    setPlayback({ scope, barKey: chartBarKey(start), playing: !playing });
   };
   const inspectBar = (index: number | null) => {
-    if (reportId === undefined || !selectedDate) return;
-    const hover = index === null ? null : bars[index]?.date ?? null;
+    if (scope === undefined || !selectedKey) return;
+    const bar = index === null ? undefined : bars[index];
+    const hover = bar ? chartBarKey(bar) : null;
     setInspection((current) => {
-      const scoped = current?.reportId === reportId && current.through === selectedDate ? current : null;
+      const scoped = current?.scope === scope && current.through === selectedKey ? current : null;
       if ((scoped?.hover ?? null) === hover) return current;
       const pinned = scoped?.pinned ?? null;
-      return hover || pinned ? { reportId, through: selectedDate, hover, pinned } : null;
+      return hover || pinned ? { scope, through: selectedKey, hover, pinned } : null;
     });
   };
   const pinBar = (index: number, toggle = false) => {
-    const pinned = bars[index]?.date;
-    if (reportId === undefined || !selectedDate || !pinned) return;
-    if (playing) setPlayback({ reportId, date: selectedDate, playing: false });
-    setInspection(toggle && activeInspection?.pinned === pinned ? null : { reportId, through: selectedDate, hover: null, pinned });
+    const bar = bars[index];
+    if (scope === undefined || !selectedKey || !bar) return;
+    const pinned = chartBarKey(bar);
+    if (playing) setPlayback({ scope, barKey: selectedKey, playing: false });
+    setInspection(toggle && activeInspection?.pinned === pinned ? null : { scope, through: selectedKey, hover: null, pinned });
   };
   const clearInspection = () => {
     if (!activeInspection) return false;
     setInspection(null);
     return true;
   };
-  const replay = atEnd && sameReportPlayback !== null;
+  const replay = atEnd && scopedPlayback !== null;
   const PlaybackIcon = playing ? Pause : replay ? RotateCcw : Play;
 
   const knnLabel = readingBar?.aiLabel === 'bullish' ? text.knnBullish : readingBar?.aiLabel === 'bearish' ? text.knnBearish
     : readingBar?.aiLabel === 'neutral' ? text.knnNeutral : '—';
   const squeezeState = activePoint?.squeezeState === 'on' ? text.squeezeOn : activePoint?.squeezeState === 'off' ? text.squeezeOff
     : activePoint?.squeezeState === 'neutral' ? text.squeezeNeutral : '—';
-  const legend = indicatorLegend(layers, text);
+  const legend = indicatorLegend(layers, { ...text, volumeAverage: periodText.volumeAverage });
   const readings: { title: string; values: Reading[] }[] = [
     { title: text.priceLayers, values: [
       ...(layers.trend && readingBar ? [
@@ -223,7 +253,7 @@ export function StockTechnicalPanel({ stockCode, data, phase, onRetry, language 
         { label: text.bbLower, value: formatPoint(readingBar?.bbLower) },
       ] : []),
     ] },
-    { title: text.volume, values: layers.volumeAverage ? [{ label: text.volumeAverage, value: formatVolume(readingBar?.volumeSma20) }] : [] },
+    { title: text.volume, values: layers.volumeAverage ? [{ label: periodText.volumeAverage, value: formatVolume(readingBar?.volumeSma20) }] : [] },
     { title: text.squeeze, values: layers.squeeze ? [
       { label: text.momentum, value: formatPoint(activePoint?.momentum) },
       { label: text.squeezeState, value: activePoint?.squeezeReleased ? text.release : squeezeState },
@@ -240,7 +270,7 @@ export function StockTechnicalPanel({ stockCode, data, phase, onRetry, language 
   const shownReadings = readings.filter(({ values }) => values.length > 0);
   const hasSelectedIndicator = shownReadings.some(({ values }) => values.some(({ value }) => value !== '—'));
   const providerPending = data?.reason === 'provider_pending';
-  const retry = <button type="button" className={styles.retry} onClick={() => { if (selectedDate) selectDate(selectedDate); onRetry(); }}><RefreshCw size={14} aria-hidden="true" />{text.retry}</button>;
+  const retry = <button type="button" className={styles.retry} onClick={() => { if (selectedKey) select(selectedKey); onRetry(); }}><RefreshCw size={14} aria-hidden="true" />{text.retry}</button>;
 
   return (
     <section className={styles.panel} data-testid="stock-technical-panel" aria-labelledby={`${id}-title`} aria-busy={phase === 'loading'}>
@@ -251,22 +281,34 @@ export function StockTechnicalPanel({ stockCode, data, phase, onRetry, language 
           <strong data-testid="stock-technical-ticker">{stockCode}</strong>
           {market && <span className={styles.market} data-testid="stock-technical-market">{market}</span>}
         </div>
-        {selected && <span className={styles.coverage}>{text.sample(bars.length)}</span>}
+        {selected && <span className={styles.coverage}>{periodText.sample(bars.length)}</span>}
       </header>
+      {onIntervalChange && (
+        <div className={`${styles.groups} ${styles.intervals}`} role="group" aria-label={text.intervalGroup}>
+          <button type="button" aria-pressed={!hourly} onClick={() => onIntervalChange('1d')}>{text.interval}</button>
+          <button type="button" aria-pressed={hourly} onClick={() => onIntervalChange('1h')}>{text.hourly.interval}</button>
+        </div>
+      )}
 
       {phase === 'loading' && <p className={styles.notice} role="status">{text.loading}</p>}
       {phase === 'error' && <div className={styles.notice} role="alert"><p>{text.error}</p>{retry}</div>}
       {phase === 'ready' && !selected && (
         <div className={styles.notice} role="status">
-          <p>{reason ?? text.empty}</p>
-          {(providerPending || data?.reason === 'no_daily_bars') && retry}
+          <p>{reason ?? periodText.empty}</p>
+          {(providerPending || data?.reason === 'no_daily_bars' || data?.reason === 'no_hourly_bars') && retry}
         </div>
       )}
       {selected && (
         <>
           <div className={styles.provenance}>
-            {atEnd && asOfSession && <span>{text.through} <time dateTime={asOfSession}>{labelDate(asOfSession)}</time></span>}
-            {(!atEnd || asOfSession !== selected.date) && <span>{atEnd ? text.lastBar : text.replayDate} <time dateTime={selected.date}>{labelDate(selected.date)}</time></span>}
+            {atEnd && asOfSession && (!hourly || asOfAt) && (
+              <span>{text.through} <time dateTime={hourly && asOfAt ? asOfAt : asOfSession}>
+                {hourly && asOfAt ? `${intradayDateFormatter.format(hourTimestamp(asOfAt))} ${text.exchangeTime}` : labelDate(asOfSession)}
+              </time></span>
+            )}
+            {(hourly || !atEnd || asOfSession !== selected.date) && (
+              <span>{atEnd ? periodText.lastBar : text.replayDate} <time dateTime={barDateTime(selected)}>{labelBar(selected)}</time></span>
+            )}
             {provenance && <span>{provenance}</span>}
             {data?.dataMode === 'provider_reconstruction' && data.priceCache === 'saved' && <span>{text.cacheSaved}</span>}
             {data?.dataMode === 'provider_reconstruction' && data.priceCache === 'reused' && <span>{text.cacheReused}</span>}
@@ -297,7 +339,7 @@ export function StockTechnicalPanel({ stockCode, data, phase, onRetry, language 
                   {choices.map(([name, label]) => (
                     <label key={name}>
                       <input type="checkbox" checked={layers[name]} onChange={(event) => toggleLayer(name, event.target.checked)} />
-                      {text[label]}
+                      {label === 'volumeAverage' ? periodText.volumeAverage : text[label]}
                     </label>
                   ))}
                 </fieldset>
@@ -312,43 +354,44 @@ export function StockTechnicalPanel({ stockCode, data, phase, onRetry, language 
             <button type="button" className={styles.playback} data-testid="stock-technical-playback" disabled={!canPlay} onClick={togglePlayback}>
               <PlaybackIcon size={15} aria-hidden="true" />{playing ? text.pause : replay ? text.replay : text.play}
             </button>
-            <label htmlFor={`${id}-date`}>{text.selectDate}</label>
+            <label htmlFor={`${id}-date`}>{periodText.selectDate}</label>
             <input id={`${id}-date`} type="range" min={0} max={timeline.length - 1} value={selectedIndex}
-              aria-valuetext={`${labelDate(selected.date)}, ${text.close} ${formatPrice(selected.close)}`}
-              onPointerDown={() => selectDate(selected.date)}
-              onKeyDown={(event) => { if (DATE_NAVIGATION_KEYS.has(event.key)) selectDate(selected.date); }}
+              aria-valuetext={`${labelBar(selected)}, ${text.close} ${formatPrice(selected.close)}`}
+              onPointerDown={() => select(chartBarKey(selected))}
+              onKeyDown={(event) => { if (DATE_NAVIGATION_KEYS.has(event.key)) select(chartBarKey(selected)); }}
               onChange={(event) => selectBar(event.target.valueAsNumber)} />
           </div>}
           <div className={styles.chartWorkspace}>
-            <div className={styles.readout} role="group" aria-label={text.values} data-testid="stock-technical-readout"
+            <div className={styles.readout} role="group" aria-label={periodText.values} data-testid="stock-technical-readout"
               data-inspection-mode={activeInspection?.hover ? 'hover' : activeInspection?.pinned ? 'pinned' : undefined}>
               <div className={styles.readoutHeader}>
-                <time dateTime={readingBar.date} className={styles.activeDate}>{labelDate(readingBar.date)}</time>
+                <time dateTime={barDateTime(readingBar)} className={styles.activeDate}>{labelBar(readingBar)}</time>
+                {hourly && readingBar.shortened && <span className={styles.inspectionHint}>{text.shortened}</span>}
                 <span className={styles.inspectionHint} id={`${id}-inspection`}>{text.inspectHint}</span>
-                <span className="sr-only" aria-live="polite">{activeInspection?.pinned && !activeInspection.hover ? labelDate(readingBar.date) : ''}</span>
+                <span className="sr-only" aria-live="polite">{activeInspection?.pinned && !activeInspection.hover ? labelBar(readingBar) : ''}</span>
               </div>
               <dl className={styles.prices}>
                 {[
                   { label: text.open, value: formatPrice(readingBar.open) }, { label: text.high, value: formatPrice(readingBar.high) },
                   { label: text.low, value: formatPrice(readingBar.low) }, { label: text.close, value: formatPrice(readingBar.close) },
                   ...(layers.volume ? [{ label: text.volume, value: formatVolume(readingBar.volume) }] : []),
-                ].map(({ label, value }) => <div key={label}><dt>{label}</dt><dd aria-label={value === '—' ? text.missingValue : undefined}>{value}</dd></div>)}
+                ].map(({ label, value }) => <div key={label}><dt>{label}</dt><dd aria-label={value === '—' ? periodText.missingValue : undefined}>{value}</dd></div>)}
               </dl>
               {shownReadings.map(({ title, values }) => (
                 <dl key={title} className={styles.indicatorValues} aria-label={title}>
-                  {values.map(({ label, value, direction }) => <div key={label}><dt>{label}</dt><dd data-direction={direction} aria-label={value === '—' ? text.missingValue : undefined}>{value}</dd></div>)}
+                  {values.map(({ label, value, direction }) => <div key={label}><dt>{label}</dt><dd data-direction={direction} aria-label={value === '—' ? periodText.missingValue : undefined}>{value}</dd></div>)}
                 </dl>
               ))}
-              {shownReadings.length > 0 && !hasSelectedIndicator && <p className={styles.warmup}>{text.warmup}</p>}
+              {shownReadings.length > 0 && !hasSelectedIndicator && <p className={styles.warmup}>{periodText.warmup}</p>}
             </div>
             <StockTechnicalChart
               bars={bars} index={cursorIndex} inspect={inspectBar} pin={pinBar} clearInspection={clearInspection}
-              inspectLabel={text.inspect} hintId={`${id}-inspection`} layers={{ ...layers, volume: showVolume }} momentum={momentum}
+              inspectLabel={periodText.inspect} hintId={`${id}-inspection`} layers={{ ...layers, volume: showVolume }} momentum={momentum}
               priceAxis={(value) => value >= 1000 ? compactFormatter.format(value) : formatPrice(value)}
-              dateAxis={(date) => axisDateFormatter.format(dayTimestamp(date))}
+              dateAxis={labelBarAxis}
               labels={{
-                price: `${stockCode} ${text.chart}`, volume: text.volume, squeeze: text.squeeze, tsi: text.tsi, rsi: text.rsi,
-                ema20: text.ema20, ema50: text.ema50, bollinger: text.bollinger, volumeAverage: text.volumeAverage,
+                price: `${stockCode} ${periodText.chart}`, volume: text.volume, squeeze: text.squeeze, tsi: text.tsi, rsi: text.rsi,
+                ema20: text.ema20, ema50: text.ema50, bollinger: text.bollinger, volumeAverage: periodText.volumeAverage,
                 macd: text.macd, macdSignal: text.macdSignal, macdHistogram: text.macdHistogram,
               }}
             />
@@ -357,9 +400,9 @@ export function StockTechnicalPanel({ stockCode, data, phase, onRetry, language 
           {recentEvents.length > 0 && <div className={styles.events}>
             <h4>{text.recent}</h4>
             <ul>
-              {recentEvents.map((event) => <li key={`${event.date}-${event.type}`}>
-                <button type="button" onClick={() => selectDate(event.date)}>
-                  <time dateTime={event.date}>{axisDateFormatter.format(dayTimestamp(event.date))}</time>
+              {recentEvents.map((event) => <li key={`${chartBarKey(event.bar)}-${event.type}`}>
+                <button type="button" onClick={() => select(chartBarKey(event.bar))}>
+                  <time dateTime={barDateTime(event.bar)}>{labelBarAxis(event.bar.date, event.bar)}</time>
                   <span>{text[event.type]}</span><strong data-direction={event.direction}>{text[event.direction]}</strong>
                 </button>
               </li>)}
@@ -369,8 +412,8 @@ export function StockTechnicalPanel({ stockCode, data, phase, onRetry, language 
             <summary>{text.settings}</summary>
             {params && <p><strong>{text.band}</strong> · {text.length} {params.length} · {text.factor} {params.factor} · {text.average} {params.movingAverage} · {text.neighbors} {params.neighbors} · {text.dataPoints} {params.dataPoints} · {text.priceLength} {params.priceLength} · {text.predictionLength} {params.predictionLength}</p>}
             {overlayParams?.ema && <p><strong>EMA</strong> · {text.length} {overlayParams.ema.periods.join(' / ')}</p>}
-            {(overlayParams?.bollinger || layers.bollinger) && <p>{text.bandMethod(overlayParams?.bollinger?.period ?? 20, overlayParams?.bollinger?.stddevMultiplier ?? 2)}</p>}
-            {overlayParams?.volumeSma && <p><strong>{text.volumeAverage}</strong> · SMA {overlayParams.volumeSma.period}</p>}
+            {(overlayParams?.bollinger || layers.bollinger) && <p>{periodText.bandMethod(overlayParams?.bollinger?.period ?? 20, overlayParams?.bollinger?.stddevMultiplier ?? 2)}</p>}
+            {overlayParams?.volumeSma && <p><strong>{periodText.volumeAverage}</strong> · SMA {overlayParams.volumeSma.period}</p>}
             {(overlayParams?.macd || layers.macd) && <p>{text.macdMethod(overlayParams?.macd?.fastPeriod ?? 12, overlayParams?.macd?.slowPeriod ?? 26, overlayParams?.macd?.signalPeriod ?? 9)}</p>}
             {groupParams && (
               <>
@@ -379,7 +422,7 @@ export function StockTechnicalPanel({ stockCode, data, phase, onRetry, language 
               </>
             )}
           </details>
-          <p className={styles.method}>{text.methodology}</p>
+          <p className={styles.method}>{periodText.methodology}</p>
         </>
       )}
     </section>

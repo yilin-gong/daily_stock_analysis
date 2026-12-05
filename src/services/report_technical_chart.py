@@ -1,4 +1,4 @@
-"""Completed daily candles and indicators anchored to an immutable analysis record."""
+"""Completed candles and indicators anchored to an immutable analysis record."""
 
 from __future__ import annotations
 
@@ -14,7 +14,7 @@ from hashlib import sha256
 from math import isfinite
 from threading import Lock
 from time import monotonic
-from typing import Any, Mapping, Sequence
+from typing import Any, Literal, Mapping, Sequence
 
 from src.core.trading_calendar import get_market_now, get_trading_dates, get_trading_session_close
 from src.market_phase_summary import extract_market_phase_summary
@@ -555,27 +555,39 @@ def _expire_failed_fetch(
             )
 
 
-def _indicators(bars: list[dict[str, Any]], sessions: tuple[date, ...], limit: int) -> dict[str, Any]:
+def _indicators(
+    bars: list[dict[str, Any]],
+    sessions: tuple[date, ...],
+    limit: int,
+    *,
+    bar_slots: Sequence[int] | None = None,
+) -> dict[str, Any]:
     from src.services.report_momentum_indicators import build_momentum_indicators
     from src.services.volume_supertrend import calculate_volume_supertrend
 
-    trend_points = calculate_volume_supertrend(bars, expected_dates=sessions, **_SUPERTREND)
-    momentum = build_momentum_indicators(bars, expected_dates=sessions)
+    expected_dates = sessions if bar_slots is None else None
+    trend_points = calculate_volume_supertrend(
+        bars, expected_dates=expected_dates, bar_slots=bar_slots, **_SUPERTREND,
+    )
+    momentum = build_momentum_indicators(bars, expected_dates=expected_dates, bar_slots=bar_slots)
     parameters = dict(momentum["parameters"])
     indicators = {"supertrend": _SUPERTREND}
     for name in _OVERLAY_PARAMETERS:
         if name in parameters:
             indicators[name] = parameters.pop(name)
 
-    session_indices = {day.isoformat(): index for index, day in enumerate(sessions)}
+    if bar_slots is None:
+        session_indices = {day.isoformat(): index for index, day in enumerate(sessions)}
+        bar_slots = [session_indices[bar["date"]] for bar in bars]
     chart_bars = []
     previous_index = None
-    for bar, trend, point in zip(bars, trend_points, momentum["points"], strict=True):
-        index = session_indices[bar["date"]]
+    for bar, trend, point, index in zip(bars, trend_points, momentum["points"], bar_slots, strict=True):
         chart_bars.append({
             **bar, **trend, **{name: point.get(name) for name in _OVERLAY_FIELDS},
             "session_break": previous_index is not None and index > previous_index + 1,
         })
+        if "timestamp" in bar:
+            point["timestamp"] = bar["timestamp"]
         previous_index = index
 
     return {
@@ -591,10 +603,53 @@ def _indicators(bars: list[dict[str, Any]], sessions: tuple[date, ...], limit: i
     }
 
 
+def _load_hourly_technical_chart(
+    db_manager: DatabaseManager, report_id: int, limit: int,
+) -> dict[str, Any] | None:
+    from src.services.report_hourly_chart import load_report_hourly_chart
+
+    hourly = load_report_hourly_chart(report_id, db_manager=db_manager, limit=limit)
+    if hourly is None:
+        return None
+    payload = dict(hourly)
+    expected = payload.pop("expected_timestamps", ())
+    warmup = payload.pop("warmup_bars", ())
+    if not payload["bars"]:
+        return payload
+
+    # Distinct exchange slots can share a NY session date. Actual slot order
+    # keeps both repeated-date candles and scheduled overnight jumps causal.
+    position = {_aware_time(value): index for index, value in enumerate(expected)}
+    report_at, as_of_at = (_aware_time(payload.get(key)) for key in ("report_at", "as_of_at"))
+    starts = [_aware_time(bar.get("timestamp")) for bar in warmup]
+    ends = [_aware_time(bar.get("ended_at")) for bar in warmup]
+    if (
+        not warmup or None in position or len(position) != len(expected)
+        or report_at is None or as_of_at is None or as_of_at > report_at
+        or any(
+            start is None or start not in position or end is None or not start < end <= as_of_at
+            for start, end in zip(starts, ends, strict=True)
+        )
+        or any(before >= after for before, after in zip(starts, starts[1:]))
+    ):
+        return {**payload, "bars": [], "status": "unavailable", "reason": "no_hourly_bars"}
+
+    computed = _indicators(list(warmup), (), limit, bar_slots=[position[start] for start in starts])
+    if payload["status"] == "available" and computed["bars"][-1]["ai_score"] is None:
+        payload.update(status="partial", reason="indicator_warmup")
+    return {**payload, **computed}
+
+
 def load_report_technical_chart(
-    db_manager: DatabaseManager, report_id: int, *, limit: int = DEFAULT_VISIBLE_BARS,
+    db_manager: DatabaseManager,
+    report_id: int,
+    *,
+    limit: int = DEFAULT_VISIBLE_BARS,
+    interval: Literal["1d", "1h"] = "1d",
 ) -> dict[str, Any] | None:
     """Read exactly one report and reconstruct only its eligible window when needed."""
+    if interval == "1h":
+        return _load_hourly_technical_chart(db_manager, report_id, limit)
     record = db_manager.get_analysis_history_by_id(report_id)
     if record is None:
         return None

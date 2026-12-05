@@ -42,6 +42,7 @@ from src.report_language import (
 )
 from src.storage import DatabaseManager
 from src.services.report_news_evidence import merge_report_news, report_news_published_at
+from src.services.stock_move_report import format_report_move, historical_report_move
 from src.services.run_diagnostics import build_run_diagnostic_summary
 from src.services.empty_news import (
     empty_news_disclosure,
@@ -1116,6 +1117,10 @@ class HistoryService:
                 current_price=raw_result.get("current_price"),
                 change_pct=raw_result.get("change_pct"),
                 model_used=raw_result.get("model_used"),
+                stock_move_explanation=raw_result.get("stock_move_explanation") or historical_report_move(
+                    code=record.code, name=record.name or record.code, context_snapshot=context_snapshot,
+                    news_content=record.news_content, raw_result=raw_result,
+                ),
             )
             guardrail_reason = extract_decision_guardrail_reason(raw_result)
             if guardrail_reason:
@@ -1185,6 +1190,9 @@ class HistoryService:
         news_disclosure = empty_news_disclosure(result, report_language)
         if news_disclosure:
             report_lines.extend([news_disclosure, ""])
+
+        if stock_move := format_report_move(result.stock_move_explanation, report_language):
+            report_lines.extend([stock_move, ""])
 
         # ========== 舆情与基本面概览（放在最前面）==========
         intel = dashboard.get('intelligence', {}) if dashboard else {}

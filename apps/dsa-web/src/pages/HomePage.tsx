@@ -11,7 +11,6 @@ import { ApiErrorAlert, Button, Drawer, InlineAlert, Tooltip } from '../componen
 import { DashboardStateBlock } from '../components/dashboard';
 import { StockAutocomplete } from '../components/StockAutocomplete';
 import { StockHistoryTrendDrawer } from '../components/history';
-import { HomeRecentReports } from '../components/history/HomeRecentReports';
 import './HomePage.css';
 import { ReportMarkdownDrawer } from '../components/report/ReportMarkdownDrawer';
 import { MarketReviewReportView } from '../components/report/MarketReviewReportView';
@@ -315,6 +314,7 @@ const HomePage: React.FC = () => {
   const [strategyMenuOpen, setStrategyMenuOpen] = useState(false);
   const [runFlowDrawer, setRunFlowDrawer] = useState<RunFlowDrawerState>({ open: false });
   const [duplicateBannerVisible, setDuplicateBannerVisible] = useState(false);
+  const workspaceRef = useRef<HTMLElement>(null);
   const [sidebarWorkspaceTab, setSidebarWorkspaceTab] = useState<HomeWorkspaceTab | null>(null);
   const [isTaskPanelCollapsed, setIsTaskPanelCollapsed] = useState<boolean>(() => (
     readTaskPanelCollapsedPreference() ?? false
@@ -343,7 +343,6 @@ const HomePage: React.FC = () => {
   const taskPanelPreferenceSettledRef = useRef(readTaskPanelCollapsedPreference() !== null);
   const dashboardScrollRef = useRef<HTMLElement | null>(null);
   const overviewHeading = useRef<HTMLHeadingElement>(null);
-  const workspaceRef = useRef<HTMLElement>(null);
   const originalTrigger = useRef<HTMLElement | null>(null);
   const previousDetail = useRef(false);
   const target = new URLSearchParams(location.search).get('report');
@@ -402,12 +401,7 @@ const HomePage: React.FC = () => {
     selectedReport,
     isLoadingReport,
     isHistoryTrendOpen,
-    historyItems,
-    historyLoadError,
-    marketReviewHistoryLoadError,
-    isLoadingHistory,
     marketReviewHistoryItems,
-    isLoadingMarketReviewHistory,
     stockHistoryItems,
     stockHistoryTotal,
     stockHistoryHasMore,
@@ -799,8 +793,12 @@ const HomePage: React.FC = () => {
 
   useEffect(() => {
     if (!canLookupWatchlistHistory) {
-      setWatchlistHistoryItemsByCode(new Map());
-      setWatchlistHistoryLookupState({ signature: '', settledKeys: new Set(), failedKeys: new Set() });
+      // Preserve the previous snapshot during a background refresh. Identity
+      // resolution must still start fresh when the index registry is unavailable.
+      if (!isStockIndexReady || !isStockBarInitialLoadSettled) {
+        setWatchlistHistoryItemsByCode(new Map());
+        setWatchlistHistoryLookupState({ signature: '', settledKeys: new Set(), failedKeys: new Set() });
+      }
       return undefined;
     }
 
@@ -844,7 +842,14 @@ const HomePage: React.FC = () => {
             next.set(key, toStockBarItemFromHistoryItem(entry.item));
           }
         }
-        setWatchlistHistoryItemsByCode(next);
+        setWatchlistHistoryItemsByCode((previous) => {
+          const merged = new Map(next);
+          for (const key of failedKeys) {
+            const saved = previous.get(key);
+            if (saved) merged.set(key, saved);
+          }
+          return merged;
+        });
         setWatchlistHistoryLookupState({
           signature: currentSignature,
           settledKeys: new Set(missingKeys),
@@ -852,7 +857,6 @@ const HomePage: React.FC = () => {
         });
       } catch {
         if (!isCanceled) {
-          setWatchlistHistoryItemsByCode(new Map());
           setWatchlistHistoryLookupState({
             signature: currentSignature,
             settledKeys: new Set(missingKeys),
@@ -866,7 +870,7 @@ const HomePage: React.FC = () => {
       isCanceled = true;
       abortController.abort();
     };
-  }, [canLookupWatchlistHistory, getWatchlistCodeKey, watchlistHistoryRetryVersion, watchlistMissingHistoryEntries, watchlistMissingHistorySignature]);
+  }, [canLookupWatchlistHistory, isStockIndexReady, isStockBarInitialLoadSettled, getWatchlistCodeKey, watchlistHistoryRetryVersion, watchlistMissingHistoryEntries, watchlistMissingHistorySignature]);
 
   const clearMarketReviewState = useCallback(() => {
     stopMarketReviewPolling();
@@ -912,12 +916,6 @@ const HomePage: React.FC = () => {
     }
   };
 
-  const openWorkspaceHistory = () => {
-    setSidebarWorkspaceTab('history');
-    workspaceRef.current?.focus({ preventScroll: true });
-    workspaceRef.current?.scrollIntoView?.({ block: 'start' });
-  };
-
   const handleRefreshWatchlist = useCallback(async () => {
     await Promise.all([
       refreshWatchlist(),
@@ -937,8 +935,6 @@ const HomePage: React.FC = () => {
       if (stockCode === 'MARKET') {
         await refreshMarketReviewHistory(false);
       }
-    } catch {
-      // error silently ignored
     } finally {
       setIsDeletingStock(false);
     }
@@ -1245,7 +1241,7 @@ const HomePage: React.FC = () => {
     watchlistState.watchlistCodes.map((code) => {
       const identity = getWatchlistCodeIdentity(code);
       const key = identity.key;
-      const latestItemCandidate = key
+      const latestItem = key
         ? stockBarItemByCode.get(key) ?? watchlistHistoryItemsByCode.get(key)
         : undefined;
       const isMissingFromStockBar = Boolean(key && !stockBarItemByCode.has(key));
@@ -1273,9 +1269,6 @@ const HomePage: React.FC = () => {
         hasFailedHistoryLookup
         || (stockBarRefreshFailed && !hasPendingHistoryLookup)
       );
-      const latestItem = isTodayStatusLoading || isTodayStatusUnknown
-        ? undefined
-        : latestItemCandidate;
       return {
         code,
         assetType: identity.assetType,
@@ -1533,7 +1526,6 @@ const HomePage: React.FC = () => {
     });
   }, [marketReviewHistoryItems, stockBarItems, t]);
 
-  const recentReports = useMemo(() => [...historyItems, ...marketReviewHistoryItems], [historyItems, marketReviewHistoryItems]);
   const usEdition = import.meta.env.VITE_DSA_DEFAULT_MARKET === 'us';
   const dateKey = usEdition ? todayNewYorkKey : todayDateKey;
   const dateLabel = new Intl.DateTimeFormat(uiLanguage === 'zh' ? 'zh-CN' : 'en-US', {
@@ -1703,7 +1695,10 @@ const HomePage: React.FC = () => {
             <section ref={workspaceRef} tabIndex={-1} aria-label={t('home.stockPanelTitle')} className="research-workspace">
               <HomeStockWorkspace
                 activeTab={activeWorkspaceTab}
-                onTabChange={setSidebarWorkspaceTab}
+                onTabChange={(tab) => {
+                  setSidebarWorkspaceTab(tab);
+                  workspaceRef.current?.focus({ preventScroll: true });
+                }}
                 watchlistRows={watchlistRows}
                 watchlistLoading={watchlistState.isLoading || !isStockIndexReady}
                 watchlistActioning={watchlistState.isActioning}
@@ -1733,13 +1728,6 @@ const HomePage: React.FC = () => {
           </div>
           <aside className="research-rail" aria-label={t('home.reportsAndTools')}>
             {usEdition && <HomeUsSectors active={!readingReport} />}
-            <HomeRecentReports
-              items={recentReports}
-              isLoading={isLoadingHistory || isLoadingMarketReviewHistory}
-              hasLoadError={Boolean(historyLoadError || marketReviewHistoryLoadError)}
-              onSelectReport={handleHistoryItemClick}
-              onOpenHistory={openWorkspaceHistory}
-            />
             <TaskPanel
               tasks={activeTasks}
               onOpenRunFlow={openTaskRunFlow}

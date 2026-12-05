@@ -43,15 +43,15 @@ export const StockBarItemComponent: React.FC<StockBarItemProps> = ({
     .replace('Market phase: ', '');
 
   return (
-    <button
-      type="button"
-      onClick={() => onClick(item.id)}
-      aria-label={t('history.itemAria', { name: stockName, code: item.stockCode })}
-      className={`home-history-item w-full min-w-0 flex-1 text-left p-2.5 group/item ${
-        isViewing ? 'home-history-item-selected' : ''
-      }`}
-    >
-      <div className="relative z-10 flex items-center gap-2.5">
+    <div className={`home-history-item w-full min-w-0 flex-1 p-2.5 ${isViewing ? 'home-history-item-selected' : ''}`}>
+      <button
+        type="button"
+        onClick={() => onClick(item.id)}
+        aria-label={t('history.itemAria', { name: stockName, code: item.stockCode })}
+        aria-current={isViewing || undefined}
+        className="absolute inset-0 z-10 rounded-[inherit] focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary"
+      />
+      <div className="pointer-events-none relative z-20 flex items-center gap-2.5">
         {isMarketReview ? (
           <div className="w-1 h-8 rounded-full flex-shrink-0 bg-amber-400" style={{ boxShadow: '0 0 10px rgba(251,191,36,0.4)' }} />
         ) : sentimentColor ? (
@@ -104,15 +104,12 @@ export const StockBarItemComponent: React.FC<StockBarItemProps> = ({
                 <Button
                   variant="ghost"
                   size="xsm"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    onDelete(item.stockCode);
-                  }}
+                  onClick={() => onDelete(item.stockCode)}
                   disabled={isDeleting}
-                  className="opacity-0 group-hover/item:opacity-100 transition-opacity h-6 w-6 p-0 flex items-center justify-center"
+                  className="pointer-events-auto h-11 w-11 shrink-0 p-0 focus-visible:outline-2 focus-visible:outline-primary disabled:pointer-events-auto"
                   aria-label={t('history.deleteRecord', { name: item.stockName || item.stockCode })}
                 >
-                  <svg className="h-3.5 w-3.5 text-danger" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <svg aria-hidden="true" className="h-3.5 w-3.5 text-danger" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                     <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
                   </svg>
                 </Button>
@@ -150,6 +147,6 @@ export const StockBarItemComponent: React.FC<StockBarItemProps> = ({
           </div>
         </div>
       </div>
-    </button>
+    </div>
   );
 };

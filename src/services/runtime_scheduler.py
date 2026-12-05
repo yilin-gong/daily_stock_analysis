@@ -77,7 +77,14 @@ def _run_scheduled_analysis_process(
                 raise
     schedule_args_overrides = dict(schedule_args_overrides)
     scheduled_for = schedule_args_overrides.pop("_scheduled_for", None)
-    service = RuntimeSchedulerService(schedule_args_overrides=schedule_args_overrides)
+    if schedule_args_overrides.pop("_us_session_automation", False):
+        from src.services.us_session_scheduler import run_us_session_occurrence
+
+        service = RuntimeSchedulerService(
+            task_runner=run_us_session_occurrence, schedule_args_overrides=schedule_args_overrides,
+        )
+    else:
+        service = RuntimeSchedulerService(schedule_args_overrides=schedule_args_overrides)
     success = service._run_analysis_locked(
         stock_codes,
         scheduled_for=datetime.fromisoformat(scheduled_for) if scheduled_for else None,
@@ -262,6 +269,8 @@ class RuntimeSchedulerService:
         run_immediately_in_background: bool = False,
         background_tasks_provider: Optional[Callable[[Config], List[Dict[str, Any]]]] = None,
         schedule_args_overrides: Optional[Dict[str, Any]] = None,
+        us_session_automation: bool = False,
+        exchange_schedule_active: Optional[Callable[[Config], bool]] = None,
     ) -> None:
         self._config_provider = config_provider
         self._task_runner = task_runner
@@ -275,6 +284,8 @@ class RuntimeSchedulerService:
         self._owns_schedule = owns_schedule
         self._force_enabled = force_enabled
         self._run_immediately_in_background = run_immediately_in_background
+        self._us_session_automation = us_session_automation
+        self._exchange_schedule_active = exchange_schedule_active
         self._background_tasks_provider = background_tasks_provider
         self._schedule_args_overrides = {
             key: value
@@ -507,6 +518,8 @@ class RuntimeSchedulerService:
             context = multiprocessing.get_context("spawn")
             result_queue = context.Queue()
             overrides = dict(self._schedule_args_overrides)
+            if self._us_session_automation:
+                overrides["_us_session_automation"] = True
             if scheduled_for is not None:
                 overrides["_scheduled_for"] = scheduled_for.isoformat()
             process = context.Process(
@@ -645,7 +658,13 @@ class RuntimeSchedulerService:
             fallback_time=getattr(config, "schedule_time", "18:00"),
         )
 
+    def dispatch_occurrence(self, scheduled_for: datetime, stock_codes: Optional[List[str]] = None) -> bool:
+        """Start an exact occurrence through the shared watchdog and in-process lock."""
+        return self._start_analysis_watchdog(stock_codes=stock_codes, scheduled_for=scheduled_for)
+
     def _is_schedule_enabled(self, config: Config) -> bool:
+        if self._exchange_schedule_active is not None and self._exchange_schedule_active(config):
+            return False
         return self._force_enabled or bool(getattr(config, "schedule_enabled", False))
 
     def _current_background_tasks(self, config: Config) -> List[Dict[str, Any]]:

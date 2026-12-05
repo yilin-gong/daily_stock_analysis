@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { homeAttentionApi, type HomeAttentionEvent, type HomeAttentionSnapshot, type HomeEventCoverage, type HomeKeyDateEvent } from '../../../api/homeAttention';
 import { toCamelCase } from '../../../api/utils';
 import { HomeAttention } from '../HomeAttention';
+import { HomeEventFacts } from '../HomeEventEvidence';
 
 vi.mock('../../../api/homeAttention', () => ({ homeAttentionApi: { getSnapshot: vi.fn() } }));
 
@@ -226,8 +227,8 @@ describe('Home attention and holding events', () => {
     expect(recent.getByText('0 个岗位')).toBeVisible();
     expect(recent.getByText('2.19 USD / 每股')).toBeVisible();
     expect(recent.getByText('2.13 USD / 每股')).toBeVisible();
-    expect(recent.getByText('高于一致预期')).toBeVisible();
-    expect(recent.getByText('高于前值')).toBeVisible();
+    expect(recent.getByText('高于一致预期')).toHaveAttribute('data-comparison', 'above');
+    expect(recent.getByText('高于前值')).toHaveAttribute('data-comparison', 'above');
     expect(recent.getByRole('link', { name: '数值来源' })).toHaveAttribute('href', 'https://www.bls.gov/news.release/empsit.htm');
     expect(weeklyRegion().getByText('营收一致预期暂未核实。')).toBeVisible();
     expect(weeklyRegion().getByText('1.7 币种未记录 / 每股')).toBeVisible();
@@ -241,6 +242,27 @@ describe('Home attention and holding events', () => {
     expect(within(hearingFacts).getByText(/公司是否受到影响取决于已公布议题/)).toBeVisible();
     expect(within(hearingFacts).getByText(/调整芯片出口限制或许可条件/)).toBeVisible();
     expect(getSnapshot).toHaveBeenCalledOnce();
+  });
+
+  it('highlights both valid comparisons and keeps zero, missing and unmatched estimates distinct', () => {
+    const { container, rerender } = render(<HomeEventFacts evidence={{ resultStatus: 'published', metrics: [
+      { key: 'eps', unit: 'per_share', actual: 0, consensus: -0, previous: -1 },
+      { key: 'revenue', unit: 'amount', actual: 0, previous: 500 },
+      { key: 'eps_consensus', unit: 'usd_per_share', consensus: 1 },
+      { key: 'incomplete_unit', label: 'Unit not recorded', unit: '', actual: 2, previous: 1 },
+      { key: 'below_precision', label: 'Below shown precision', unit: 'amount', actual: 1.00000002, previous: 1 },
+    ] }} kind="earnings" language="en" source="yfinance" />);
+
+    expect(screen.getByText('In line with consensus')).toHaveAttribute('data-comparison', 'equal');
+    expect(screen.getByText('Above previous')).toHaveAttribute('data-comparison', 'above');
+    expect(screen.getByText('Below previous')).toHaveAttribute('data-comparison', 'below');
+    expect(container.querySelectorAll('[data-comparison]')).toHaveLength(3);
+    expect(screen.getByText('Below previous').querySelector('svg')).toHaveAttribute('aria-hidden', 'true');
+
+    rerender(<HomeEventFacts evidence={{ resultStatus: 'awaiting_release', metrics: [
+      { key: 'eps', unit: 'usd_per_share', actual: 3, consensus: 2 },
+    ] }} kind="earnings" language="en" source="yfinance" />);
+    expect(container.querySelectorAll('[data-comparison]')).toHaveLength(0);
   });
 
   it('rechecks pending key dates only twice and then makes a manual retry available', async () => {

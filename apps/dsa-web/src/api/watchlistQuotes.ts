@@ -14,6 +14,8 @@ export interface WatchlistQuotesSnapshot {
   marketState: 'open' | 'closed' | 'unknown';
   updatedAt: string | null;
   nextRefreshAt: string | null;
+  hourlyAnalysisEnabled?: boolean;
+  afterCloseReviewDelayMinutes?: number | null;
   quotes: WatchlistQuote[];
 }
 

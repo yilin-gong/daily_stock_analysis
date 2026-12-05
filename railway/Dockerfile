@@ -175,6 +175,7 @@ ENV ENV_FILE=/app/data/runtime.env \
     DSA_CODEX_NEWS_ENABLED=true \
     DSA_US_SIGNAL_OUTCOME_REFILL_ENABLED=true \
     DSA_WATCHLIST_AUTO_QUOTES_ENABLED=true \
+    DSA_US_SESSION_AUTOMATION_ENABLED=true \
     PATH="/opt/dsa-codex/bin:/opt/dsa-codex/codex-path:${PATH}"
 
 COPY --from=runtime-patches --chown=root:root /tmp/dsa-source/ /app/

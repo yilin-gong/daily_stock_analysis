@@ -31,6 +31,7 @@ from src.services.decision_signal_service import (
 )
 from src.services.decision_signal_us_prices import UsSignalOutcomePrices
 from src.services.stock_code_utils import normalize_code
+from src.services.stock_daily_window_resolver import us_daily_price_window_reason
 from src.storage import (
     DatabaseManager,
     DecisionSignalFeedbackRecord,
@@ -42,7 +43,7 @@ from src.utils.sanitize import sanitize_decision_signal_text
 
 logger = logging.getLogger(__name__)
 
-DECISION_SIGNAL_OUTCOME_ENGINE_VERSION = "decision-signal-v2"
+DECISION_SIGNAL_OUTCOME_ENGINE_VERSION = "decision-signal-v3"
 SUPPORTED_OUTCOME_HORIZONS = {
     "1d": 1,
     "3d": 3,
@@ -63,6 +64,7 @@ RETRYABLE_UNABLE_REASONS = frozenset({
     "invalid_end_close",
     "invalid_price_window",
     "inconsistent_price_basis",
+    "incomplete_daily_bar",
     "trading_calendar_unavailable",
     "window_not_due",
 })
@@ -676,15 +678,7 @@ class DecisionSignalOutcomeService:
         if any(not cls._is_positive_finite(bar.close) for bar in forward_bars[:-1]):
             return "invalid_price_window"
 
-        # StockDaily uses one timestamp per provider batch. A single Yahoo
-        # batch also ensures split/dividend adjustments share the same vintage.
-        batch = start_bar.updated_at
-        if batch is None or any(
-            bar.data_source != "YfinanceFetcher" or bar.updated_at != batch
-            for bar in (start_bar, *forward_bars)
-        ):
-            return "inconsistent_price_basis"
-        return None
+        return us_daily_price_window_reason((start_bar, *forward_bars), sources={"YfinanceFetcher"})
 
     @staticmethod
     def _direction_for_action(action: Optional[str]) -> Optional[str]:

@@ -258,6 +258,8 @@ const formatMarketHighLow = (high: unknown, low: unknown): string => {
 };
 
 const MARKET_REVIEW_TEXT: Record<ReportLanguage, {
+  usSessionDate: string;
+  archivedAt: string;
   reviewSummary: string;
   noReviewSummary: string;
   noSentimentScore: string;
@@ -281,6 +283,8 @@ const MARKET_REVIEW_TEXT: Record<ReportLanguage, {
   lagging: string;
 }> = {
   zh: {
+    usSessionDate: '美东交易日',
+    archivedAt: '归档于',
     reviewSummary: '复盘摘要',
     noReviewSummary: '暂无摘要',
     noSentimentScore: '暂无评分',
@@ -304,6 +308,8 @@ const MARKET_REVIEW_TEXT: Record<ReportLanguage, {
     lagging: '领跌',
   },
   en: {
+    usSessionDate: 'New York trading session',
+    archivedAt: 'Archived',
     reviewSummary: 'Review Summary',
     noReviewSummary: 'No review summary yet',
     noSentimentScore: 'No score yet',
@@ -327,6 +333,8 @@ const MARKET_REVIEW_TEXT: Record<ReportLanguage, {
     lagging: 'Lagging',
   },
   ko: {
+    usSessionDate: '뉴욕 거래일',
+    archivedAt: '저장 시각',
     reviewSummary: '리뷰 요약',
     noReviewSummary: '요약 없음',
     noSentimentScore: '점수 없음',
@@ -386,6 +394,9 @@ export const MarketReviewReportView: React.FC<MarketReviewReportViewProps> = ({
   const hasStructuredContent = Boolean(marketReviewPayload?.sections?.length || marketReviewPayload?.markets);
   const isLoading = Boolean(recordId && !providedContent && !hasStructuredContent && loadedMarkdown?.recordId !== recordId && !error);
   const displayTitle = marketReviewPayload?.rootTitle || marketReviewPayload?.title || meta?.stockName || 'Market Review';
+  const sectorSnapshot = marketReviewPayload?.usSectorSnapshot;
+  const sessionDate = marketReviewPayload?.region === 'us' && sectorSnapshot?.market === 'us'
+    && marketReviewPayload.date === sectorSnapshot.asOfDate ? sectorSnapshot.asOfDate : null;
   const structuredContent = useMemo(
     () => stripTopHeading(content, displayTitle),
     [content, displayTitle],
@@ -487,7 +498,15 @@ export const MarketReviewReportView: React.FC<MarketReviewReportViewProps> = ({
               {meta?.stockCode ? (
                 <span className="home-accent-chip px-2 py-0.5 font-mono">{meta.stockCode}</span>
               ) : null}
-              {meta?.createdAt ? <span>{new Date(meta.createdAt).toLocaleString()}</span> : null}
+              {sessionDate ? (
+                <span>{marketReviewText.usSessionDate} <time dateTime={sessionDate}>{sessionDate}</time></span>
+              ) : null}
+              {meta?.createdAt ? (
+                <span>
+                  {sessionDate ? `${marketReviewText.archivedAt} ` : ''}
+                  <time dateTime={meta.createdAt}>{new Date(meta.createdAt).toLocaleString()}</time>
+                </span>
+              ) : null}
             </div>
           </div>
 

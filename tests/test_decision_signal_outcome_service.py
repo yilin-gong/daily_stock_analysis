@@ -7,6 +7,7 @@ import json
 import os
 from datetime import date, datetime
 from types import SimpleNamespace
+from zoneinfo import ZoneInfo
 
 import pandas as pd
 import pytest
@@ -891,3 +892,40 @@ def test_batch_uses_oldest_retryable_horizon_timestamp_for_signal_order(isolated
 
     assert result["updated"] == 2
     assert {item["signal_id"] for item in result["items"]} == {multi_horizon_id}
+
+
+def test_saved_preclose_mark_is_retryable_and_never_reuses_legacy_outcome(isolated_db, monkeypatch):
+    _set_us_review_session(monkeypatch, date(2024, 1, 10))
+    anchor, end = date(2024, 1, 8), date(2024, 1, 9)
+    signal_id = _add_signal(isolated_db, code="AAPL", market="us", horizon="1d", session_date=anchor.isoformat())
+    preclose = datetime(2024, 1, 9, 12, tzinfo=ZoneInfo("America/New_York")).astimezone().replace(tzinfo=None)
+    with isolated_db.session_scope() as session:
+        for day, close in ((anchor, 100), (end, 110)):
+            session.add(StockDaily(
+                code="AAPL", date=day, close=close, high=close, low=close,
+                data_source="YfinanceFetcher", updated_at=preclose,
+            ))
+        session.add(DecisionSignalOutcomeRecord(
+            signal_id=signal_id, horizon="1d", engine_version="decision-signal-v2",
+            eval_status="completed", stock_return_pct=10, outcome="hit",
+        ))
+    attempted = []
+
+    def refill(prices, stock_code, dates):
+        attempted.append((stock_code, dates))
+        if len(attempted) == 2:
+            return [SimpleNamespace(date=day, close=100, high=100, low=100) for day in dates]
+        return None
+
+    monkeypatch.setattr(decision_signal_us_prices.UsSignalOutcomePrices, "missing_window", refill)
+    service = DecisionSignalOutcomeService(db_manager=isolated_db)
+    waiting = service.run_outcomes(signal_id=signal_id)["items"][0]
+    assert waiting["eval_status"] == "unable"
+    assert waiting["unable_reason"] == "incomplete_daily_bar"
+    assert waiting["stock_return_pct"] is None
+    updated = service.run_outcomes(signal_id=signal_id)["items"][0]
+    assert updated["eval_status"] == "completed"
+    assert updated["stock_return_pct"] == 0
+    assert attempted == [("AAPL", (anchor, end))] * 2
+    legacy = service.list_outcomes(signal_id=signal_id, engine_version="decision-signal-v2")["items"][0]
+    assert legacy["stock_return_pct"] == 10

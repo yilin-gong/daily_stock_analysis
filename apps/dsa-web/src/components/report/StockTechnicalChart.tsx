@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type KeyboardEvent, type PointerEvent } from 'react';
 import type { StockTechnicalBar, StockTechnicalMomentumPoint } from '../../types/stockTechnicalChart';
+import { chartBarKey } from '../../utils/stockTechnicalTime';
 import styles from './StockTechnicalPanel.module.css';
 import layersCss from './StockTechnicalLayers.module.css';
 
@@ -71,6 +72,7 @@ interface PlotGeometry {
   right: number;
   index: number;
   cursorDate: string;
+  cursorTimestamp?: string | null;
   slot: number;
   x: (index: number) => number;
   breaks: readonly boolean[];
@@ -123,7 +125,7 @@ function TimeProjection({ plot, top, bottom }: { plot: PlotGeometry; top: number
       {plot.breaks.map((hasGap, i) => hasGap && i > 0 ? (
         <line key={i} className={layersCss.gap} data-session-gap="true" x1={plot.x(i) - plot.slot / 2} x2={plot.x(i) - plot.slot / 2} y1={top} y2={bottom} />
       ) : null)}
-      <line className={styles.cursor} data-chart-cursor="true" data-cursor-date={plot.cursorDate} x1={plot.x(plot.index)} x2={plot.x(plot.index)} y1={top} y2={bottom} />
+      <line className={styles.cursor} data-chart-cursor="true" data-cursor-date={plot.cursorDate} data-cursor-timestamp={plot.cursorTimestamp ?? undefined} x1={plot.x(plot.index)} x2={plot.x(plot.index)} y1={top} y2={bottom} />
     </>
   );
 }
@@ -157,7 +159,7 @@ function TrendMarkers({ bars, plot, y, top, bottom }: {
     const flipY = flip ? directionY(flip, padding) : 0;
     const flipSize = flip === 'bullish' ? -halfWidth : halfWidth;
     return (
-      <g key={bar.date}>
+      <g key={chartBarKey(bar)}>
         {flip && <path className={styles.flip} data-direction={flip} data-signal={bar.aiSignal ? 'confirmed' : 'flip'} d={`M${center},${flipY + flipSize}l-${halfWidth},${-flipSize * 2}h${halfWidth * 2}Z`} />}
         {aiStart && <circle className={styles.aiStart} data-direction={aiStart} data-signal="knn-start" cx={center} cy={directionY(aiStart, padding + (flip === aiStart ? halfWidth + radius + 2 : 0))} r={radius} />}
       </g>
@@ -191,7 +193,7 @@ interface StockTechnicalChartProps {
   layers: Readonly<StockTechnicalChartLayers>;
   momentum: (StockTechnicalMomentumPoint | undefined)[];
   priceAxis: AxisFormat;
-  dateAxis: (date: string) => string;
+  dateAxis: (date: string, bar?: StockTechnicalBar) => string;
   labels: ChartLabels;
 }
 
@@ -203,8 +205,11 @@ export function StockTechnicalChart({ bars, index, inspect, pin, clearInspection
   const right = width - 55;
   const slot = (right - left) / bars.length;
   const x = (i: number) => left + slot * (i + .5);
-  const plot: PlotGeometry = { width, left, right, index, cursorDate: bars[index].date, slot, x, breaks: bars.map((bar) => bar.sessionBreak === true) };
-  const visibleMomentum = bars.map((bar, i) => momentum[i]?.date === bar.date ? momentum[i] : undefined);
+  const plot: PlotGeometry = { width, left, right, index, cursorDate: bars[index].date, cursorTimestamp: bars[index].timestamp, slot, x, breaks: bars.map((bar) => bar.sessionBreak === true) };
+  const visibleMomentum = bars.map((bar, i) => {
+    const point = momentum[i];
+    return point && chartBarKey(point) === chartBarKey(bar) ? point : undefined;
+  });
   const overlayValues = (field: OverlayName) => bars.map((bar) => bar[field]);
   const ema20 = layers.ema ? overlayValues('ema20') : [];
   const ema50 = layers.ema ? overlayValues('ema50') : [];
@@ -277,7 +282,7 @@ export function StockTechnicalChart({ bars, index, inspect, pin, clearInspection
         const index = pointerIndex(event);
         if (index !== null) pin(index, true);
       }}>
-      <svg data-testid="stock-technical-chart" role="img" aria-label={labels.price}
+      <svg data-testid="stock-technical-chart" data-chart-interval={bars[0].timestamp ? '1h' : '1d'} role="img" aria-label={labels.price}
         width="100%" height={chartBottom + 4} viewBox={`0 0 ${width} ${chartBottom + 4}`}>
         <ScaleGuides ticks={priceTicks} y={y} plot={plot} format={priceAxis} />
         <BollingerBand upper={bbUpper} lower={bbLower} plot={plot} y={y} />
@@ -286,7 +291,8 @@ export function StockTechnicalChart({ bars, index, inspect, pin, clearInspection
           const bodyHeight = Math.max(1, Math.abs(y(bar.open) - y(bar.close)));
           const volumeHeight = finite(bar.volume) ? volumeBottom - volumeY(Math.max(0, bar.volume)) : 0;
           return (
-            <g key={bar.date} data-candle-date={bar.date} data-direction={bar.close < bar.open ? 'bearish' : bar.close > bar.open ? 'bullish' : 'neutral'}>
+            <g key={chartBarKey(bar)} data-candle-date={bar.date} data-candle-timestamp={bar.timestamp ?? undefined}
+              data-candle-ended-at={bar.endedAt ?? undefined} data-direction={bar.close < bar.open ? 'bearish' : bar.close > bar.open ? 'bullish' : 'neutral'}>
               <line className={styles.wick} x1={x(i)} x2={x(i)} y1={y(bar.high)} y2={y(bar.low)} />
               <rect className={styles.candle} x={x(i) - bodyWidth / 2} y={top} width={bodyWidth} height={bodyHeight} />
               {layers.volume && volumeHeight > 0 && <rect className={styles.volume} data-volume-bar="true" x={x(i) - bodyWidth / 2} y={volumeBottom - volumeHeight} width={bodyWidth} height={volumeHeight} />}
@@ -307,7 +313,7 @@ export function StockTechnicalChart({ bars, index, inspect, pin, clearInspection
         {layers.trend && <TrendMarkers bars={bars} plot={plot} y={y} top={priceTop} bottom={priceBottom} />}
         {dateTicks.map((i) => (
           <text key={i} className={styles.axis} textAnchor={i === 0 ? 'start' : i === bars.length - 1 ? 'end' : 'middle'} x={i === 0 ? left : i === bars.length - 1 ? right : x(i)} y={chartBottom - 3}>
-            {dateAxis(bars[i].date)}
+            {dateAxis(bars[i].date, bars[i])}
           </text>
         ))}
       </svg>
@@ -346,7 +352,7 @@ function MomentumPlot({ points, plot, label, format }: {
       <text className={styles.axis} x={plot.left + 2} y={14}>{label}</text>
       {values.some(finite) && <ScaleGuides ticks={[edge, 0, -edge]} y={y} plot={plot} format={format} />}
       {points.map((point, i) => point && (
-        <g key={point.date}>
+        <g key={chartBarKey(point)}>
           {finite(point.momentum) && <rect className={styles.histogram} data-histogram={point.momentumHistogram ?? 'neutral'} x={plot.x(i) - plot.slot * .32} y={Math.min(zero, y(point.momentum))} width={plot.slot * .64} height={Math.abs(zero - y(point.momentum))} />}
           {point.squeezeState && <circle className={styles.squeezeDot} data-squeeze={point.squeezeState} data-release={point.squeezeReleased ? 'true' : undefined} cx={plot.x(i)} cy={92} r={Math.min(point.squeezeReleased ? 3.2 : 1.9, plot.slot * .41)} />}
         </g>

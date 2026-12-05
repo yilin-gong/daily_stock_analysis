@@ -1816,6 +1816,7 @@ class AnalysisResult:
     decision_action_source: Optional[DecisionActionSource] = None
     decision_initial_action: Optional[str] = None
     decision_position_advice_sources: Optional[Dict[str, str]] = None
+    stock_move_explanation: Optional[Dict[str, Any]] = None
 
     # ========== 历史对比（Report Engine P0）==========
     query_id: Optional[str] = None  # 本次分析 query_id，用于历史对比时排除本次记录
@@ -1840,6 +1841,7 @@ class AnalysisResult:
             'decision_action_source': self.decision_action_source,
             'decision_initial_action': self.decision_initial_action,
             'decision_position_advice_sources': self.decision_position_advice_sources,
+            'stock_move_explanation': self.stock_move_explanation,
             'dashboard': self.dashboard,  # 决策仪表盘数据
             'trend_analysis': self.trend_analysis,
             'short_term_outlook': self.short_term_outlook,

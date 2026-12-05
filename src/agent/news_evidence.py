@@ -16,7 +16,7 @@ from __future__ import annotations
 import logging
 import threading
 from contextvars import ContextVar, Token
-from typing import Optional
+from typing import Any, Optional
 
 logger = logging.getLogger(__name__)
 
@@ -27,6 +27,7 @@ class NewsEvidenceAccumulator:
     def __init__(self, *, query_context: Optional[dict[str, str]] = None) -> None:
         self._lock = threading.Lock()
         self._total = 0
+        self._responses: dict[str, list[Any]] = {}
         self.query_context = dict(query_context) if query_context else None
 
     def record(self, count: int) -> None:
@@ -44,6 +45,20 @@ class NewsEvidenceAccumulator:
     def total(self) -> int:
         with self._lock:
             return self._total
+
+    def record_response(self, code: str, response: Any) -> None:
+        """Keep the current run's typed results for a bounded report evidence section."""
+        key = _stock_key(code)
+        if not key or not getattr(response, "success", False) or not getattr(response, "results", ()):
+            return
+        with self._lock:
+            responses = self._responses.setdefault(key, [])
+            if len(responses) < 12:
+                responses.append(response)
+
+    def responses_for(self, code: str) -> tuple[Any, ...]:
+        with self._lock:
+            return tuple(self._responses.get(_stock_key(code), ()))
 
     def resolve(self, *, search_available: bool) -> Optional[int]:
         """收敛成 `news_result_count` 的三态语义。
@@ -95,3 +110,13 @@ def record_news_evidence(count: int) -> None:
     if accumulator is None:
         return
     accumulator.record(count)
+
+
+def _stock_key(code: str) -> str:
+    return code.strip().upper().removesuffix(".US").replace("-", ".").replace("_", ".") if isinstance(code, str) else ""
+
+
+def record_news_response(code: str, response: Any) -> None:
+    accumulator = _CURRENT_ACCUMULATOR.get()
+    if accumulator is not None:
+        accumulator.record_response(code, response)

@@ -80,7 +80,7 @@ Web 展示必须把这些 wire value 映射为当前 UI 语言的用户可读标
 
 这些接口继承现有 `/api/v1/*` 管理员鉴权；`ADMIN_AUTH_ENABLED=true` 时需要有效管理员会话 Cookie。
 
-当前后验引擎版本为 `decision-signal-v2`。运行复盘会逐批重新评估旧信号，旧结果保留。可在 `/outcomes` 或 `/outcomes/stats` 的查询参数中传入 `engine_version=decision-signal-v1` 查看旧版本。美股复盘只使用实际已收盘交易日，并使用同一批次的 Yahoo Finance 复权价格。价格缺失或复权口径无法确认的结果可以重试。
+当前后验引擎版本为 `decision-signal-v3`。运行复盘会逐批重新评估旧信号，旧结果保留。可在 `/outcomes` 或 `/outcomes/stats` 的查询参数中传入 `engine_version=decision-signal-v2` 或 `engine_version=decision-signal-v1` 查看旧版本。美股复盘使用同一批次的 Yahoo Finance 复权价格并验证日线在相关交易时段收盘后入库。缺少确认收盘价或复权口径一致性无法验证时可重试。
 
 ## 决策风格历史表现
 

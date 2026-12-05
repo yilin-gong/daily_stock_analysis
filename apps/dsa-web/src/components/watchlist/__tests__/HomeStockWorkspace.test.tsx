@@ -91,6 +91,36 @@ describe('HomeStockWorkspace', () => {
     vi.mocked(earningsCalendarApi.getSnapshot).mockImplementation(() => new Promise(() => undefined));
   });
 
+  it('shows the latest saved advice beside the symbol and preserves explicit missing advice', () => {
+    const stockDate = '2026-12-04T09:15:00-05:00';
+    const rows: HomeWatchlistRow[] = [
+      { code: 'MSFT', analyzedToday: true, latestItem: {
+        id: 12, stockCode: 'MSFT', stockName: 'Microsoft', analysisCount: 1,
+        action: 'watch', operationAdvice: 'buy', lastAnalysisTime: stockDate,
+      } },
+      { code: 'BRK-B', analyzedToday: false, latestItem: {
+        id: 13, stockCode: 'BRK.B', analysisCount: 1, operationAdvice: 'trim', lastAnalysisTime: stockDate,
+      } },
+      { code: 'NVDA', analyzedToday: true, latestItem: {
+        id: 14, stockCode: 'NVDA', analysisCount: 1, action: null, operationAdvice: 'buy',
+      } },
+      { code: 'AMZN', analyzedToday: false },
+    ];
+    const workspace = renderWorkspace({ watchlistRows: rows });
+    const microsoft = within(screen.getByTestId('watchlist-row-MSFT'));
+    expect(microsoft.getByText('MSFT').parentElement).toContainElement(microsoft.getByText('观望'));
+    expect(microsoft.getByText('观望')).toHaveAttribute('title', expect.stringMatching(/^上次报告建议：观望 · \d{4}/));
+    expect(microsoft.getByRole('button')).toHaveAccessibleDescription(expect.stringContaining('上次报告建议：观望'));
+    expect(within(screen.getByTestId('watchlist-row-BRK-B')).getByText('减仓')).toHaveAttribute('data-previous', 'true');
+    const nvidia = within(screen.getByTestId('watchlist-row-NVDA'));
+    expect(nvidia.getByText('暂无建议')).toBeVisible();
+    expect(nvidia.queryByText('买入')).toBeNull();
+    expect(within(screen.getByTestId('watchlist-row-AMZN')).queryByText('暂无建议')).toBeNull();
+
+    workspace.rerenderWatchlistRows(rows.map((row) => row.code === 'MSFT' ? { ...row, isTodayStatusLoading: true } : row));
+    expect(within(screen.getByTestId('watchlist-row-MSFT')).getByText('观望')).toBeVisible();
+  });
+
   it.each([['us', 'AAPL'], ['cn', '600519']])('uses a %s stock example for an empty watchlist', (market, ticker) => {
     vi.stubEnv('VITE_DSA_DEFAULT_MARKET', market);
     try {
@@ -102,7 +132,11 @@ describe('HomeStockWorkspace', () => {
     }
   });
 
-  it('loads the separate watchlist earnings calendar only on request and only for US equities', async () => {
+  it('loads the watchlist calendar on request and describes the enabled hourly and closing jobs', async () => {
+    vi.mocked(watchlistQuotesApi.getSnapshot).mockResolvedValue({
+      marketState: 'closed', quotes: [], nextRefreshAt: null, updatedAt: null,
+      hourlyAnalysisEnabled: true, afterCloseReviewDelayMinutes: 16,
+    });
     renderWorkspace({
       watchlistRows: [
         { code: 'aapl.us', analyzedToday: false },
@@ -117,6 +151,8 @@ describe('HomeStockWorkspace', () => {
     fireEvent.click(screen.getByText('更新安排与财报'));
     expect(await screen.findByRole('region', { name: '财报日历' })).toBeVisible();
     expect(earningsCalendarApi.getSnapshot).toHaveBeenCalledWith(['AAPL', 'BRK.B'], expect.any(AbortSignal));
+    expect(await screen.findByText('美股个股分析从常规开盘起每小时运行一次。')).toBeVisible();
+    expect(screen.getByText(/美股收盘 16 分钟后/)).toBeVisible();
   });
 
   it('uses the mobile scroll-shell contract for watchlist and today content', () => {
@@ -314,12 +350,14 @@ describe('HomeStockWorkspace', () => {
     const analyzedRow = within(screen.getByTestId('watchlist-row-600519'));
     expect(analyzedRow.getByText('今日已更新')).toBeInTheDocument();
     const analyzedButton = analyzedRow.getByRole('button', { name: '打开 600519 最新分析详情' });
-    expect(analyzedButton).toHaveAccessibleDescription('变化：今日已更新；状态：已完成；下一步：打开最新报告');
+    expect(analyzedButton).toHaveAccessibleDescription(expect.stringContaining(
+      '变化：今日已更新；状态：已完成；下一步：打开最新报告 上次报告建议：买入',
+    ));
 
     const staleRow = within(screen.getByTestId('watchlist-row-00700'));
     expect(staleRow.getByText('待更新')).toBeInTheDocument();
     expect(staleRow.getByRole('button', { name: '打开 00700 最新分析详情' })).toHaveAccessibleDescription(
-      '变化：有历史报告；状态：待更新；下一步：运行今日分析',
+      expect.stringContaining('变化：有历史报告；状态：待更新；下一步：运行今日分析 上次报告建议：暂无建议'),
     );
 
     const taskRow = within(screen.getByTestId('watchlist-row-AAPL'));
@@ -368,7 +406,7 @@ describe('HomeStockWorkspace', () => {
     });
 
     expect(screen.getByRole('button', { name: 'Open the latest analysis details for AAPL' })).toHaveAccessibleDescription(
-      'Change: Has prior report; State: Pending update; Next action: Run today analysis Awaiting quote',
+      expect.stringContaining('Change: Has prior report; State: Pending update; Next action: Run today analysis Awaiting quote Last report advice: No advice'),
     );
   });
 

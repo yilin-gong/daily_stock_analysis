@@ -15,7 +15,7 @@ from typing import Any, Dict, Iterable, List, Optional, Protocol, Sequence
 
 
 OVERALL_SENTINEL_CODE = "__overall__"
-DEFAULT_BACKTEST_ENGINE_VERSION = "v2"
+DEFAULT_BACKTEST_ENGINE_VERSION = "v3"
 
 
 class DailyBarLike(Protocol):

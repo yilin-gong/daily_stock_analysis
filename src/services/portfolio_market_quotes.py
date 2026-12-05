@@ -255,6 +255,10 @@ def _download_us_raw_history(symbols: tuple[str, ...], start: date, completed: d
     bars = payload.get("bars")
     if not isinstance(bars, dict) or payload.get("next_page_token"):
         return UsPortfolioHistory({}, {})
+    session_index = trading_calendar.get_trading_dates("us", start, completed)
+    if session_index is None:
+        return UsPortfolioHistory({}, {})
+    sessions = {session.date() for session in session_index}
     prices: _History = {}
     for symbol in symbols:
         rows = bars.get(symbol)
@@ -272,7 +276,7 @@ def _download_us_raw_history(symbols: tuple[str, ...], start: date, completed: d
             if stamp.utcoffset() is None or not isinstance(price, (int, float)) or isinstance(price, bool):
                 continue
             day = stamp.astimezone(_US_MARKET_TZ).date()
-            if day not in (start, completed) or not math.isfinite(price) or price <= 0:
+            if day not in sessions or not math.isfinite(price) or price <= 0:
                 continue
             if day in closes and closes[day] != price:
                 closes = {}

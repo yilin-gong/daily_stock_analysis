@@ -61,7 +61,6 @@
 .metricValues > div, .factNotes > div { display: flex; flex-wrap: wrap; gap: 0 .25rem; }
 .metricValues dd { color: hsl(var(--foreground)); font-weight: 650; font-variant-numeric: tabular-nums; }
 .metricValues small { margin-inline-start: .3rem; color: hsl(var(--secondary-text)); font-weight: 400; }
-.metricComparison { color: hsl(var(--foreground)); font-weight: 550; }
 .factLinks { display: inline-flex; flex-wrap: wrap; gap: .15rem .45rem; }
 .factLinks a, .factDisclosure a, .factDisclosure summary { color: var(--research-accent); }
 .factDisclosure summary { min-height: 2.75rem; line-height: 2.75rem; cursor: pointer; }

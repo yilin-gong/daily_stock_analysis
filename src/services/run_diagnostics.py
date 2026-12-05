@@ -11,6 +11,7 @@ from __future__ import annotations
 import logging
 import re
 import uuid
+from collections import Counter
 from collections.abc import Mapping
 from contextvars import ContextVar, Token
 from dataclasses import dataclass, field
@@ -158,6 +159,8 @@ class ProviderRun:
     cache_hit: Optional[bool] = None
     stale_seconds: Optional[int] = None
     record_count: Optional[int] = None
+    reported_credits: Optional[float] = None
+    estimated_credits: Optional[float] = None
     created_at: str = field(default_factory=lambda: datetime.now().isoformat())
 
     def to_dict(self) -> Dict[str, Any]:
@@ -175,6 +178,8 @@ class ProviderRun:
             "cache_hit": self.cache_hit,
             "stale_seconds": self.stale_seconds,
             "record_count": self.record_count,
+            "reported_credits": self.reported_credits,
+            "estimated_credits": self.estimated_credits,
             "created_at": self.created_at,
         }
         return {key: value for key, value in payload.items() if value is not None}
@@ -543,6 +548,8 @@ _DATA_TYPE_LABELS = {
     "technical": "技术指标",
     "news": "新闻舆情",
     "news_search": "新闻舆情",
+    "news_search_usage": "新闻检索用量",
+    "news_search_policy": "新闻来源策略",
     "fundamental": "基本面",
     "fundamentals": "基本面",
     "belong_boards": "所属板块",
@@ -676,6 +683,8 @@ def _provider_flow_event(
                 "operation": run.operation,
                 "duration_ms": run.latency_ms,
                 "record_count": run.record_count,
+                "reported_credits": run.reported_credits,
+                "estimated_credits": run.estimated_credits,
                 "fallback_from": run.fallback_from,
                 "fallback_to": run.fallback_to,
                 "error_type": run.error_type,
@@ -881,6 +890,8 @@ def record_provider_run(
     cache_hit: Optional[bool] = None,
     stale_seconds: Optional[int] = None,
     record_count: Optional[int] = None,
+    reported_credits: Optional[float] = None,
+    estimated_credits: Optional[float] = None,
 ) -> None:
     """Append a provider attempt to the active context without affecting callers."""
     context = get_current_diagnostic_context()
@@ -903,6 +914,8 @@ def record_provider_run(
                 cache_hit=cache_hit,
                 stale_seconds=stale_seconds,
                 record_count=record_count,
+                reported_credits=reported_credits,
+                estimated_credits=estimated_credits,
             )
         )
     except Exception as exc:  # pragma: no cover - defensive fail-open guard
@@ -1314,6 +1327,65 @@ def _news_component(context_snapshot: Dict[str, Any], raw_result: Dict[str, Any]
     return _component("news", label, "unknown", "新闻搜索未记录诊断信息")
 
 
+def _attach_news_usage(
+    component: RunDiagnosticComponent, provider_runs: List[Dict[str, Any]],
+) -> RunDiagnosticComponent:
+    attempts = [
+        run for run in provider_runs
+        if run.get("data_type") == "news_search_usage" and run.get("provider") == "Tavily"
+    ]
+    scheduled = any(
+        run.get("data_type") == "news_search_policy" and run.get("operation") == "free_sources_only"
+        and run.get("success") is True
+        for run in provider_runs
+    )
+    search_calls = Counter(
+        safe_diagnostic_key(run["provider"]) for run in provider_runs
+        if run.get("data_type") == "news_search" and not run.get("cache_hit")
+        and isinstance(run.get("provider"), str)
+    )
+    if search_calls:
+        component.details["provider_search_calls"] = dict(search_calls)
+    if not attempts and not scheduled:
+        return component
+
+    reported = []
+    estimated = []
+    unknown = 0
+    for run in attempts:
+        actual = run.get("reported_credits")
+        estimate = run.get("estimated_credits")
+        if type(actual) in (int, float) and 0 <= actual <= 1_000_000:
+            reported.append(actual)
+        elif type(estimate) in (int, float) and 0 <= estimate <= 1_000_000:
+            estimated.append(estimate)
+        else:
+            unknown += 1
+    component.details.update(
+        news_search_policy="free_sources_only" if scheduled else "manual",
+        tavily_http_attempts=sum(run.get("operation") == "basic_http_dispatch" for run in attempts),
+        tavily_sdk_dispatches=sum(run.get("operation") == "basic_sdk_dispatch" for run in attempts),
+        tavily_attempts_without_credit_data=unknown,
+    )
+    if reported:
+        component.details["tavily_reported_credits"] = sum(reported)
+    if estimated:
+        component.details["tavily_estimated_credits"] = sum(estimated)
+
+    if scheduled and not attempts:
+        component.message += "。定时检索只用 Codex 网搜及公开来源，Tavily 请求 0 次。"
+    else:
+        descriptions = [f"Tavily 调用 {len(attempts)} 次"]
+        if reported:
+            descriptions.append(f"供应商已报告 {sum(reported):g} 积分")
+        if estimated:
+            descriptions.append(f"另有 {sum(estimated):g} 积分按基础搜索单价估算")
+        if unknown:
+            descriptions.append(f"{unknown} 次无积分数据")
+        component.message += "。" + "，".join(descriptions) + "。"
+    return component
+
+
 def _llm_component(diagnostics: Dict[str, Any], raw_result: Dict[str, Any]) -> RunDiagnosticComponent:
     label = "LLM"
     runs = [
@@ -1485,7 +1557,7 @@ def build_run_diagnostic_summary(
             daily_data_component,
             snapshot,
         ),
-        "news": _news_component(snapshot, raw),
+        "news": _attach_news_usage(_news_component(snapshot, raw), provider_runs),
         "llm": _llm_component(diagnostics, raw),
         "notification": _notification_component(diagnostics),
         "history": _history_component(diagnostics, report_saved),

@@ -1396,13 +1396,15 @@ def run_scheduled_analysis(
     if scheduled_for is None:
         return run_full_analysis(config, args, stock_codes, raise_errors=True)
 
+    from src.search_service import scheduled_news_search
     from src.services.scheduled_analysis_claim import run_claimed_scheduled_analysis
 
+    def run_snapshot(snapshot: Config) -> bool:
+        with scheduled_news_search():
+            return run_full_analysis(snapshot, args, stock_codes, raise_errors=True, refresh_watchlist=False)
+
     return run_claimed_scheduled_analysis(
-        config, args, scheduled_for,
-        lambda snapshot: run_full_analysis(
-            snapshot, args, stock_codes, raise_errors=True, refresh_watchlist=False,
-        ),
+        config, args, scheduled_for, run_snapshot,
     )
 
 

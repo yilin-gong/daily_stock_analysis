@@ -395,7 +395,7 @@ function groupUnavailableOutcomes(reasons: Record<string, number>) {
   const missing = (reasons.missing_anchor_price ?? 0) + (reasons.invalid_anchor_price ?? 0)
     + (reasons.insufficient_forward_bars ?? 0) + (reasons.missing_end_close ?? 0)
     + (reasons.invalid_end_close ?? 0) + (reasons.invalid_price_window ?? 0)
-    + (reasons.inconsistent_price_basis ?? 0);
+    + (reasons.inconsistent_price_basis ?? 0) + (reasons.incomplete_daily_bar ?? 0);
   const unsupported = reasons.unsupported_horizon ?? 0;
   const total = Object.values(reasons).reduce((count, current) => count + current, 0);
   return { waiting, missing, unsupported, other: total - waiting - missing - unsupported };

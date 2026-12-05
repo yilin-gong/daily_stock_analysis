@@ -1,6 +1,6 @@
 import type React from 'react';
 import { useState, useCallback, useRef, useEffect, useId } from 'react';
-import { Badge, Button, ScrollArea } from '../common';
+import { Badge, Button, ConfirmDialog, ScrollArea } from '../common';
 import { DashboardPanelHeader, DashboardStateBlock } from '../dashboard';
 import { StockBarItemComponent } from './StockBarItem';
 import type { StockBarItem as StockBarItemType } from '../../types/analysis';
@@ -34,13 +34,25 @@ export const StockBar: React.FC<StockBarProps> = ({
   const { t } = useUiLanguage();
   const isMarketReview = (code: string) => code === 'MARKET';
   const [selectedCodes, setSelectedCodes] = useState<Set<string>>(new Set());
+  const [pendingDelete, setPendingDelete] = useState<StockBarItemType[]>([]);
+  const [confirming, setConfirming] = useState(false);
+  const [deleteFailure, setDeleteFailure] = useState<{ code: string; deleted: number } | null>(null);
+  const deletionInFlight = useRef(false);
   const selectAllRef = useRef<HTMLInputElement>(null);
   const selectAllId = useId();
 
   const deletableItems = items;
-  const selectedCount = [...selectedCodes].filter((code) => deletableItems.some((item) => item.stockCode === code)).length;
+  const selectedVisible = deletableItems.filter((item) => selectedCodes.has(item.stockCode));
+  const selectedCount = selectedVisible.length;
   const allVisibleSelected = deletableItems.length > 0 && selectedCount === deletableItems.length;
   const someVisibleSelected = selectedCount > 0 && !allVisibleSelected;
+  const pendingVisible = pendingDelete.filter(({ stockCode }) => items.some((item) => item.stockCode === stockCode));
+  const dialogItems = confirming ? pendingDelete : pendingVisible;
+  const pendingCount = dialogItems.length;
+  const pendingScope = dialogItems.slice(0, 6).map((item) => item.stockCode).join(', ');
+  const countSummary = pendingCount > 0 && dialogItems.every((item) => Number.isSafeInteger(item.analysisCount) && item.analysisCount >= 1)
+    ? t('history.deleteStockCount', { reports: dialogItems.reduce((total, item) => total + item.analysisCount, 0) })
+    : '';
 
   useEffect(() => {
     if (selectAllRef.current) {
@@ -59,19 +71,39 @@ export const StockBar: React.FC<StockBarProps> = ({
 
   const toggleSelectAll = useCallback(() => {
     setSelectedCodes((prev) => {
-      if (prev.size === deletableItems.length) return new Set();
+      if (deletableItems.every((item) => prev.has(item.stockCode))) return new Set();
       return new Set(deletableItems.map((item) => item.stockCode));
     });
   }, [deletableItems]);
 
-  const handleDeleteSelected = useCallback(async () => {
-    if (!onDeleteStock || selectedCodes.size === 0) return;
-    const codesToDelete = [...selectedCodes];
-    for (const code of codesToDelete) {
-      await onDeleteStock(code);
+  const requestDelete = (itemsToDelete: StockBarItemType[]) => {
+    setDeleteFailure(null);
+    setPendingDelete(itemsToDelete);
+  };
+
+  const confirmDelete = async () => {
+    if (!onDeleteStock || isDeleting || pendingVisible.length === 0 || deletionInFlight.current) return;
+    deletionInFlight.current = true;
+    setPendingDelete(pendingVisible);
+    setConfirming(true);
+    const deleted = new Set<string>();
+    try {
+      for (const { stockCode } of pendingVisible) {
+        try {
+          await onDeleteStock(stockCode);
+          deleted.add(stockCode);
+        } catch {
+          setDeleteFailure({ code: stockCode, deleted: deleted.size });
+          break;
+        }
+      }
+    } finally {
+      deletionInFlight.current = false;
+      setConfirming(false);
+      setPendingDelete([]);
+      setSelectedCodes((previous) => new Set([...previous].filter((code) => !deleted.has(code))));
     }
-    setSelectedCodes(new Set());
-  }, [onDeleteStock, selectedCodes]);
+  };
 
   return (
     <aside
@@ -125,10 +157,10 @@ export const StockBar: React.FC<StockBarProps> = ({
               <Button
                 variant="danger-subtle"
                 size="xsm"
-                onClick={() => void handleDeleteSelected()}
-                disabled={selectedCount === 0 || isDeleting}
-                isLoading={isDeleting}
-                className="disabled:!border-transparent disabled:!bg-transparent"
+                onClick={() => requestDelete(selectedVisible)}
+                disabled={selectedCount === 0 || isDeleting || confirming}
+                isLoading={isDeleting || confirming}
+                className="min-h-11 disabled:!border-transparent disabled:!bg-transparent"
               >
                 {isDeleting ? t('common.deleting') : t('common.delete')}
               </Button>
@@ -136,6 +168,9 @@ export const StockBar: React.FC<StockBarProps> = ({
           )}
         </div>
 
+        {deleteFailure && <p className="mb-3 text-sm text-danger" role="alert">
+          {t(deleteFailure.deleted > 0 ? 'history.deleteStockPartial' : 'history.deleteStockFailed', deleteFailure)}
+        </p>}
         {isLoading ? (
           <DashboardStateBlock
             loading
@@ -163,22 +198,23 @@ export const StockBar: React.FC<StockBarProps> = ({
               return (
                 <div key={`${code}-${item.id}`} className="flex items-start gap-2 group">
                   {onDeleteStock && (
-                    <div className="pt-5">
+                    <label className="grid min-h-11 min-w-11 cursor-pointer place-items-center">
                       <input
                         type="checkbox"
+                        aria-label={t('history.selectStockAria', { name: item.stockName || code, code })}
                         checked={isChecked}
                         onChange={() => toggleCode(code)}
                         disabled={isDeleting}
                         className="h-3.5 w-3.5 cursor-pointer rounded border-subtle-hover bg-transparent accent-primary focus:ring-primary/30 disabled:opacity-50"
                       />
-                    </div>
+                    </label>
                   )}
                   <StockBarItemComponent
                     item={item}
                     isViewing={isSelected}
                     onClick={onItemClick}
-                    onDelete={onDeleteStock}
-                    isDeleting={isDeleting}
+                    onDelete={onDeleteStock ? () => requestDelete([item]) : undefined}
+                    isDeleting={isDeleting || confirming}
                     isMarketReview={isMarket}
                   />
                 </div>
@@ -187,6 +223,20 @@ export const StockBar: React.FC<StockBarProps> = ({
           </div>
         )}
       </ScrollArea>
+      <ConfirmDialog
+        isOpen={pendingCount > 0}
+        isDanger
+        title={t('history.deleteStockTitle')}
+        message={[
+          t('history.deleteStockPrompt', { count: pendingCount, scope: pendingScope + (pendingCount > 6 ? '…' : '') }),
+          countSummary,
+        ].filter(Boolean).join(' ')}
+        confirmText={confirming ? t('common.deleting') : t('common.delete')}
+        confirmDisabled={isDeleting || confirming}
+        cancelDisabled={confirming}
+        onConfirm={() => void confirmDelete()}
+        onCancel={() => setPendingDelete([])}
+      />
     </aside>
   );
 };

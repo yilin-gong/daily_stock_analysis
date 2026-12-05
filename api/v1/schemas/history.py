@@ -13,7 +13,7 @@ from datetime import date, datetime
 from typing import Optional, List, Any, Dict, Literal
 from typing_extensions import NotRequired, TypedDict
 
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StrictBool, ValidationError, field_serializer, model_validator
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, FiniteFloat, StrictBool, ValidationError, field_serializer, model_validator
 
 from api.v1.schemas.market_phase import MarketPhaseSummary
 from api.v1.schemas.research_artifact import ResearchArtifact
@@ -24,10 +24,14 @@ from src.services.us_volume_profile_evidence import is_valid_us_volume_profile
 
 
 ChartDirection = Literal["bullish", "bearish"]
+ReportTechnicalChartInterval = Literal["1d", "1h"]
 
 
 class ReportTechnicalChartBar(BaseModel):
     date: date
+    timestamp: Optional[AwareDatetime] = Field(None, description="Start of the hourly regular-session bar")
+    ended_at: Optional[AwareDatetime] = Field(None, description="End of the hourly regular-session bar")
+    shortened: Optional[bool] = Field(None, description="Regular-session interval shorter than one hour")
     open: float
     high: float
     low: float
@@ -54,6 +58,7 @@ class ReportTechnicalChartBar(BaseModel):
 
 class ReportTechnicalChartMomentumPoint(BaseModel):
     date: date
+    timestamp: Optional[AwareDatetime] = Field(None, description="Start of the matching hourly bar")
     squeeze_state: Optional[Literal["on", "off", "neutral"]] = None
     squeeze_released: Optional[bool] = None
     momentum: Optional[float] = None
@@ -109,8 +114,12 @@ class ReportTechnicalChart(BaseModel):
     report_id: int
     stock_code: str
     market: Optional[str] = None
+    interval: ReportTechnicalChartInterval = "1d"
     report_at: Optional[AwareDatetime] = None
     as_of_session: Optional[date] = None
+    as_of_at: Optional[AwareDatetime] = Field(None, description="End of the latest eligible hourly bar")
+    session_timezone: Optional[str] = Field(None, description="IANA timezone of the hourly market session")
+    provider_fetched_at: Optional[AwareDatetime] = Field(None, description="When the hourly provider data was retrieved")
     status: Literal["available", "partial", "unavailable"]
     reason: Optional[str] = None
     source: Optional[str] = None
@@ -422,6 +431,55 @@ class UsVolumeProfile(BaseModel):
         return self
 
 
+class StockMoveCatalyst(BaseModel):
+    title: str
+    url: str
+    publisher: str | None = None
+    published_at: str | None = None
+    relationship: Literal["issuer_event", "related_issuer_coverage", "reported_explanation"]
+    reported_factor: str | None = None
+
+
+class StockMoveComparison(BaseModel):
+    kind: Literal["benchmark", "sector"]
+    symbol: str | None = None
+    name: str
+    session_date: date
+    change_pct: FiniteFloat
+    relative_change_pct: FiniteFloat
+    relationship: Literal["same_direction", "opposite_direction", "flat"]
+    source: str
+    source_url: str | None = None
+
+
+class StockMoveRationale(BaseModel):
+    kind: Literal["publisher_attribution", "issuer_event", "co_movement", "unknown"]
+    text: str
+    source_url: str | None = None
+
+
+class StockMoveExplanation(BaseModel):
+    stock_code: str | None = None
+    status: Literal["available", "unavailable"]
+    reason: Literal["missing_market_session", "missing_comparable_prices"] | None = None
+    market: str | None = None
+    phase: str | None = None
+    session_date: date | None = None
+    previous_session_date: date | None = None
+    observed_at: AwareDatetime | None = None
+    direction: Literal["up", "down", "flat"] | None = None
+    change_pct: FiniteFloat | None = None
+    price: FiniteFloat | None = None
+    previous_close: FiniteFloat | None = None
+    currency: str | None = None
+    basis: Literal["completed_daily_close", "session_quote"] | None = None
+    price_basis: Literal["unadjusted", "provider_adjusted", "split_dividend_adjusted"] | None = None
+    source: str | None = None
+    explanation: StockMoveRationale | None = None
+    catalysts: list[StockMoveCatalyst] = Field(default_factory=list)
+    comparisons: list[StockMoveComparison] = Field(default_factory=list)
+
+
 class ReportDetails(BaseModel):
     """报告详情区"""
 
@@ -444,9 +502,17 @@ class ReportDetails(BaseModel):
     concept_rankings: Optional[Any] = Field(None, description="概念板块涨跌榜（结构 {top, bottom}）")
     market_structure: Optional[Any] = Field(None, description="市场结构上下文（题材层 + 个股位置层）")
     us_volume_profile: Optional[UsVolumeProfile] = Field(None, description="美股分时成交量分布估算")
+    stock_move_explanation: StockMoveExplanation | None = Field(None, description="本次报告的可核实价格变动与关联消息")
 
     @model_validator(mode="after")
     def populate_context_derived_details(self) -> "ReportDetails":
+        if self.stock_move_explanation is None and isinstance(self.raw_result, dict):
+            move = self.raw_result.get("stock_move_explanation")
+            if isinstance(move, dict):
+                try:
+                    self.stock_move_explanation = StockMoveExplanation.model_validate(move)
+                except ValidationError:
+                    pass
         if isinstance(self.context_snapshot, dict) and (
             "us_volume_profile" in self.context_snapshot or US_VOLUME_PROFILE_USED_KEY in self.context_snapshot
         ):

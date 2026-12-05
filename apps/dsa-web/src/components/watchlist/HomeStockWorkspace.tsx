@@ -19,7 +19,7 @@ import { StockBar } from '../history';
 import type { WatchlistQuote } from '../../api/watchlistQuotes';
 import { useWatchlistQuotes } from '../../hooks/useWatchlistQuotes';
 import type { StockBarItem, TaskInfo } from '../../types/analysis';
-import { buildDecisionActionLabelMap, getDecisionActionLabel, getDecisionActionTone } from '../../utils/decisionAction';
+import { buildDecisionActionLabelMap, getDecisionActionLabel, getDecisionActionTone, getLegacyDecisionAction } from '../../utils/decisionAction';
 import { formatDateTime } from '../../utils/format';
 import { areAssetAwareCodesEquivalent, toAssetAwareCodeKey, type AssetAwareAssetType } from '../../utils/stockCode';
 import { truncateStockName } from '../../utils/stockName';
@@ -250,7 +250,7 @@ function rowHasSelectedIdentity(
   return areAssetAwareCodesEquivalent(selectedStockCode, selectedAssetType, row.code, row.assetType);
 }
 
-const ScoreBadge: React.FC<{ item?: StockBarItem }> = ({ item }) => {
+const ScoreBadge: React.FC<{ item?: StockBarItem; includeAction?: boolean }> = ({ item, includeAction = true }) => {
   const { t } = useUiLanguage();
   const score = typeof item?.sentimentScore === 'number' ? item.sentimentScore : null;
   if (score === null || !Number.isFinite(score)) {
@@ -258,17 +258,17 @@ const ScoreBadge: React.FC<{ item?: StockBarItem }> = ({ item }) => {
   }
 
   const actionLabels = buildDecisionActionLabelMap(t);
-  const operationLabel = getDecisionActionLabel(
+  const operationLabel = includeAction ? getDecisionActionLabel(
     item?.action,
     item?.actionLabel,
     item?.operationAdvice,
     t('history.sentiment'),
     actionLabels,
-  );
+  ) : t('history.sentiment');
 
   return (
     <Badge
-      variant={getDecisionActionTone(item?.action, item?.actionLabel, item?.operationAdvice)}
+      variant={includeAction ? getDecisionActionTone(item?.action, item?.actionLabel, item?.operationAdvice) : 'default'}
       size="sm"
       className="shrink-0 shadow-none text-[11px] font-semibold leading-none"
     >
@@ -380,14 +380,28 @@ const WatchlistRowItem: React.FC<{
   disabled: boolean;
   selected: boolean;
 }> = ({ row, showQuote, quote, quotesPending, quotesUnavailable, onRemove, onOpenDetail, managing, disabled, selected }) => {
-  const { t } = useUiLanguage();
+  const { t, language } = useUiLanguage();
   const signalDescriptionId = useId();
   const quoteDescriptionId = useId();
+  const adviceDescriptionId = useId();
   const taskLabel = getTaskStatusLabel(row.activeTask, t);
   const isLatestDetailLoading = Boolean(row.isTodayStatusLoading);
   const isLatestDetailUnavailable = !isLatestDetailLoading && Boolean(row.isTodayStatusUnknown);
   const item = isLatestDetailLoading || isLatestDetailUnavailable ? undefined : row.latestItem;
   const stockName = row.latestItem?.stockName?.trim() || row.stockName?.trim();
+  const savedReport = row.latestItem;
+  const adviceText = WATCHLIST_LEDGER_TEXT[language];
+  // A null taxonomy value is the report explicitly supplying no usable action.
+  // Only the older response shape without that field needs local normalization.
+  const savedAction = savedReport?.action === undefined
+    ? getLegacyDecisionAction(savedReport?.actionLabel) ?? getLegacyDecisionAction(savedReport?.operationAdvice)
+    : savedReport.action;
+  const adviceLabel = savedReport
+    ? getDecisionActionLabel(savedAction, null, null, adviceText.noAdvice, buildDecisionActionLabelMap(t))
+    : null;
+  const adviceDescription = adviceLabel
+    ? adviceText.savedAdvice(adviceLabel, savedReport?.lastAnalysisTime ? formatDateTime(savedReport.lastAnalysisTime) : null)
+    : null;
   const canOpenDetail = typeof item?.id === 'number';
   const signals = buildWatchlistRowSignals({
     row,
@@ -414,13 +428,29 @@ const WatchlistRowItem: React.FC<{
             : isLatestDetailUnavailable
               ? t('watchlist.latestDetailUnavailableAria', { code: row.code })
               : t('watchlist.noLatestDetailAria', { code: row.code })}
-        aria-describedby={showQuote ? `${signalDescriptionId} ${quoteDescriptionId}` : signalDescriptionId}
+        aria-describedby={[signalDescriptionId, showQuote && quoteDescriptionId, adviceDescription && adviceDescriptionId].filter(Boolean).join(' ')}
         className={styles.rowButton}
         onClick={() => onOpenDetail(row)}
       >
         <span id={signalDescriptionId} className="sr-only">{signalDescription}</span>
         <span className="min-w-0">
-          <span className={`${styles.symbol} font-mono`}>{row.code}</span>
+          <span className={styles.symbolLine}>
+            <span className={`${styles.symbol} font-mono`}>{row.code}</span>
+            {adviceLabel && adviceDescription ? (
+              <>
+                <Badge
+                  variant={getDecisionActionTone(savedAction)}
+                  size="sm"
+                  className={styles.adviceBadge}
+                  data-previous={!row.analyzedToday}
+                  title={adviceDescription}
+                >
+                  {adviceLabel}
+                </Badge>
+                <span id={adviceDescriptionId} className="sr-only">{adviceDescription}</span>
+              </>
+            ) : null}
+          </span>
           {stockName && stockName.toUpperCase() !== row.code.toUpperCase() ? (
             <Tooltip className="block min-w-0" content={stockName}>
               <span className={styles.company}>{stockName}</span>
@@ -436,7 +466,7 @@ const WatchlistRowItem: React.FC<{
             <Tooltip content={item?.lastAnalysisTime ? formatDateTime(item.lastAnalysisTime) : null}>
               <span>{displayState.value}</span>
             </Tooltip>
-            {managing && typeof item?.sentimentScore === 'number' ? <ScoreBadge item={item} /> : null}
+            {managing && typeof item?.sentimentScore === 'number' ? <ScoreBadge item={item} includeAction={false} /> : null}
           </span>
         ) : null}
       </button>
@@ -675,7 +705,14 @@ export const HomeStockWorkspace: React.FC<HomeStockWorkspaceProps> = ({
               title={t('watchlist.title')}
               titleClassName="text-xl font-semibold leading-tight sm:text-2xl"
               actions={(
-                <div className="flex items-center">
+                <div className="flex flex-wrap items-center justify-end">
+                  <button
+                    type="button"
+                    className="min-h-11 rounded-md px-2 text-xs font-medium text-secondary-text hover:bg-hover hover:text-foreground"
+                    onClick={() => { setWorkspaceNotice(null); onTabChange('history'); }}
+                  >
+                    {ledgerText.historyBySymbol}
+                  </button>
                   {!managedEmpty && watchlistLoaded && !watchlistLoading ? (
                     <button
                       type="button"
@@ -897,6 +934,10 @@ export const HomeStockWorkspace: React.FC<HomeStockWorkspaceProps> = ({
                     {nextQuoteRefreshTime ? <span>{t('watchlist.quotesNextRefresh', { time: nextQuoteRefreshTime })}</span> : null}
                     {nextQuoteRefreshTime ? <span>{ledgerText.regularSession}</span> : null}
                   </div>
+                  {quotesState.snapshot?.hourlyAnalysisEnabled ? <p className="mb-2">{ledgerText.reportSchedule}</p> : null}
+                  {typeof quotesState.snapshot?.afterCloseReviewDelayMinutes === 'number' ? (
+                    <p className="mb-2">{ledgerText.marketReviewSchedule(quotesState.snapshot.afterCloseReviewDelayMinutes)}</p>
+                  ) : null}
                   {scheduleOpen ? <EarningsCalendar stockCodes={earningsStockCodes} compact /> : null}
                 </details>
               ) : null}

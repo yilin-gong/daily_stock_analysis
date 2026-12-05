@@ -16,8 +16,11 @@ from src.config import Config, get_config
 from src.core.trading_calendar import get_trading_dates
 from src.repositories.decision_signal_repo import DecisionSignalRepository
 from src.repositories.portfolio_repo import PortfolioReplayEvents, PortfolioRepository
+from src.services.alpaca_volume_data import alpaca_volume_symbol
 from src.services.decision_signal_service import DecisionSignalService
-from src.services.portfolio_market_quotes import UsPortfolioPrice, completed_us_session, get_us_portfolio_history
+from src.services.portfolio_market_quotes import (
+    UsPortfolioPrice, completed_us_session, get_us_portfolio_history, get_us_portfolio_raw_history,
+)
 from src.services.portfolio_sector_pnl import build_sector_daily_pnl, empty_sector_daily_pnl
 from src.services.portfolio_sectors import UsSector, get_us_portfolio_sectors
 from src.services.portfolio_service import PortfolioService
@@ -28,6 +31,8 @@ logger = logging.getLogger(__name__)
 DEFENSIVE_DECISION_SIGNAL_ACTIONS = ("sell", "reduce", "alert")
 _MAX_DRAWDOWN_REPLAYS = 24
 _MAX_DRAWDOWN_REPAIR_DAYS = 366
+_MAX_RAW_DRAWDOWN_SYMBOLS = 3  # A full year's three US ticker windows fit one bounded SIP result.
+_RAW_DRAWDOWN_SOURCE = "alpaca_sip_raw"
 _DRAWDOWN_REPAIR_LOCK = Lock()
 _EQUITY_EPSILON = 1e-8
 
@@ -103,14 +108,17 @@ class PortfolioRiskService:
             and all(position.get("market") == "us" for position in account.get("positions", []))
             for account in accounts
         )
+        split_dates = self._drawdown_split_dates(replay_events) if us_only else {}
+        split_gaps: set[str] = set()
         if _DRAWDOWN_REPAIR_LOCK.acquire(blocking=False):
             try:
-                self._ensure_drawdown_snapshot_window(
+                split_gaps = self._ensure_drawdown_snapshot_window(
                     account_id=account_id,
                     as_of_date=as_of_date,
                     cost_method=cost_method,
                     lookback_days=thresholds["lookback_days"],
                     us_only=us_only,
+                    split_dates=split_dates,
                 )
             finally:
                 _DRAWDOWN_REPAIR_LOCK.release()
@@ -122,6 +130,8 @@ class PortfolioRiskService:
             lookback_days=thresholds["lookback_days"],
             currency=snapshot.get("currency") or "CNY",
             us_only=us_only,
+            split_dates=split_dates,
+            split_gaps=split_gaps,
         )
         try:
             sector_daily_pnl = build_sector_daily_pnl(
@@ -214,10 +224,13 @@ class PortfolioRiskService:
         cost_method: str,
         lookback_days: int,
         us_only: bool = False,
-    ) -> None:
+        split_dates: Optional[Dict[Tuple[int, str], date]] = None,
+    ) -> set[str]:
+        split_dates = split_dates or {}
+        split_gaps: set[Tuple[int, str]] = set()
         repair_days = min(lookback_days, _MAX_DRAWDOWN_REPAIR_DAYS)
         if repair_days <= 0:
-            return
+            return set()
 
         start_date = self._resolve_backfill_start_date(
             account_id=account_id,
@@ -228,7 +241,7 @@ class PortfolioRiskService:
             int(account.id) for account in self.repo.list_accounts(include_inactive=False)
         ]
         if not account_ids or start_date > as_of_date:
-            return
+            return set()
 
         rows = self.repo.list_daily_snapshots_for_risk(
             as_of=as_of_date,
@@ -241,10 +254,10 @@ class PortfolioRiskService:
         if us_only:
             last_session = completed_us_session(as_of_date)
             if last_session is None or last_session < start_date:
-                return
+                return set()
             sessions = get_trading_dates("us", start_date, last_session)
             if sessions is None:
-                return
+                return set()
             replay_dates = [session.date() for session in reversed(sessions)]
         else:
             replay_dates = [
@@ -259,13 +272,16 @@ class PortfolioRiskService:
                     pending.append((aid, day, None))
                     continue
                 positions = payload.get("positions", [])
-                missing = [pos for pos in positions if self._drawdown_price_missing(pos)]
+                split_missing = [pos for pos in positions if self._drawdown_split_price_missing(pos, aid, day, split_dates)]
+                if split_missing:
+                    split_gaps.add((aid, day.isoformat()))
+                missing = [pos for pos in positions if self._drawdown_price_missing(pos)] + split_missing
                 if missing and all(pos.get("market") == "us" and pos.get("symbol") for pos in missing):
                     # Repricing a partial row must retain its other valid U.S. holdings.
                     symbols = {str(pos["symbol"]) for pos in positions if pos.get("market") == "us" and pos.get("symbol")}
                     pending.append((aid, day, symbols))
         if not pending:
-            return
+            return {day for _, day in split_gaps}
 
         accounts_without_snapshots = {aid for aid, _, symbols in pending if symbols is None}
         account_symbols = {
@@ -284,30 +300,50 @@ class PortfolioRiskService:
         valid_sessions = [session for session in sessions.values() if session is not None]
         local_closes = {}
         us_history = {}
+        raw_history = {}
         if valid_sessions:
             needed_symbols = {symbol for _, _, symbols, _ in needs for symbol in symbols}
             local_closes = self.repo.get_closes_in_range(needed_symbols, min(valid_sessions), max(valid_sessions))
             fetch_symbols = sorted({
                 symbol
-                for _, day, symbols, _ in needs
+                for aid, day, symbols, _ in needs
                 for symbol in symbols
                 if sessions.get(day) is not None
                 and not self._has_drawdown_close(local_closes, symbol, sessions[day])
+                and not self._drawdown_requires_raw(aid, symbol, day, split_dates)
             })
             if fetch_symbols:
                 latest_session = completed_us_session(as_of_date) or max(valid_sessions)
                 us_history = get_us_portfolio_history(
                     fetch_symbols, as_of_date - timedelta(days=repair_days + 7), latest_session,
                 )
+            raw_needs = [
+                (symbol, sessions[day]) for aid, day, symbols, _ in needs for symbol in symbols
+                if sessions.get(day) is not None and self._drawdown_requires_raw(aid, symbol, day, split_dates)
+            ]
+            if raw_needs:
+                raw_symbols = sorted({symbol for symbol, _ in raw_needs})[:_MAX_RAW_DRAWDOWN_SYMBOLS]
+                raw_dates = [session for symbol, session in raw_needs if symbol in raw_symbols]
+                raw_history = get_us_portfolio_raw_history(
+                    raw_symbols, min(raw_dates), max(raw_dates), wait_seconds=0.4,
+                ).closes
 
         replays = 0
         for aid, day, symbols, repair in needs:
             session = sessions.get(day)
-            prices = {
-                symbol: UsPortfolioPrice(us_history[symbol][session], session, "history_close", "yfinance", False)
-                for symbol in symbols
-                if session is not None and self._has_drawdown_close(us_history, symbol, session)
-            }
+            requires_raw = {symbol for symbol in symbols if self._drawdown_requires_raw(aid, symbol, day, split_dates)}
+            if requires_raw and (session is None or any(
+                not self._has_drawdown_close(raw_history, symbol, session) for symbol in requires_raw
+            )):
+                split_gaps.add((aid, day.isoformat()))
+                continue
+            prices = {}
+            if session is not None:
+                for symbol in symbols:
+                    source = raw_history if symbol in requires_raw else us_history
+                    provider = _RAW_DRAWDOWN_SOURCE if symbol in requires_raw else "yfinance"
+                    if self._has_drawdown_close(source, symbol, session):
+                        prices[symbol] = UsPortfolioPrice(source[symbol][session], session, "history_close", provider, False)
             if repair and not all(
                 symbol in prices or (session is not None and self._has_drawdown_close(local_closes, symbol, session))
                 for symbol in symbols
@@ -321,9 +357,39 @@ class PortfolioRiskService:
                 historical_us_prices=prices,
                 snapshot_only=True,
             )
+            split_gaps.discard((aid, day.isoformat()))
             replays += 1
             if replays >= _MAX_DRAWDOWN_REPLAYS:
                 break
+        return {day for _, day in split_gaps}
+
+    @staticmethod
+    def _drawdown_split_dates(events: Dict[int, PortfolioReplayEvents]) -> Dict[Tuple[int, str], date]:
+        dates: Dict[Tuple[int, str], date] = {}
+        for account_id, account in events.items():
+            for action in (*account.actions, *account.later_splits):
+                if action.market != "us" or action.action_type != "split_adjustment" or action.split_ratio == 1:
+                    continue
+                if symbol := alpaca_volume_symbol(action.symbol):
+                    key = account_id, symbol
+                    dates[key] = max(dates.get(key, date.min), action.effective_date)
+        return dates
+
+    @staticmethod
+    def _drawdown_requires_raw(account_id: int, symbol: str, day: date, splits: Dict[Tuple[int, str], date]) -> bool:
+        normalized = alpaca_volume_symbol(symbol) if splits and isinstance(symbol, str) else None
+        return normalized is not None and day < splits.get((account_id, normalized), date.min)
+
+    @classmethod
+    def _drawdown_split_price_missing(
+        cls, position: Dict[str, Any], account_id: int, day: date, splits: Dict[Tuple[int, str], date],
+    ) -> bool:
+        if position.get("market") != "us" or not cls._drawdown_requires_raw(account_id, position.get("symbol") or "", day, splits):
+            return False
+        return (
+            position.get("price_provider") != _RAW_DRAWDOWN_SOURCE or position.get("price_date") != day.isoformat()
+            or cls._drawdown_price_missing(position)
+        )
 
     @staticmethod
     def _has_drawdown_close(closes: Dict[str, Dict[date, float]], symbol: str, session: date) -> bool:
@@ -658,6 +724,8 @@ class PortfolioRiskService:
         lookback_days: int,
         currency: str = "CNY",
         us_only: bool = False,
+        split_dates: Optional[Dict[Tuple[int, str], date]] = None,
+        split_gaps: Optional[set[str]] = None,
     ) -> Dict[str, Any]:
         rows = self.repo.list_daily_snapshots_for_risk(
             as_of=as_of_date,
@@ -673,6 +741,8 @@ class PortfolioRiskService:
         missing_price_dates: set[str] = set()
         missing_fx_dates: set[str] = set()
         stale_fx_dates: set[str] = set()
+        split_dates = split_dates or {}
+        split_gaps = set(split_gaps or ())
         us_session_dates: Dict[date, Optional[date]] = {}
         for row in rows:
             key = row.snapshot_date.isoformat()
@@ -687,6 +757,8 @@ class PortfolioRiskService:
                 missing_price_dates.add(key)
                 continue
             positions = payload.get("positions", [])
+            if any(self._drawdown_split_price_missing(pos, int(row.account_id), row.snapshot_date, split_dates) for pos in positions):
+                split_gaps.add(key)
             converted, stale, source = self.portfolio_service.convert_amount(
                 amount=float(row.total_equity or 0.0),
                 from_currency=str(row.base_currency or "CNY"),
@@ -704,6 +776,7 @@ class PortfolioRiskService:
                 stale_fx_dates.add(key)
             grouped[key] = grouped.get(key, 0.0) + converted
 
+        missing_price_dates.update(split_gaps)
         excluded = missing_price_dates | missing_fx_dates
         series = sorted(
             (key, value) for key, value in grouped.items()
@@ -712,7 +785,9 @@ class PortfolioRiskService:
 
         stale_flag = any(key in stale_fx_dates for key, _ in series)
         unavailable_reason = None
-        if not rows:
+        if split_gaps:
+            unavailable_reason = "missing_prices"
+        elif not rows:
             unavailable_reason = "no_history"
         elif len(series) < 2:
             if missing_fx_dates:

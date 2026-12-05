@@ -4,6 +4,8 @@
  */
 
 import type { ResearchArtifact } from './researchArtifact';
+import type { StockMoveExplanation } from './stockMoveExplanation';
+import type { UsMarketSectorSnapshot } from '../api/usMarketSectors';
 
 // ============ Request Types ============
 
@@ -291,6 +293,7 @@ export interface MarketReviewPayload {
   indices?: MarketReviewIndex[];
   sectors?: SectorRankings;
   concepts?: SectorRankings;
+  usSectorSnapshot?: UsMarketSectorSnapshot;
   news?: Array<Record<string, unknown>>;
   sections?: MarketReviewPayloadSection[];
   markets?: Record<string, MarketReviewPayload>;
@@ -403,6 +406,7 @@ export interface ReportDetails {
   contextSnapshot?: Record<string, unknown> & { marketReviewPayload?: MarketReviewPayload; usVolumeProfileUsedInAnalysis?: boolean };
   analysisContextPackOverview?: AnalysisContextPackOverview | null;
   usVolumeProfile?: UsVolumeProfile | null;
+  stockMoveExplanation?: StockMoveExplanation | null;
   financialReport?: Record<string, unknown>;
   dividendMetrics?: Record<string, unknown>;
   belongBoards?: RelatedBoard[];

@@ -13,7 +13,7 @@ export const HOME_KEY_DATES_TEXT = {
     hearingResultPending: '排期已过，尚未核实听证是否举行或是否有公开记录。',
     actual: '实际', previous: '前值', consensus: '分析师一致预期', metricSource: '数值来源', previousSource: '前值来源', consensusSource: '一致预期来源',
     analysts: (count: number) => `${count} 位分析师`,
-    comparedWithConsensus: { above: '高于一致预期', equal: '符合一致预期', below: '低于一致预期' },
+    comparedWithConsensus: { above: '高于一致预期', equal: '与一致预期持平', below: '低于一致预期' },
     comparedWithPrevious: { above: '高于前值', equal: '与前值持平', below: '低于前值' },
     chipExportImpact: '如果后续规则调整芯片出口限制或许可条件，相关市场的可交付产品、芯片销售和合规成本可能受到影响。政策以正式公布的规则为准。',
     period: '数据所属期', fiscalPeriod: '财务报告期末', committee: '委员会', witness: '证人', topic: '公布议题',
@@ -30,6 +30,7 @@ export const HOME_KEY_DATES_TEXT = {
       source_unavailable: '暂时无法读取来源。', stale_source: '显示此前核对的数据。', limited_coverage: '只涵盖已核实的记录。', invalid_source_record: '部分记录无法核实。', coverage_truncated: '结果仅覆盖已检查的标的和记录。',
     },
     coverageNotes: '国会听证仅覆盖官方记录中明确关联持仓或自选公司的事件。日程及出席可能调整。',
+    coverageCadence: '打开看板时按来源更新。听证日程缓存 3 小时，非农、CPI、GDP 和 PCE 日程缓存 12 小时。美联储通常为 6 小时，决议日等待发布时缩短至 10 分钟。当日财报等待实际值时，每 30 分钟可重新核对。',
     metrics: { nonfarm_payroll_change: '非农就业人数变化', unemployment_rate: '失业率', cpi_mom: 'CPI 环比', cpi_yoy: 'CPI 同比', target_rate_lower: '联邦基金利率下限', target_rate_upper: '联邦基金利率上限', gdp: 'GDP', gdp_growth: '实际 GDP 增长', pce_mom: 'PCE 物价环比', pce_yoy: 'PCE 物价同比', eps: '每股收益', earnings_per_share: '每股收益', revenue: '营收' },
     perShare: '每股', jobs: '个岗位', points: '个百分点', indices: '指数点', currencyUnknown: '币种未记录',
     facts: {
@@ -73,6 +74,7 @@ export const HOME_KEY_DATES_TEXT = {
       source_unavailable: 'Unable to read the source.', stale_source: 'Showing previously verified data.', limited_coverage: 'Coverage is limited to verified records.', invalid_source_record: 'Some records could not be verified.', coverage_truncated: 'Only the checked symbols and records are covered.',
     },
     coverageNotes: 'Hearings cover official records that explicitly name companies in your holdings or watchlist. Schedules and attendance can change.',
+    coverageCadence: 'Opening the dashboard checks each source when its cache expires. Hearings refresh after 3 hours and jobs, CPI, GDP and PCE schedules after 12 hours. The Fed usually refreshes after 6 hours, or 10 minutes while a decision is due. Earnings due today can be checked again after 30 minutes while results are pending.',
     metrics: { nonfarm_payroll_change: 'Nonfarm payroll change', unemployment_rate: 'Unemployment rate', cpi_mom: 'CPI month over month', cpi_yoy: 'CPI year over year', target_rate_lower: 'Federal funds rate lower bound', target_rate_upper: 'Federal funds rate upper bound', gdp: 'GDP', gdp_growth: 'Real GDP growth', pce_mom: 'PCE prices month over month', pce_yoy: 'PCE prices year over year', eps: 'EPS', earnings_per_share: 'EPS', revenue: 'Revenue' },
     perShare: 'per share', jobs: 'jobs', points: 'pp', indices: 'index points', currencyUnknown: 'Currency unrecorded',
     facts: {

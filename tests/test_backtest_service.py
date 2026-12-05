@@ -159,6 +159,11 @@ class BacktestServiceTestCase(unittest.TestCase):
         market: str = "cn",
         include_effective_date: bool = True,
     ) -> None:
+        last_bar = max((bar.date for bar in forward_bars), default=analysis_date)
+        completed_update = (
+            datetime.combine(last_bar, datetime.max.time(), tzinfo=ZoneInfo("America/New_York"))
+            .astimezone().replace(tzinfo=None)
+        )
         with self.db.get_session() as session:
             session.add(
                 AnalysisHistory(
@@ -190,6 +195,8 @@ class BacktestServiceTestCase(unittest.TestCase):
                     high=start_close,
                     low=start_close,
                     close=start_close,
+                    data_source="YfinanceFetcher" if market == "us" else None,
+                    updated_at=completed_update if market == "us" else None,
                 )
             )
             session.add_all([
@@ -200,6 +207,8 @@ class BacktestServiceTestCase(unittest.TestCase):
                     high=bar.high,
                     low=bar.low,
                     close=bar.close,
+                    data_source=bar.data_source or ("YfinanceFetcher" if market == "us" else None),
+                    updated_at=bar.updated_at or (completed_update if market == "us" else None),
                 ) for bar in forward_bars
             ])
             session.commit()
@@ -1765,7 +1774,11 @@ class BacktestServiceTestCase(unittest.TestCase):
         with self.db.session_scope() as session:
             fresh = session.query(BacktestResult).filter_by(code="AMD", engine_version=DEFAULT_BACKTEST_ENGINE_VERSION).one()
             first_id = fresh.id
-            session.add(StockDaily(code="AMD", date=date(2024, 1, 3), close=103))
+            anchor = session.query(StockDaily).filter_by(code="AMD", date=date(2024, 1, 2)).one()
+            session.add(StockDaily(
+                code="AMD", date=date(2024, 1, 3), close=103,
+                data_source=anchor.data_source, updated_at=anchor.updated_at,
+            ))
 
         self.assertEqual(service.run_backtest(**params)["completed"], 1)
         data = service.get_recent_evaluations(code="AMD", eval_window_days=1)["items"]
@@ -1820,8 +1833,75 @@ class BacktestServiceTestCase(unittest.TestCase):
         summary = service.get_summary(scope="stock", code="AAPL", eval_window_days=1)
         self.assertIsNotNone(summary)
         assert summary is not None
-        self.assertEqual(summary["code"], "AAPL.US")
+        self.assertEqual(summary["code"], "AAPL")
         self.assertEqual(summary["completed_count"], 1)
+
+    def test_mixed_us_prices_remain_retryable_until_a_coherent_replacement_exists(self) -> None:
+        anchor = date(2024, 1, 8)
+        next_day = date(2024, 1, 9)
+        self._seed_analysis(
+            query_id="q_mixed_us_batch", code="NVDA", analysis_date=anchor,
+            created_at=datetime(2024, 1, 8, 17), operation_advice="买入", trend_prediction="看多",
+            start_close=50, forward_bars=[StockDaily(code="NVDA", date=next_day, high=100, low=100, close=100)],
+            phase="postmarket", market="us",
+        )
+        with self.db.get_session() as session:
+            first = session.query(StockDaily).filter_by(code="NVDA", date=anchor).one()
+            first.data_source = "LongbridgeFetcher"
+            session.commit()
+        service = BacktestService(self.db)
+        with patch.object(service, "_try_fill_daily_data") as refill:
+            result = service.run_backtest(code="NVDA", eval_window_days=1, min_age_days=0)
+            refill.assert_called_once()
+        assert result["completed"] == 0
+        with self.db.get_session() as session:
+            row = session.query(BacktestResult).filter_by(code="NVDA").one()
+            assert row.eval_status == "insufficient_data" and row.stock_return_pct is None
+            repaired_at = datetime(2024, 1, 10, 20, tzinfo=ZoneInfo("America/New_York")).astimezone().replace(tzinfo=None)
+            for bar in session.query(StockDaily).filter_by(code="NVDA"):
+                bar.data_source = "YfinanceFetcher"
+                bar.open = bar.close = bar.high = bar.low = 100
+                bar.updated_at = repaired_at
+            session.commit()
+        result = service.run_backtest(code="NVDA", eval_window_days=1, min_age_days=0)
+        assert result["completed"] == 1
+        with self.db.get_session() as session:
+            row = session.query(BacktestResult).filter_by(code="NVDA").one()
+            assert row.eval_status == "completed" and row.stock_return_pct == 0
+
+    def test_us_targets_use_verified_nominal_anchor_without_losing_directional_return(self) -> None:
+        anchor, end = date(2024, 1, 8), date(2024, 1, 9)
+        for code, original, stop in (("AAPL", 100, 95), ("NVDA", 1000, 950)):
+            self._seed_analysis(
+                query_id=f"q_nominal_{code}", code=code, analysis_date=anchor,
+                created_at=datetime(2024, 1, 8, 17), operation_advice="买入", trend_prediction="看多",
+                start_close=100, forward_bars=[StockDaily(code=code, date=end, open=100, high=106, low=94, close=103)],
+                phase="postmarket", market="us",
+            )
+            with self.db.session_scope() as session:
+                report = session.query(AnalysisHistory).filter_by(code=code).one()
+                context = json.loads(report.context_snapshot)
+                context["market_phase_summary"]["market_local_time"] = "2024-01-08T17:00:00-05:00"
+                context["technical_chart_snapshot"] = {
+                    "source": "YfinanceFetcher", "stock_code": code, "market": "us",
+                    "as_of_session": anchor.isoformat(), "price_basis": "provider_adjusted",
+                    "bars": [[anchor.isoformat(), original, original, original, original, 100]],
+                }
+                report.context_snapshot = json.dumps(context)
+                report.stop_loss = stop
+
+        service = BacktestService(self.db)
+        verified = {}
+        with patch.object(service, "_try_fill_daily_data", side_effect=AssertionError("unexpected I/O")):
+            for code in ("AAPL", "NVDA"):
+                assert service.run_backtest(code=code, eval_window_days=1, min_age_days=0)["completed"] == 1
+                verified[code] = service.get_recent_evaluations(code=code, eval_window_days=1)["items"][0]
+        assert verified["AAPL"]["hit_stop_loss"] is True
+        assert verified["AAPL"]["simulated_return_pct"] == -5
+        assert verified["NVDA"]["stock_return_pct"] == 3
+        assert verified["NVDA"]["hit_stop_loss"] is None
+        assert verified["NVDA"]["simulated_return_pct"] is None
+        assert verified["NVDA"]["simulated_exit_reason"] == "unverified_target_price_basis"
 
     def test_us_code_queries_match_legacy_results_without_rerun(self) -> None:
         with self.db.get_session() as session:

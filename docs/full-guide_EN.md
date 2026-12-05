@@ -430,6 +430,7 @@ For the notification baseline, diagnostics, and deployment notes, see [Notificat
 | Variable | Description | Default |
 |--------|------|--------|
 | `STOCK_LIST` | Watchlist codes (comma-separated) | - |
+| `DSA_US_SESSION_AUTOMATION_ENABLED` | Analyze US watchlist stocks at the NYSE open and hourly during the regular session. Archive a review of the 11 sectors from 16 minutes after the close, including early closes. Restarts resume eligible work using saved reports. A review with a verified session and missing sector prices records the gaps. A successful retry updates the same saved review. Automated news retrieval uses Codex and free sources. Codex usage still applies. | Off by default, enabled in the US Railway image |
 | `DSA_WATCHLIST_AUTO_QUOTES_ENABLED` | Refresh U.S. watchlist quotes hourly from the regular NYSE opening bell, respecting holidays and early closes. Uses the web server and runs independently of report generation. | `false` |
 | `MAX_WORKERS` | Concurrent threads | `3` |
 | `GUARD_ENABLED` | Enable the optional [fastapi-guard](https://github.com/Guard-Core/fastapi-guard) security middleware: per-IP rate limiting, IP allow/block list, path/query/header screening (every detection category except `ssrf`, because browsers send the page address as `Referer` and guard-core 4.4.0 flags localhost and LAN addresses in it) and automatic scanner bans. It complements (does not replace) the login failure limiter. State is in process memory, no Redis needed; restart after changing. CORS stays with the existing CORS middleware, which wraps the guard, so 429/403 responses carry CORS headers. Needs the `fastapi-guard` package (listed in `requirements.txt`; enabling without it fails at startup with a clear error) | `false` |
@@ -1498,7 +1499,7 @@ Set the following variables in `.env` (all optional, have defaults):
 | `BACKTEST_ENABLED` | `true` | Whether to auto-run backtest after daily analysis |
 | `BACKTEST_EVAL_WINDOW_DAYS` | `10` | Evaluation window (trading days) |
 | `BACKTEST_MIN_AGE_DAYS` | `14` | Minimum report age in calendar days for automatic backtests and manual backtests outside the U.S. For manual U.S. backtests with no minimum age specified, a report can be evaluated after the selected window closes. |
-| `BACKTEST_ENGINE_VERSION` | `v2` | Backtest result version. Pass `engine_version=v1` to the results or performance API to view earlier results. |
+| `BACKTEST_ENGINE_VERSION` | `v3` | U.S. backtests use confirmed closing bars from one coherent provider batch. Stop and target replay requires a matching closing anchor in the saved report. Direction and stock return remain available when that basis cannot be verified. Pass `engine_version=v2` or `engine_version=v1` to query earlier results. |
 | `BACKTEST_NEUTRAL_BAND_PCT` | `2.0` | Neutral band threshold (%), ±2% treated as range-bound |
 
 ### Auto-run
@@ -1536,7 +1537,7 @@ FastAPI provides RESTful API service for configuration management and triggering
 ### Features
 
 - **Configuration Management** - View/modify watchlist
-- **Research dashboard** - Home opens with stock search and the watchlist. Select an existing report from Recent Reports, Watchlist, or History to open the report view. **Back to dashboard** returns to the workspace. **Browse by symbol** opens History grouped by stock or index, and **History trend** in a report shows past reports for that symbol. Expand **Market review** to choose the markets for a review and submit it.
+- **Research dashboard** - Home opens with stock search and the watchlist. Watchlist rows show the saved recommendation beside the symbol, or “No advice” when none was recorded. Select an existing report from the watchlist or history to open the report view. **Back to dashboard** returns to the workspace. **Browse by symbol** opens History grouped by stock or index, and **History trend** in a report shows past reports for that symbol. Expand **Market review** to choose the markets for a review and submit it.
 - **Home workspace tabs** - Switch between History, Watchlist, and Today on the same page on both desktop and mobile. Open a confirmed latest report from a watchlist row by mouse or keyboard. The row distinguishes loading, lookup failure, and confirmed absence of a report. After a task completes, refresh reconfirms report availability before reopening details. Refresh retries both the watchlist and report lookups, which have limited concurrency. Open **Manage watchlist** to add or remove symbols and analyze all symbols or only those without today's analysis.
 - **Collapsible task panel** - Collapse the panel to keep only the queue and running summary visible. The page remembers this setting for the current page session.
 - **UI Language Switch** - Toggle UI language (`zh`/`en`) on login page, shell/navigation, settings page, and shared controls; this switch is independent of `REPORT_LANGUAGE`. Stock Screening uses this setting for controls, task status, history and amount units. Company names, custom strategies and provider-written analysis retain their original text.
@@ -1565,6 +1566,10 @@ On the US homepage, the attention list highlights recent changes in saved recomm
 
 Key dates covers the next 30 days and results from the last seven days. Open an event for its New York schedule, source, available observations and possible market effects. Sources include BLS employment and CPI releases, BEA national GDP and personal income and outlays schedules, Federal Reserve meetings and publicly documented congressional hearings involving tracked companies. Closed hearings may have a confirmed time and witness before public testimony or findings are available. Holdings earnings can show actual EPS and revenue alongside analyst consensus when the provider identifies the same reporting period.
 
+US stock reports explain the observed price move with its session, reference price and source. Dated company developments link to the original coverage. Market or sector ETF comparisons require matching completed sessions and comparable prices. Historical reports rely on evidence saved with that report.
+
+Open the diagnostics in a saved stock report to inspect its news search usage. Scheduled reports use saved news, Codex search and public sources. When a manual run calls Tavily, the published basic rate is typically one credit per request. Diagnostics distinguish provider-reported credits, estimates for successful calls, and attempts without billing data. A request can return multiple articles. Historical reports without a usage record cannot establish a bill.
+
 Open **Analyst price targets** in a US stock report to view the latest available mean, median and range with currency, source and retrieval date. The panel also shows current estimates when opened from a historical report.
 
 Expand home coverage details to inspect latest closes, 21-session price and volume history, saved recommendation comparisons and earnings checks. The app fills missing windows for holdings and watchlist stocks after the close and caches comparable adjusted series in the database. The weekly calendar covers holdings.
@@ -1575,7 +1580,7 @@ The US homepage compares the 11 S&P 500 Select Sector SPDR ETFs using the two mo
 
 The portfolio shows sector P&L in the selected account scope’s reporting currency. It reconciles the change in positions between closes with recorded trades, fees and cash dividends, including positions sold in full. Missing prices, FX or unsupported events reduce coverage and the page labels the known subtotal. Securities with an available contribution and a missing sector remain in the unclassified row. Valuations use regular-session closes. Manual and imported trades follow the execution date and price entered in the ledger, so after-hours trades dated that day count toward that day. Historical attribution uses unadjusted Alpaca SIP closing prices with a split check for the requested session. Positions without comparable inputs appear in the coverage gap.
 
-Open **Candlestick chart** beside the symbol in a saved stock report to inspect daily OHLC, volume, and signals for that report. Only completed sessions through the report cutoff are eligible. The panel labels historical reconstructions and their source, restarts indicators across missing sessions, and shows when more observations are required.
+Open **Candlestick chart** beside the symbol in a saved stock report to inspect OHLC, volume, and signals for that report. US stocks support daily and hourly candles. The hourly view starts at the regular New York opening bell, includes the shorter final bar when supplied, and shows actual times on hover and replay. Completed bars are stored for reuse across reports. Missing bars interrupt indicators until sufficient history is available. Only completed sessions through the report cutoff are eligible. The panel labels historical reconstructions and their source, restarts indicators across missing sessions, and shows when more observations are required.
 
 The application stores retrieved daily prices and volume in its database. Reports for the same market, symbol and cutoff session can reuse these prices across restarts. The chart indicates when provider history has been saved or reused. A different cutoff may require a new history in a consistent adjustment basis. Empty or failed requests can be retried.
 
@@ -1614,7 +1619,7 @@ For this feature, the product behavior is:
 | `/api/v1/screening/screen/tasks` | POST | Submit a screening task (`SCREENING_ENABLED` must be enabled first); an optional anonymous `variant_seed` samples a bounded near-score combination per run while preserving materially superior candidates, filters, risk controls, and scores |
 | `/api/v1/screening/screen/tasks/{task_id}` | GET | Query screening task status and completed result |
 | `/api/v1/history` | GET | Query analysis history |
-| `/api/v1/history/{record_id}/technical-chart` | GET | Read candles, indicators and their source through this report’s last completed session (60 candles by default) |
+| `/api/v1/history/{record_id}/technical-chart` | GET | Read candles, indicators and their source through this report’s cutoff (default daily, `interval=1h` for US regular-session bars, 60 candles by default) |
 | `/api/v1/history/{record_id}/share-image` | GET | Generate a historical-report PNG for browsers; requires an available `MD2IMG_ENGINE` |
 | `/api/v1/history/{record_id}/share-image-html` | GET | Generate restricted poster HTML for capture by the Electron desktop Chromium runtime |
 | `/api/v1/history/{record_id}/diagnostics` | GET | Query a historical report run diagnostic summary and sanitized copy text |

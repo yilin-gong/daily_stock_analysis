@@ -238,6 +238,9 @@ def _load_runtime_scheduler_args() -> dict:
 @asynccontextmanager
 async def app_lifespan(app: FastAPI):
     """Initialize and release shared services for the app lifecycle."""
+    from src.services.us_session_scheduler import (
+        run_us_session_automation, us_session_automation_enabled, us_session_report_schedule,
+    )
     from src.services.watchlist_quotes import run_watchlist_quote_worker, watchlist_quotes_enabled
 
     runtime_owns_schedule = os.getenv(CLI_SCHEDULER_OWNER_ENV, "").strip().lower() not in {
@@ -277,11 +280,16 @@ async def app_lifespan(app: FastAPI):
     os.environ.pop(RUNTIME_SCHEDULER_RUN_IMMEDIATELY_ENV, None)
     os.environ.pop(RUNTIME_SCHEDULER_SUPPRESS_START_ENV, None)
     os.environ.pop(RUNTIME_SCHEDULER_ARGS_ENV, None)
+    us_automation_enabled = us_session_automation_enabled()
+    exchange_options = {
+        "exchange_schedule_active": lambda config: any(us_session_report_schedule(config)),
+    } if us_automation_enabled else {}
     runtime_scheduler_service = RuntimeSchedulerService(
         owns_schedule=runtime_owns_schedule,
         force_enabled=runtime_force_enabled,
         run_immediately_in_background=True,
         schedule_args_overrides=runtime_scheduler_args,
+        **exchange_options,
     )
     app.state.runtime_scheduler_service = runtime_scheduler_service
     if not runtime_suppress_start:
@@ -300,9 +308,14 @@ async def app_lifespan(app: FastAPI):
     watchlist_quote_task = (
         asyncio.create_task(run_watchlist_quote_worker()) if watchlist_quotes_enabled() else None
     )
+    us_session_task = asyncio.create_task(run_us_session_automation()) if us_automation_enabled else None
     try:
         yield
     finally:
+        if us_session_task is not None:
+            us_session_task.cancel()
+            with suppress(asyncio.CancelledError):
+                await us_session_task
         if watchlist_quote_task is not None:
             watchlist_quote_task.cancel()
             with suppress(asyncio.CancelledError):

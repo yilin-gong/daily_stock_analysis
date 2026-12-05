@@ -127,6 +127,35 @@ describe('MarketReviewReportView', () => {
     expect(screen.queryByText('暂无摘要')).not.toBeInTheDocument();
   });
 
+  it('labels the reviewed New York session separately from the later archive time', () => {
+    const createdAt = '2026-11-30T13:30:00Z';
+    const report: AnalysisReport = { ...englishMarketReviewReport, meta: { ...englishMarketReviewReport.meta, createdAt } };
+    const payload: MarketReviewPayload = {
+      ...noBreadthMarketReviewPayload,
+      date: '2026-11-27',
+      usSectorSnapshot: {
+        market: 'us',
+        asOfDate: '2026-11-27',
+        asOf: '2026-11-27T13:00:00-05:00',
+        previousSessionDate: '2026-11-25',
+        status: 'partial',
+        sectors: [],
+      },
+    };
+    const { rerender } = render(
+      <MarketReviewReportView report={report} payload={payload} content="# Market Review" reportLanguage="en" />,
+    );
+
+    expect(screen.getByText('New York trading session')).toContainElement(screen.getByText('2026-11-27'));
+    expect(screen.getByText('2026-11-27')).toHaveAttribute('datetime', '2026-11-27');
+    expect(screen.getByText('Archived').querySelector('time')).toHaveAttribute('datetime', createdAt);
+
+    rerender(<MarketReviewReportView
+      report={report} payload={{ ...payload, date: '2026-11-30' }} content="# Market Review" reportLanguage="en"
+    />);
+    expect(screen.queryByText('New York trading session')).not.toBeInTheDocument();
+  });
+
   it('renders structured data for every market in a combined market review payload', () => {
     render(
       <MarketReviewReportView

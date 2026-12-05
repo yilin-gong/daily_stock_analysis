@@ -18,11 +18,12 @@ import re
 import threading
 import time
 from abc import ABC, abstractmethod
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
+from inspect import signature
 from typing import List, Dict, Any, Optional, Tuple
 from itertools import cycle
 from urllib.parse import parse_qsl, unquote, urlparse
@@ -58,6 +59,8 @@ _SEARCH_TIMEOUT_WORKER_SLOTS = threading.BoundedSemaphore(4)
 _CODEX_PROCESS_CLEANUP_SECONDS = 4.5
 _TAVILY_SEARCH_ENDPOINT = "https://api.tavily.com/search"
 _TAVILY_FALLBACK_TIMEOUT = (2, 4)
+_SCHEDULED_SEARCH_ORDER = {"codex_web": 0, "searxng": 1}
+_SCHEDULED_NEWS_SEARCH: ContextVar[bool] = ContextVar("scheduled_news_search", default=False)
 
 
 @dataclass
@@ -89,6 +92,20 @@ def search_budget():
         _SEARCH_BUDGET.reset(token)
 
 
+@contextmanager
+def scheduled_news_search():
+    """Limit automatic report news to Codex Web and unmetered sources."""
+    token = _SCHEDULED_NEWS_SEARCH.set(True)
+    try:
+        yield
+    finally:
+        _SCHEDULED_NEWS_SEARCH.reset(token)
+
+
+def scheduled_news_search_only() -> bool:
+    return _SCHEDULED_NEWS_SEARCH.get()
+
+
 def codex_web_search_enabled() -> bool:
     """Whether this deployment opts in to the Codex-first search policy."""
     return os.getenv("DSA_CODEX_NEWS_ENABLED", "").strip().lower() == "true"
@@ -112,16 +129,18 @@ def _search_topic_news_process_worker(
     max_results: int,
     focus_keywords: Optional[List[str]],
     deadline: Optional[float] = None,
+    free_only: bool = False,
 ) -> None:
     """Run the provider portion of a topic-news search in an isolated process."""
     try:
-        service = SearchService(**constructor_kwargs)
-        response = service.search_topic_news(
-            topic,
-            max_results=max_results,
-            focus_keywords=focus_keywords,
-            _deadline=deadline,
-        )
+        with scheduled_news_search() if free_only else nullcontext():
+            service = SearchService(**constructor_kwargs)
+            response = service.search_topic_news(
+                topic,
+                max_results=max_results,
+                focus_keywords=focus_keywords,
+                _deadline=deadline,
+            )
         conn.send((True, response))
     except BaseException as exc:
         try:
@@ -167,6 +186,7 @@ def _call_topic_news_in_subprocess(
                     max_results,
                     focus_keywords,
                     deadline if deadline is not None else time.monotonic() + wait_seconds,
+                    scheduled_news_search_only(),
                 ),
                 name="search-topic-news",
                 daemon=True,
@@ -479,6 +499,25 @@ class TavilySearchProvider(BaseSearchProvider):
     def __init__(self, api_keys: List[str]):
         super().__init__(api_keys, "Tavily")
     
+    @staticmethod
+    def _record_usage(transport: str, response: object, started: float) -> None:
+        usage = response.get("usage") if isinstance(response, dict) else None
+        credits = usage.get("credits") if isinstance(usage, dict) else None
+        reported = credits if type(credits) in (int, float) and 0 <= credits <= 1_000_000 else None
+        success = isinstance(response, dict) and isinstance(response.get("results"), list)
+        # Tavily publishes a one-credit price for a basic search. Credit
+        # receipts alone can establish the actual provider-reported total.
+        estimated = 1 if success and reported is None else None
+        record_provider_run(
+            data_type="news_search_usage", provider="Tavily", operation=f"basic_{transport}_dispatch",
+            success=success, latency_ms=int((time.monotonic() - started) * 1000),
+            reported_credits=reported, estimated_credits=estimated,
+        )
+        logger.info(
+            "news_search_usage provider=tavily transport=%s response_decoded=%s reported_credits=%s estimated_credits=%s",
+            transport, success, reported, estimated,
+        )
+
     def _do_search(
         self,
         query: str,
@@ -489,6 +528,13 @@ class TavilySearchProvider(BaseSearchProvider):
         single_request: bool = False,
     ) -> SearchResponse:
         """执行 Tavily 搜索"""
+        if scheduled_news_search_only():
+            return SearchResponse(
+                query, [], self.name, success=False, error_message=TAVILY_BUDGET_ERROR,
+            )
+        transport = None
+        response = None
+        started = time.monotonic()
         try:
             search_kwargs: Dict[str, Any] = {
                 "query": query,
@@ -496,6 +542,7 @@ class TavilySearchProvider(BaseSearchProvider):
                 "max_results": max_results,
                 "include_answer": False,
                 "include_raw_content": False,
+                "include_usage": True,
                 "days": days,  # 搜索最近天数的内容
             }
             if topic is not None:
@@ -507,6 +554,7 @@ class TavilySearchProvider(BaseSearchProvider):
 
             if single_request or daily_limit is not None:
                 # The quota fallback uses exactly one basic HTTP request, independent of SDK retries.
+                transport = "http"
                 with requests.post(
                     _TAVILY_SEARCH_ENDPOINT,
                     headers={"Authorization": f"Bearer {api_key}"},
@@ -519,11 +567,13 @@ class TavilySearchProvider(BaseSearchProvider):
             else:
                 from tavily import TavilyClient
 
-                response = TavilyClient(api_key=api_key).search(**search_kwargs)
-            
-            # 记录原始响应到日志
-            logger.info(f"[Tavily] 搜索完成，query='{query}', 返回 {len(response.get('results', []))} 条结果")
-            logger.debug(f"[Tavily] 原始响应: {response}")
+                client = TavilyClient(api_key=api_key)
+                # The oldest supported SDK forwards unknown kwargs to a
+                # narrower method. Keep that caller functional without a retry.
+                if "include_usage" not in signature(client.search).parameters:
+                    search_kwargs.pop("include_usage")
+                transport = "sdk"
+                response = client.search(**search_kwargs)
             
             # 解析结果
             results = []
@@ -561,6 +611,9 @@ class TavilySearchProvider(BaseSearchProvider):
                 success=False,
                 error_message=error_msg
             )
+        finally:
+            if transport is not None:
+                self._record_usage(transport, response, started)
 
     def search_once(
         self, query: str, max_results: int, *, days: int = 7, topic: Optional[str] = None,
@@ -2760,17 +2813,30 @@ class SearchService:
     @property
     def is_available(self) -> bool:
         """检查是否有可用的搜索引擎"""
+        if scheduled_news_search_only():
+            return any(p.is_available and p.name.lower() in _SCHEDULED_SEARCH_ORDER for p in self._providers)
         return any(p.is_available for p in self._providers)
 
-    def _search_providers(self, *, tavily_only: bool = False, skip_tavily: bool = False):
+    def _search_providers(
+        self, *, tavily_only: bool = False, skip_tavily: bool = False, skip_codex: bool = False,
+    ):
         providers = self._providers
-        if self.prefers_codex_web and not tavily_only:
+        if scheduled_news_search_only():
+            providers = sorted(
+                (provider for provider in providers if provider.name.lower() in _SCHEDULED_SEARCH_ORDER),
+                key=lambda provider: _SCHEDULED_SEARCH_ORDER[provider.name.lower()],
+            )
+        elif self.prefers_codex_web and not tavily_only:
             order = {"searxng": 0, "codex_web": 1, "tavily": 3}
             providers = sorted(providers, key=lambda provider: order.get(provider.name.lower(), 2))
         budget = _SEARCH_BUDGET.get()
         for provider in providers:
-            is_tavily = provider.name.lower() == "tavily"
-            if not provider.is_available or (tavily_only and not is_tavily) or (skip_tavily and is_tavily):
+            name = provider.name.lower()
+            is_tavily = name == "tavily"
+            if (
+                not provider.is_available or (tavily_only and not is_tavily)
+                or (skip_tavily and is_tavily) or (skip_codex and name == "codex_web")
+            ):
                 continue
             if is_tavily and (self.prefers_codex_web or tavily_only) and budget and not budget.claim_tavily():
                 continue
@@ -2788,7 +2854,8 @@ class SearchService:
 
     def _cache_key(self, query: str, max_results: int, days: int) -> str:
         """Build a cache key from query parameters."""
-        return f"{query}|{max_results}|{days}"
+        route = "|scheduled" if scheduled_news_search_only() else ""
+        return f"{query}|{max_results}|{days}{route}"
 
     def _get_cached_locked(self, key: str) -> Optional['SearchResponse']:
         entry = self._cache.get(key)
@@ -4071,6 +4138,8 @@ class SearchService:
         self, stock_code: str, stock_name: str, max_results: int = 3,
     ) -> Optional[SearchResponse]:
         """Fill a report's remaining issuer evidence gap using one Tavily request."""
+        if scheduled_news_search_only():
+            return None
         if not any(provider.name.lower() == "tavily" and provider.is_available for provider in self._providers):
             return None
         budget = _SEARCH_BUDGET.get()
@@ -4087,6 +4156,7 @@ class SearchService:
         focus_keywords: Optional[List[str]] = None,
         *,
         _tavily_only: bool = False,
+        _after_codex: bool = False,
     ) -> SearchResponse:
         """
         搜索股票相关新闻
@@ -4169,6 +4239,7 @@ class SearchService:
                 f"{query}|target={stock_code}:{stock_name}|"
                 f"news_pref={'zh' if prefer_chinese else 'default'}"
                 f"{'|route=report_tavily' if _tavily_only else ''}"
+                f"{'|route=after_codex' if _after_codex else ''}"
             ),
             max_results,
             search_days,
@@ -4197,7 +4268,7 @@ class SearchService:
             had_provider_success = False
             best_ranked_response: Optional[SearchResponse] = None
             best_ranked_stats: Optional[Dict[str, int]] = None
-            for provider in self._search_providers(tavily_only=_tavily_only):
+            for provider in self._search_providers(tavily_only=_tavily_only, skip_codex=_after_codex):
 
                 search_kwargs: Dict[str, Any] = {}
                 if isinstance(provider, TavilySearchProvider):
@@ -4256,7 +4327,7 @@ class SearchService:
                         ranked_response,
                         log_scope=f"{stock_code}:{provider.name}:stock_news",
                     )
-                    if _tavily_only:
+                    if _tavily_only or _after_codex:
                         from src.services.report_news_evidence import public_report_news_url
 
                         today = datetime.now(ZoneInfo("America/New_York")).date()
@@ -4606,7 +4677,7 @@ class SearchService:
         if not dimensions:
             return results
 
-        if not self.prefers_codex_web:
+        if not self.prefers_codex_web and not scheduled_news_search_only():
             # Preserve the round-robin selection for existing deployments.
             providers = [provider for provider in self._providers if provider.is_available]
             if not providers:

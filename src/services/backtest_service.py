@@ -8,6 +8,7 @@ import logging
 from collections import Counter
 from contextlib import closing
 from datetime import date, datetime, timedelta
+from math import isclose
 from typing import Any, Dict, Iterator, List, Optional, Tuple
 
 from sqlalchemy import and_, select
@@ -16,6 +17,7 @@ from sqlalchemy.orm import Session
 from data_provider.base import canonical_stock_code, normalize_stock_code
 from src.config import get_config
 from src.core.backtest_engine import DEFAULT_BACKTEST_ENGINE_VERSION, OVERALL_SENTINEL_CODE, BacktestEngine, EvaluationConfig
+from src.core.trading_calendar import get_market_now, get_trading_session_close
 from src.market_phase_summary import (
     extract_market_phase_summary,
     normalize_analysis_phase_bucket,
@@ -52,7 +54,7 @@ def _selected_version(config, requested: Optional[str] = None) -> str:
     if requested is not None:
         return requested
     configured = getattr(config, "backtest_engine_version", None)
-    return DEFAULT_BACKTEST_ENGINE_VERSION if configured in {None, "", "v1"} else configured
+    return DEFAULT_BACKTEST_ENGINE_VERSION if configured in {None, "", "v1", "v2"} else configured
 
 
 class BacktestService:
@@ -197,6 +199,7 @@ class BacktestService:
                         expected_start_date=local_start_date,
                         eval_window_days=int(eval_window_days),
                         expected_forward_dates=expected_forward_dates,
+                        require_completed_us_basis=expected_forward_dates is not None,
                     )
 
                 if (
@@ -221,6 +224,7 @@ class BacktestService:
                             expected_start_date=expected_start_date,
                             eval_window_days=int(eval_window_days),
                             expected_forward_dates=expected_forward_dates,
+                            require_completed_us_basis=expected_forward_dates is not None,
                         )
 
                 if daily_window is None:
@@ -240,17 +244,27 @@ class BacktestService:
                     )
                     continue
 
+                withheld_targets = bool(
+                    expected_forward_dates is not None
+                    and (analysis.stop_loss is not None or analysis.take_profit is not None)
+                    and not self._us_target_basis_verified(analysis, daily_window.start_bar)
+                )
                 evaluation = BacktestEngine.evaluate_single(
                     operation_advice=analysis.operation_advice,
                     analysis_date=daily_window.start_bar.date,
                     start_price=float(daily_window.start_bar.close),
                     forward_bars=daily_window.forward_bars,
-                    stop_loss=analysis.stop_loss,
-                    take_profit=analysis.take_profit,
+                    stop_loss=None if withheld_targets else analysis.stop_loss,
+                    take_profit=None if withheld_targets else analysis.take_profit,
                     config=eval_config,
                 )
 
                 status = evaluation.get("eval_status")
+                if withheld_targets and status == "completed" and evaluation["position_recommendation"] == "long":
+                    evaluation.update(
+                        first_hit=None, simulated_entry_price=None, simulated_exit_price=None,
+                        simulated_return_pct=None, simulated_exit_reason="unverified_target_price_basis",
+                    )
                 if status == "insufficient_data":
                     insufficient += 1
                     reason_counts["missing_daily_bars"] += 1
@@ -958,6 +972,57 @@ class BacktestService:
             return analysis.created_at.date()
         logger.warning(f"无法确定分析日期，跳过记录: {analysis.code}#{getattr(analysis, 'id', '?')}")
         return None
+
+    @staticmethod
+    def _us_target_basis_verified(analysis, start_bar) -> bool:
+        """Apply nominal plan prices only when their saved closing anchor still matches."""
+        context = parse_json_field(analysis.context_snapshot)
+        if not isinstance(context, dict):
+            return False
+        phase = extract_market_phase_summary(context) or {}
+        day = start_bar.date.isoformat()
+        if (
+            phase.get("market") != "us" or phase.get("phase") != "postmarket"
+            or phase.get("effective_daily_bar_date") != day
+        ):
+            return False
+        try:
+            observed = datetime.fromisoformat(phase["market_local_time"])
+        except (TypeError, ValueError, KeyError):
+            return False
+        session_close = get_trading_session_close("us", start_bar.date)
+        if (
+            observed.utcoffset() is None or session_close is None or observed < session_close
+            or get_market_now("us", current_time=observed).date() != start_bar.date
+        ):
+            return False
+
+        enhanced = context.get("enhanced_context")
+        today = enhanced.get("today") if isinstance(enhanced, dict) else None
+        if isinstance(today, dict) and today:
+            if (today.get("date"), today.get("data_source")) != (day, start_bar.data_source):
+                return False
+            original_close = today.get("close")
+        else:
+            frozen = context.get("technical_chart_snapshot")
+            if not isinstance(frozen, dict) or (
+                frozen.get("stock_code"), frozen.get("market"), frozen.get("as_of_session"),
+                frozen.get("source"), frozen.get("price_basis"),
+            ) != (analysis.code, "us", day, start_bar.data_source, "provider_adjusted"):
+                return False
+            raw_bars = frozen.get("bars")
+            if not isinstance(raw_bars, list):
+                return False
+            closes = [bar[4] for bar in raw_bars if isinstance(bar, list) and len(bar) >= 5 and bar[0] == day]
+            if len(closes) != 1:
+                return False
+            original_close = closes[0]
+        if not isinstance(original_close, (float, int)) or isinstance(original_close, bool):
+            return False
+        try:
+            return isclose(original_close, start_bar.close, rel_tol=1e-6)
+        except (OverflowError, TypeError):
+            return False
 
     def _try_fill_daily_data(self, *, code: str, analysis_date: date, eval_window_days: int) -> None:
         refill_code = str(code or "").strip()

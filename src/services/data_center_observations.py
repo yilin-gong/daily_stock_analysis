@@ -35,7 +35,10 @@ _STOCK_PROVIDERS = frozenset({
     "akshare", "alphavantage", "baostock", "efinance", "finnhub", "futu", "longbridge",
     "pytdx", "stooq", "tencent", "tickflow", "tickplus", "tushare", "yfinance",
 })
-_NEWS_PROVIDERS = frozenset({"anspire", "bocha", "brave", "codex_web", "finnhub", "minimax", "searxng", "serpapi", "tavily"})
+_NEWS_PROVIDERS = frozenset({
+    "anspire", "bocha", "brave", "codex_web", "finnhub", "minimax", "searxng", "serpapi", "tavily",
+    "yahoo_finance_rss",
+})
 _VOLUME_PROFILE_PROVIDERS = {"alpaca_sip": "alpaca", "akshare_eastmoney": "akshare"}
 
 

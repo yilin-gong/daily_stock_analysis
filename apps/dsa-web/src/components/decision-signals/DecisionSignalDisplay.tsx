@@ -69,6 +69,7 @@ const OUTCOME_REASON_KEYS: Record<string, UiTextKey> = {
   invalid_end_close: 'decisionSignals.outcomeReason.forwardPrices',
   invalid_price_window: 'decisionSignals.outcomeReason.invalidPriceWindow',
   inconsistent_price_basis: 'decisionSignals.outcomeReason.inconsistentPriceBasis',
+  incomplete_daily_bar: 'decisionSignals.outcomeReason.incompleteDailyBar',
   trading_calendar_unavailable: 'decisionSignals.outcomeReason.calendar',
   anchor_not_trading_session: 'decisionSignals.outcomeReason.nonTradingDay',
   non_directional_action: 'decisionSignals.outcomeReason.direction',

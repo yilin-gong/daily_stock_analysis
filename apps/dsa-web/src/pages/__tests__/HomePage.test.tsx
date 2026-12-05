@@ -241,9 +241,9 @@ const runFlowSnapshot: RunFlowSnapshot = {
   ],
 };
 
-async function openRecentReport(name: RegExp = /贵州茅台/) {
-  const recent = await screen.findByRole('region', { name: '最近报告' });
-  fireEvent.click(await within(recent).findByRole('button', { name }));
+async function openSavedReport(name: RegExp = /^贵州茅台 600519 历史记录$/) {
+  const workspace = await openHistoryWorkspace();
+  fireEvent.click(await within(workspace).findByRole('button', { name }));
   return screen.findByRole('region', { name: '分析报告' });
 }
 
@@ -329,7 +329,7 @@ describe('HomePage', () => {
       const panel = screen.getByRole('region', { name: '美股板块' });
       expect(await within(panel).findByText('暂无板块行情')).toBeVisible();
       expect(screen.getByRole('region', { name: '自选股与报告' })).toBeVisible();
-      expect(screen.getByRole('region', { name: '最近报告' })).toBeVisible();
+      expect(screen.queryByRole('region', { name: '最近报告' })).not.toBeInTheDocument();
       expect(screen.queryByRole('region', { name: '分析报告' })).not.toBeInTheDocument();
       expect(historyApi.getDetail).not.toHaveBeenCalled();
     } finally {
@@ -404,15 +404,14 @@ describe('HomePage', () => {
     expect(screen.getByRole('combobox', { name: '股票代码或名称' })).toBeVisible();
     const workspace = screen.getByRole('region', { name: '自选股与报告' });
     expect(await within(workspace).findByTestId('watchlist-row-600519')).toBeVisible();
-    const recent = screen.getByRole('region', { name: '最近报告' });
-    expect(await within(recent).findByRole('button', { name: /贵州茅台/ })).toBeVisible();
+    expect(screen.queryByRole('region', { name: '最近报告' })).not.toBeInTheDocument();
     expect(screen.queryByRole('region', { name: '分析报告' })).not.toBeInTheDocument();
     expect(historyApi.getDetail).not.toHaveBeenCalled();
     expect(historyApi.getMarkdown).not.toHaveBeenCalled();
     expect(analysisApi.analyzeAsync).not.toHaveBeenCalled();
   });
 
-  it('opens an explicit recent report and returns focus to the dashboard', async () => {
+  it('opens a saved watchlist report and returns focus to the dashboard', async () => {
     const selected = {
       ...historyItem,
       id: 19,
@@ -428,6 +427,10 @@ describe('HomePage', () => {
       meta: { ...historyReport.meta, id: selected.id, stockName: selected.stockName, stockCode: selected.stockCode },
       summary: { ...historyReport.summary, analysisSummary: '这是选择的示例报告' },
     });
+    vi.mocked(systemConfigApi.getWatchlist).mockResolvedValue([selected.stockCode]);
+    vi.mocked(historyApi.getStockBarList).mockResolvedValue({
+      total: 1, items: [{ ...selected, analysisCount: 1, lastAnalysisTime: selected.createdAt }],
+    });
     const scrollDescriptor = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'scrollIntoView');
     const scrolled: HTMLElement[] = [];
     Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', {
@@ -441,8 +444,7 @@ describe('HomePage', () => {
       expect(screen.queryByRole('region', { name: '分析报告' })).not.toBeInTheDocument();
       expect(scrolled).toEqual([]);
 
-      const recent = await screen.findByRole('region', { name: '最近报告' });
-      const source = within(recent).getByRole('button', { name: /示例研究|DEMO/ });
+      const source = await screen.findByRole('button', { name: '打开 DEMO 最新分析详情' });
       source.focus();
       fireEvent.click(source);
       const report = await screen.findByRole('region', { name: '分析报告' });
@@ -518,9 +520,12 @@ describe('HomePage', () => {
       summary: { ...historyReport.summary, analysisSummary: '之前一份报告' },
     } : historyReport);
 
+    vi.mocked(historyApi.getStockBarList).mockResolvedValue({
+      total: 1, items: [{ ...historyItem, analysisCount: 1, lastAnalysisTime: historyItem.createdAt }],
+    });
     render(<MemoryRouter><HomePage /><HomeLocation /></MemoryRouter>);
 
-    const report = await openRecentReport();
+    const report = await openSavedReport();
     fireEvent.click(await within(report).findByRole('button', { name: '历史趋势' }));
     const earlier = await within(report).findByRole('row', { name: /42.*查看报告/ });
     fireEvent.click(within(earlier).getByRole('button', { name: '查看报告' }));
@@ -544,13 +549,16 @@ describe('HomePage', () => {
     vi.mocked(historyApi.getDetail).mockResolvedValue(historyReport);
     vi.mocked(historyApi.getMarkdown).mockResolvedValue('# Full Markdown Report');
 
+    vi.mocked(historyApi.getStockBarList).mockResolvedValue({
+      total: 1, items: [{ ...historyItem, analysisCount: 1, lastAnalysisTime: historyItem.createdAt }],
+    });
     render(
       <MemoryRouter>
         <HomePage />
       </MemoryRouter>,
     );
 
-    const report = await openRecentReport();
+    const report = await openSavedReport();
     const fullReportButton = await within(report).findByRole('button', {
       name: getReportText(normalizeReportLanguage(historyReport.meta.reportLanguage)).fullReport,
     });
@@ -578,7 +586,8 @@ describe('HomePage', () => {
       </MemoryRouter>,
     );
 
-    expect(await screen.findByRole('region', { name: '最近报告' })).toBeVisible();
+    expect(await screen.findByRole('region', { name: '自选股与报告' })).toBeVisible();
+    expect(screen.queryByRole('region', { name: '最近报告' })).not.toBeInTheDocument();
     expect(screen.getByRole('combobox', { name: '股票代码或名称' })).toBeVisible();
     expect(screen.queryByRole('region', { name: '分析报告' })).not.toBeInTheDocument();
     expect(historyApi.getDetail).not.toHaveBeenCalled();
@@ -634,13 +643,16 @@ describe('HomePage', () => {
     });
     vi.mocked(historyApi.getDetail).mockResolvedValue(historyReport);
 
+    vi.mocked(historyApi.getStockBarList).mockResolvedValue({
+      total: 1, items: [{ ...historyItem, analysisCount: 1, lastAnalysisTime: historyItem.createdAt }],
+    });
     render(
       <MemoryRouter>
         <HomePage />
       </MemoryRouter>,
     );
 
-    const report = await openRecentReport();
+    const report = await openSavedReport();
     fireEvent.click(await within(report).findByText('运行状态'));
     fireEvent.click(screen.getByRole('button', { name: '查看历史记录 1 运行流' }));
 
@@ -1236,6 +1248,7 @@ describe('HomePage', () => {
       reportType: 'detailed' as const,
       sentimentScore: 72,
       operationAdvice: '观察',
+      action: 'watch' as const,
       analysisCount: 1,
       lastAnalysisTime: '2026-01-01T09:00:00+08:00',
     };
@@ -1258,9 +1271,14 @@ describe('HomePage', () => {
 
     expect(await screen.findByRole('button', { name: '打开 600519 最新分析详情' })).toBeInTheDocument();
 
+    const row = screen.getByTestId('watchlist-row-600519');
+    expect(within(row).getByText('观望')).toBeVisible();
     fireEvent.click(screen.getByRole('button', { name: '刷新自选股列表' }));
 
     expect(await screen.findByRole('button', { description: /状态：正在确认/ })).toBeInTheDocument();
+    expect(screen.getByTestId('watchlist-row-600519')).toBe(row);
+    expect(within(row).getByText('贵州茅台')).toBeVisible();
+    expect(within(row).getByText('观望')).toBeVisible();
     expect(screen.queryByRole('button', { name: '打开 600519 最新分析详情' })).not.toBeInTheDocument();
     expect(historyApi.getDetail).not.toHaveBeenCalled();
 
@@ -2756,6 +2774,9 @@ describe('HomePage', () => {
     expect(await within(workspace).findByRole('button', { name: /MARKET/ })).toBeInTheDocument();
 
     fireEvent.click(within(workspace).getByRole('button', { name: '删除 大盘复盘 历史记录' }));
+    expect(historyApi.deleteByCode).not.toHaveBeenCalled();
+    const confirmation = await screen.findByRole('alertdialog', { name: '删除标的历史报告' });
+    fireEvent.click(within(confirmation).getByRole('button', { name: '删除' }));
 
     await waitFor(() => {
       expect(within(workspace).queryByRole('button', { name: /MARKET/ })).not.toBeInTheDocument();
@@ -3299,13 +3320,16 @@ describe('HomePage', () => {
     });
     vi.mocked(historyApi.getDetail).mockResolvedValue(historyReport);
 
+    vi.mocked(historyApi.getStockBarList).mockResolvedValue({
+      total: 1, items: [{ ...historyItem, analysisCount: 1, lastAnalysisTime: historyItem.createdAt }],
+    });
     render(
       <MemoryRouter>
         <HomePage />
       </MemoryRouter>,
     );
 
-    const report = await openRecentReport();
+    const report = await openSavedReport();
     const followUpButton = await within(report).findByRole('button', { name: '就这份报告提问' });
     fireEvent.click(followUpButton);
 
@@ -3388,13 +3412,16 @@ describe('HomePage', () => {
     });
     vi.mocked(historyApi.getDetail).mockResolvedValue(staleReport);
 
+    vi.mocked(historyApi.getStockBarList).mockResolvedValue({
+      total: 1, items: [{ ...historyItem, analysisCount: 1, lastAnalysisTime: historyItem.createdAt }],
+    });
     render(
       <MemoryRouter>
         <HomePage />
       </MemoryRouter>,
     );
 
-    const report = await openRecentReport();
+    const report = await openSavedReport();
     const historyTrendButton = await within(report).findByRole('button', { name: '历史趋势' });
     fireEvent.click(historyTrendButton);
 
@@ -3550,6 +3577,9 @@ describe('HomePage', () => {
       status: 'pending',
     });
 
+    vi.mocked(historyApi.getStockBarList).mockResolvedValue({
+      total: 1, items: [{ ...historyItem, analysisCount: 1, lastAnalysisTime: historyItem.createdAt }],
+    });
     render(
       <MemoryRouter>
         <HomePage />
@@ -3559,7 +3589,7 @@ describe('HomePage', () => {
     const input = screen.getByRole('combobox', { name: '股票代码或名称' });
     fireEvent.change(input, { target: { value: 'AAPL' } });
 
-    const report = await openRecentReport();
+    const report = await openSavedReport();
     const reanalyzeButton = await within(report).findByRole('button', { name: /重新分析\s+600519/ });
     fireEvent.click(reanalyzeButton);
 
@@ -3683,7 +3713,7 @@ describe('HomePage', () => {
       </MemoryRouter>,
     );
 
-    await openRecentReport(/大盘复盘|MARKET/);
+    await openSavedReport(/^大盘复盘 MARKET 历史记录$/);
     expect(await screen.findByText('大盘复盘摘要')).toBeVisible();
     expect(screen.queryByRole('heading', { name: '大盘复盘详情' })).not.toBeInTheDocument();
     expect(await screen.findByRole('heading', { name: '市场情绪与赚钱效应' })).toBeInTheDocument();
@@ -3780,7 +3810,7 @@ describe('HomePage', () => {
 
     const report = screen.getByRole('region', { name: '分析报告' });
     fireEvent.click(within(report).getByRole('button', { name: '返回看板' }));
-    await openRecentReport(/大盘复盘|MARKET/);
+    await openSavedReport(/^大盘复盘 MARKET 历史记录$/);
 
     await waitFor(() => {
       expect(screen.queryByText('市场复盘报告示例文本')).not.toBeInTheDocument();

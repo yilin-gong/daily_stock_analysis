@@ -183,6 +183,7 @@ def _patched_pipeline_method(name, **namespace):
         Dict=Dict, List=List, Optional=Optional, Tuple=Tuple, SearchResponse=SearchResponse,
         combine_report_news_context=combine_report_news_context,
     )
+    namespace.setdefault("scheduled_news_search_only", lambda: False)
     exec(compile(ast.Module(body=[method], type_ignores=[]), "patched-pipeline", "exec"), namespace)
     return namespace[method.name]
 
@@ -287,6 +288,42 @@ def test_railway_us_legacy_news_limits_tavily_to_last_resort(
         if web_kind == LINK_ONLY:
             assert _OPEN_ONLY not in (report_news_context_for_analysis(context) or "")
             assert "Codex Web" not in sources
+
+
+@pytest.mark.parametrize("yahoo_available", [True, False])
+def test_railway_scheduled_legacy_news_uses_codex_then_public_issuer_sources(monkeypatch, yahoo_available):
+    callbacks = Mock()
+    callbacks.local.return_value = "Broad market RSS"
+    callbacks.web.return_value = None
+    callbacks.yahoo.return_value = "Dated Yahoo issuer news" if yahoo_available else None
+    monkeypatch.setitem(sys.modules, "src.services.codex_news", SimpleNamespace(get_report_news_context=callbacks.web))
+    collect = _patched_pipeline_method(
+        "_search_legacy_report_news",
+        get_finnhub_company_news_context=callbacks.finnhub,
+        get_yahoo_issuer_news_context=callbacks.yahoo,
+        report_news_context_for_analysis=report_news_context_for_analysis,
+        scheduled_news_search_only=lambda: True,
+        is_us_stock_code=lambda symbol: symbol == "AAPL",
+    )
+    instance = SimpleNamespace(
+        config=object(),
+        search_service=SimpleNamespace(search_stock_news=callbacks.public, search_report_tavily_fallback=callbacks.tavily),
+        _load_persisted_intelligence_context=callbacks.local,
+    )
+    results, context, sources = collect(
+        instance, code="AAPL", stock_name="Apple", market="us", is_index=False, search_available=True,
+    )
+    if yahoo_available:
+        assert results is None
+        assert "Dated Yahoo issuer news" in context
+        assert "Yahoo Finance RSS" in sources
+        assert [entry[0] for entry in callbacks.mock_calls] == ["local", "web", "yahoo"]
+    else:
+        assert [entry[0] for entry in callbacks.mock_calls] == ["local", "web", "yahoo", "public"]
+        callbacks.public.assert_called_once_with("AAPL", "Apple", max_results=3, _after_codex=True)
+        assert results == {"latest_news": callbacks.public.return_value}
+    callbacks.finnhub.assert_not_called()
+    callbacks.tavily.assert_not_called()
 
 
 @pytest.mark.parametrize(("code", "market", "is_index"), [("600519", "cn", False), ("^GSPC", "us", True)])
