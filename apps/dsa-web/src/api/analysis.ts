@@ -128,9 +128,10 @@ export const analysisApi = {
    * Get async task status.
    * @param taskId Task ID
    */
-  getStatus: async (taskId: string): Promise<TaskStatus> => {
+  getStatus: async (taskId: string, options?: { signal?: AbortSignal }): Promise<TaskStatus> => {
     const response = await apiClient.get<Record<string, unknown>>(
-      `/api/v1/analysis/status/${taskId}`
+      `/api/v1/analysis/status/${taskId}`,
+      options,
     );
 
     const data = toCamelCase<TaskStatus>(response.data);
