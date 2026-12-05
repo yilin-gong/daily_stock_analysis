@@ -511,6 +511,7 @@ export const HomeStockWorkspace: React.FC<HomeStockWorkspaceProps> = ({
   const [draftCode, setDraftCode] = useState('');
   const [showAllRows, setShowAllRows] = useState(false);
   const [manageOpen, setManageOpen] = useState(false);
+  const [scheduleOpen, setScheduleOpen] = useState(false);
   const ledgerListId = useId();
   const controlsId = useId();
   const addPlaceholder = t('watchlist.addPlaceholder', {
@@ -887,7 +888,8 @@ export const HomeStockWorkspace: React.FC<HomeStockWorkspaceProps> = ({
                 </button>
               ) : null}
               {hasUsQuotes ? (
-                <details className="px-3 text-xs text-secondary-text">
+                <details className="px-3 text-xs text-secondary-text" open={scheduleOpen}
+                  onToggle={(event) => setScheduleOpen(event.currentTarget.open)}>
                   <summary className="min-h-11 cursor-pointer py-3 font-medium focus-visible:outline-2 focus-visible:outline-primary">
                     {ledgerText.schedule}
                   </summary>
@@ -895,7 +897,7 @@ export const HomeStockWorkspace: React.FC<HomeStockWorkspaceProps> = ({
                     {nextQuoteRefreshTime ? <span>{t('watchlist.quotesNextRefresh', { time: nextQuoteRefreshTime })}</span> : null}
                     {nextQuoteRefreshTime ? <span>{ledgerText.regularSession}</span> : null}
                   </div>
-                  <EarningsCalendar stockCodes={earningsStockCodes} compact />
+                  {scheduleOpen ? <EarningsCalendar stockCodes={earningsStockCodes} compact /> : null}
                 </details>
               ) : null}
             </div>

@@ -2778,7 +2778,7 @@ class DatabaseManager(metaclass=_DatabaseManagerMeta):
                 return None
 
     def save_screening_run(self, payload: Dict[str, Any]) -> int:
-        """Persist one completed screening response without blocking screening on DB errors."""
+        """Persist a completed screening response, freezing U.S. cohorts on first write."""
         run_id = str(payload.get("run_id") or "").strip()
         if not run_id:
             return 0
@@ -2807,7 +2807,7 @@ class DatabaseManager(metaclass=_DatabaseManagerMeta):
                 ).scalar_one_or_none()
                 if row is None:
                     session.add(ScreeningRun(run_id=run_id, **values))
-                else:
+                elif row.market != "us":
                     for key, value in values.items():
                         setattr(row, key, value)
                 return 1
@@ -2859,6 +2859,30 @@ class DatabaseManager(metaclass=_DatabaseManagerMeta):
             if row is None:
                 return None
             return self._screening_run_to_dict(row, include_result=True)
+
+    def get_prior_screening_runs(self, run_id: str, *, limit: int) -> List[Dict[str, Any]]:
+        """Read a bounded set of earlier runs with the anchor's market and strategy."""
+        bounded_limit = max(0, min(int(limit), 20))
+        if not bounded_limit:
+            return []
+        with self.get_session() as session:
+            anchor = session.execute(
+                select(ScreeningRun.id, ScreeningRun.market, ScreeningRun.strategy, ScreeningRun.created_at)
+                .where(ScreeningRun.run_id == run_id)
+            ).one_or_none()
+            if anchor is None:
+                return []
+            earlier = session.execute(
+                select(ScreeningRun).where(
+                    ScreeningRun.market == anchor.market,
+                    ScreeningRun.strategy == anchor.strategy,
+                    or_(
+                        ScreeningRun.created_at < anchor.created_at,
+                        and_(ScreeningRun.created_at == anchor.created_at, ScreeningRun.id < anchor.id),
+                    ),
+                ).order_by(desc(ScreeningRun.created_at), desc(ScreeningRun.id)).limit(bounded_limit)
+            ).scalars()
+            return [self._screening_run_to_dict(row, include_result=True) for row in earlier]
 
     @staticmethod
     def _optional_int(value: Any) -> Optional[int]:

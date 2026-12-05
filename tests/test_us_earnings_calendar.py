@@ -113,6 +113,25 @@ def test_removed_key_still_returns_previously_cached_events(config, monkeypatch)
     assert past == calendar.EarningsCalendarSnapshot("stale", "missing_key", ready.fetched_at, ready.events)
 
 
+def test_cache_only_does_not_create_cache_or_claim_a_new_day(config, monkeypatch, tmp_path):
+    monkeypatch.setattr(calendar, "_fetch_csv", lambda _: pytest.fail("Unexpected Alpha Vantage request"))
+    missing = calendar.get_us_earnings_calendar(config=config, now=_NOW, cache_only=True)
+    assert (missing.status, missing.reason) == ("unavailable", "cache_missing")
+    assert not list(tmp_path.iterdir())
+
+    monkeypatch.setattr(calendar, "_fetch_csv", lambda _: _CSV)
+    ready = calendar.get_us_earnings_calendar(config=config, now=_NOW)
+    monkeypatch.setattr(calendar, "_fetch_csv", lambda _: pytest.fail("Unexpected Alpha Vantage request"))
+    assert calendar.get_us_earnings_calendar(config=config, now=_NOW, cache_only=True) == ready
+
+    tomorrow = _NOW + timedelta(days=1)
+    cached = calendar.get_us_earnings_calendar(config=config, now=tomorrow, cache_only=True)
+    assert (cached.status, cached.events) == ("stale", ready.events)
+
+    monkeypatch.setattr(calendar, "_fetch_csv", lambda _: _CSV)
+    assert calendar.get_us_earnings_calendar(config=config, now=tomorrow).fetched_at == tomorrow
+
+
 @pytest.mark.parametrize("payload,reason", [
     (b"symbol,reportDate\n", "invalid_response"),
     (b'{"Information":"Invalid API key: secret-test-key"}', "authorization"),

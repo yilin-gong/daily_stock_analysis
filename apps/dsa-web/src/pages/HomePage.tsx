@@ -20,6 +20,7 @@ import { HomeUsSectors } from '../components/market-review/HomeUsSectors';
 import { ReportSummary } from '../components/report/ReportSummary';
 import { RunFlowPanel } from '../components/run-flow';
 import { TaskPanel } from '../components/tasks';
+import { HomeAttention } from '../components/watchlist/HomeAttention';
 import {
   HomeStockWorkspace,
   type HomeWatchlistRow,
@@ -1698,6 +1699,7 @@ const HomePage: React.FC = () => {
             ) : null}
 
             {error ? <ApiErrorAlert error={error} onDismiss={clearError} /> : null}
+            {usEdition && <HomeAttention active={!readingReport} refreshTick={todayAnalysisRefreshVersion} onReport={handleHistoryItemClick} />}
             <section ref={workspaceRef} tabIndex={-1} aria-label={t('home.stockPanelTitle')} className="research-workspace">
               <HomeStockWorkspace
                 activeTab={activeWorkspaceTab}

@@ -11,6 +11,7 @@ from pydantic import BaseModel, Field, field_validator
 
 from api.deps import get_config_dep, get_database_manager
 from api.v1.errors import api_error
+from api.v1.schemas.screening_scorecard import ScreeningRunScorecardResponse
 from src.config import Config
 from src.services.screening.config import Config as ScreeningRuntimeConfig
 from src.services.screening.filter import check_hard_filters, validate_check_snapshot
@@ -300,6 +301,22 @@ def screening_history_detail(
     db_manager: DatabaseManager = Depends(get_database_manager),
 ) -> Dict[str, Any]:
     return _service(config, db_manager).history_detail(run_id)
+
+
+@router.get("/history/{run_id}/scorecard", response_model=ScreeningRunScorecardResponse)
+def screening_history_scorecard(
+    run_id: str,
+    config: Config = Depends(get_config_dep),
+    db_manager: DatabaseManager = Depends(get_database_manager),
+) -> ScreeningRunScorecardResponse:
+    """Compare and evaluate the original candidates in one saved screening run."""
+    from src.services.screening_scorecard import get_screening_run_scorecard
+
+    _ensure_screening_enabled(config)
+    scorecard = get_screening_run_scorecard(run_id, db_manager=db_manager)
+    if scorecard is None:
+        raise api_error(404, "screening_run_not_found", f"选股运行 {run_id} 不存在。")
+    return ScreeningRunScorecardResponse.model_validate(scorecard)
 
 
 @router.get("/source-history")

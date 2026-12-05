@@ -3389,6 +3389,99 @@
           }
         }
       }
+    },
+    "/api/v1/home/attention": {
+      "get": {
+        "tags": [
+          "Home"
+        ],
+        "summary": "Get Home Attention",
+        "operationId": "get_home_attention_api_v1_home_attention_get",
+        "parameters": [
+          {
+            "name": "account_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "exclusiveMinimum": 0
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Account Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HomeAttentionResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/screening/history/{run_id}/scorecard": {
+      "get": {
+        "tags": [
+          "Screening"
+        ],
+        "summary": "Screening History Scorecard",
+        "description": "Compare and evaluate the original candidates in one saved screening run.",
+        "operationId": "screening_history_scorecard_api_v1_screening_history__run_id__scorecard_get",
+        "parameters": [
+          {
+            "name": "run_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Run Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScreeningRunScorecardResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -12411,6 +12504,932 @@
           "average"
         ],
         "title": "ReportTechnicalEmaParameters"
+      },
+      "HomeAttentionResponse": {
+        "properties": {
+          "attention": {
+            "$ref": "#/components/schemas/HomeHighlights"
+          },
+          "weekly_events": {
+            "$ref": "#/components/schemas/HomeWeeklyEvents"
+          },
+          "checked_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Checked At"
+          },
+          "market_state": {
+            "type": "string",
+            "enum": [
+              "open",
+              "closed",
+              "unknown"
+            ],
+            "title": "Market State"
+          },
+          "next_refresh_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Refresh At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "attention",
+          "weekly_events",
+          "checked_at",
+          "market_state"
+        ],
+        "title": "HomeAttentionResponse"
+      },
+      "HomeWeeklyEvents": {
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "ready",
+              "partial",
+              "empty",
+              "unavailable"
+            ],
+            "title": "Status"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/HomeAttentionEvent"
+            },
+            "type": "array",
+            "title": "Items"
+          },
+          "unavailable_sources": {
+            "items": {
+              "type": "string",
+              "enum": [
+                "holdings",
+                "watchlist",
+                "signals",
+                "daily_prices",
+                "earnings"
+              ]
+            },
+            "type": "array",
+            "title": "Unavailable Sources"
+          },
+          "coverage": {
+            "items": {
+              "$ref": "#/components/schemas/HomeAttentionCoverage"
+            },
+            "type": "array",
+            "title": "Coverage"
+          },
+          "week_start": {
+            "type": "string",
+            "format": "date",
+            "title": "Week Start"
+          },
+          "week_end": {
+            "type": "string",
+            "format": "date",
+            "title": "Week End"
+          }
+        },
+        "type": "object",
+        "required": [
+          "status",
+          "week_start",
+          "week_end"
+        ],
+        "title": "HomeWeeklyEvents"
+      },
+      "ScreeningRunScorecardResponse": {
+        "properties": {
+          "run_id": {
+            "type": "string",
+            "title": "Run Id"
+          },
+          "market": {
+            "type": "string",
+            "title": "Market"
+          },
+          "strategy": {
+            "type": "string",
+            "title": "Strategy"
+          },
+          "run_created_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Run Created At"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "ready",
+              "unavailable"
+            ],
+            "title": "Status"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "candidate_count": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Candidate Count"
+          },
+          "comparison": {
+            "$ref": "#/components/schemas/ScreeningScorecardComparison"
+          },
+          "performance": {
+            "$ref": "#/components/schemas/ScreeningScorecardPerformance"
+          }
+        },
+        "type": "object",
+        "required": [
+          "run_id",
+          "market",
+          "strategy",
+          "status",
+          "comparison",
+          "performance"
+        ],
+        "title": "ScreeningRunScorecardResponse"
+      },
+      "HomeAttentionEvent": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "signal_changed",
+              "volume_spike",
+              "ma_cross",
+              "earnings"
+            ],
+            "title": "Kind"
+          },
+          "stock_code": {
+            "type": "string",
+            "title": "Stock Code"
+          },
+          "stock_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stock Name"
+          },
+          "date": {
+            "type": "string",
+            "format": "date",
+            "title": "Date"
+          },
+          "date_end": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Date End"
+          },
+          "occurred_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Occurred At"
+          },
+          "time_of_day": {
+            "type": "string",
+            "enum": [
+              "before_open",
+              "during_session",
+              "after_close",
+              "unknown"
+            ],
+            "title": "Time Of Day",
+            "default": "unknown"
+          },
+          "source": {
+            "type": "string",
+            "title": "Source"
+          },
+          "scope": {
+            "type": "string",
+            "enum": [
+              "holding",
+              "watchlist"
+            ],
+            "title": "Scope"
+          },
+          "navigation": {
+            "$ref": "#/components/schemas/HomeEventNavigation"
+          },
+          "details": {
+            "$ref": "#/components/schemas/HomeEventDetails"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "kind",
+          "stock_code",
+          "date",
+          "source",
+          "scope",
+          "navigation"
+        ],
+        "title": "HomeAttentionEvent"
+      },
+      "HomeEventDetails": {
+        "properties": {
+          "previous_action": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Previous Action"
+          },
+          "action": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Action"
+          },
+          "decision_profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Decision Profile"
+          },
+          "ratio": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ratio"
+          },
+          "baseline_sessions": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Baseline Sessions"
+          },
+          "direction": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "up",
+                  "down"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Direction"
+          },
+          "moving_average_period": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Moving Average Period"
+          },
+          "current_close": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Current Close"
+          },
+          "moving_average": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Moving Average"
+          }
+        },
+        "type": "object",
+        "title": "HomeEventDetails"
+      },
+      "ScreeningScorecardComparison": {
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "ready",
+              "partial",
+              "unavailable"
+            ],
+            "title": "Status"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "previous_run_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Previous Run Id"
+          },
+          "previous_run_created_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Previous Run Created At"
+          },
+          "current_count": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Current Count"
+          },
+          "previous_count": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Previous Count"
+          },
+          "selection_variant_enabled": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Selection Variant Enabled"
+          },
+          "changes": {
+            "items": {
+              "$ref": "#/components/schemas/ScreeningMemberChange"
+            },
+            "type": "array",
+            "title": "Changes"
+          }
+        },
+        "type": "object",
+        "required": [
+          "status"
+        ],
+        "title": "ScreeningScorecardComparison"
+      },
+      "HomeAttentionCoverage": {
+        "properties": {
+          "source": {
+            "type": "string",
+            "enum": [
+              "holdings",
+              "watchlist",
+              "signals",
+              "daily_prices",
+              "earnings"
+            ],
+            "title": "Source"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "checked",
+              "partial",
+              "unavailable"
+            ],
+            "title": "Status"
+          },
+          "checked_count": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Checked Count"
+          },
+          "requested_count": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Requested Count"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          }
+        },
+        "type": "object",
+        "required": [
+          "source",
+          "status"
+        ],
+        "title": "HomeAttentionCoverage"
+      },
+      "HomeEventNavigation": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "report",
+              "stock"
+            ],
+            "title": "Kind"
+          },
+          "report_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Report Id"
+          }
+        },
+        "type": "object",
+        "required": [
+          "kind"
+        ],
+        "title": "HomeEventNavigation"
+      },
+      "ScreeningMemberChange": {
+        "properties": {
+          "code": {
+            "type": "string",
+            "title": "Code"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "entered",
+              "exited",
+              "retained"
+            ],
+            "title": "Status"
+          },
+          "rank": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rank"
+          },
+          "previous_rank": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Previous Rank"
+          },
+          "rank_change": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rank Change"
+          },
+          "factor_changes": {
+            "items": {
+              "$ref": "#/components/schemas/ScreeningFactorChange"
+            },
+            "type": "array",
+            "title": "Factor Changes"
+          }
+        },
+        "type": "object",
+        "required": [
+          "code",
+          "status"
+        ],
+        "title": "ScreeningMemberChange"
+      },
+      "ScreeningScorecardPerformance": {
+        "properties": {
+          "baseline_date": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Baseline Date"
+          },
+          "baseline": {
+            "type": "string",
+            "const": "next_session_open",
+            "title": "Baseline"
+          },
+          "price_basis": {
+            "type": "string",
+            "const": "split_dividend_adjusted",
+            "title": "Price Basis"
+          },
+          "benchmark": {
+            "type": "string",
+            "const": "SPY",
+            "title": "Benchmark"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "refresh_pending": {
+            "type": "boolean",
+            "title": "Refresh Pending",
+            "default": false
+          },
+          "can_retry": {
+            "type": "boolean",
+            "title": "Can Retry",
+            "default": false
+          },
+          "windows": {
+            "items": {
+              "$ref": "#/components/schemas/ScreeningScorecardWindow"
+            },
+            "type": "array",
+            "title": "Windows"
+          }
+        },
+        "type": "object",
+        "required": [
+          "baseline",
+          "price_basis",
+          "benchmark"
+        ],
+        "title": "ScreeningScorecardPerformance"
+      },
+      "ScreeningFactorChange": {
+        "properties": {
+          "key": {
+            "type": "string",
+            "title": "Key"
+          },
+          "value": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Value"
+          },
+          "previous_value": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Previous Value"
+          },
+          "change": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Change"
+          }
+        },
+        "type": "object",
+        "required": [
+          "key"
+        ],
+        "title": "ScreeningFactorChange"
+      },
+      "ScreeningScorecardWindow": {
+        "properties": {
+          "horizon_days": {
+            "type": "integer",
+            "enum": [
+              1,
+              5,
+              10
+            ],
+            "title": "Horizon Days"
+          },
+          "target_date": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target Date"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "completed",
+              "partial",
+              "waiting_for_trading_days",
+              "missing_prices",
+              "unavailable"
+            ],
+            "title": "Status"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "total_count": {
+            "type": "integer",
+            "title": "Total Count",
+            "default": 0
+          },
+          "due_count": {
+            "type": "integer",
+            "title": "Due Count",
+            "default": 0
+          },
+          "priced_count": {
+            "type": "integer",
+            "title": "Priced Count",
+            "default": 0
+          },
+          "missing_price_count": {
+            "type": "integer",
+            "title": "Missing Price Count",
+            "default": 0
+          },
+          "coverage_pct": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Coverage Pct"
+          },
+          "equal_weight_return_pct": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Equal Weight Return Pct"
+          },
+          "benchmark_return_pct": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Benchmark Return Pct"
+          },
+          "excess_return_pct": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Excess Return Pct"
+          }
+        },
+        "type": "object",
+        "required": [
+          "horizon_days",
+          "status"
+        ],
+        "title": "ScreeningScorecardWindow"
+      },
+      "HomeHighlights": {
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "ready",
+              "partial",
+              "empty",
+              "unavailable"
+            ],
+            "title": "Status"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/HomeAttentionEvent"
+            },
+            "type": "array",
+            "title": "Items"
+          },
+          "unavailable_sources": {
+            "items": {
+              "type": "string",
+              "enum": [
+                "holdings",
+                "watchlist",
+                "signals",
+                "daily_prices",
+                "earnings"
+              ]
+            },
+            "type": "array",
+            "title": "Unavailable Sources"
+          },
+          "coverage": {
+            "items": {
+              "$ref": "#/components/schemas/HomeAttentionCoverage"
+            },
+            "type": "array",
+            "title": "Coverage"
+          },
+          "weekly_overlap_count": {
+            "type": "integer",
+            "title": "Weekly Overlap Count",
+            "default": 0
+          }
+        },
+        "type": "object",
+        "required": [
+          "status"
+        ],
+        "title": "HomeHighlights"
       }
     },
     "securitySchemes": {

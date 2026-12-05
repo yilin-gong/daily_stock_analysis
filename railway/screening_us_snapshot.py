@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import math
 import threading
 import time
+from collections.abc import Iterable
 from copy import copy
 from datetime import date, datetime, timedelta, timezone
 
@@ -116,6 +118,11 @@ def completed_us_daily_observation(value: object) -> dict | None:
     return {"source": _SNAPSHOT_SOURCE, "session_date": session, **metrics}
 
 
+def _membership_fingerprint(symbols: Iterable[str]) -> str:
+    canonical = sorted({symbol.upper().replace("-", ".") for symbol in symbols})
+    return hashlib.sha256("\n".join(canonical).encode("ascii")).hexdigest()
+
+
 def _download(tickers: tuple[str, ...], as_of: date, previous_session: date) -> pd.DataFrame:
     import yfinance as yf
 
@@ -158,6 +165,8 @@ def _download(tickers: tuple[str, ...], as_of: date, previous_session: date) -> 
         "snapshot_source": _SNAPSHOT_SOURCE,
         "snapshot_as_of": as_of.isoformat(),
         "snapshot_universe_count": len(tickers),
+        "snapshot_universe_fingerprint": _membership_fingerprint(tickers),
+        "snapshot_coverage_fingerprint": _membership_fingerprint(row["code"] for row in rows),
     })
     logger.info("U.S. screening daily snapshot session=%s requested=%d available=%d", as_of, len(tickers), len(rows))
     return snapshot

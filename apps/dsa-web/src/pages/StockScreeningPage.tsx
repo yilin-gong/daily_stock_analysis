@@ -45,6 +45,7 @@ import { useUiLanguage } from '../contexts/UiLanguageContext';
 import type { UiLanguage } from '../i18n/uiText';
 import { SCREENING_TEXT, screeningText, type ScreeningTextKey } from '../locales/screening';
 import { AppPage, Button, InlineAlert, Select } from '../components/common';
+import { ScreeningRunScorecard } from '../components/screening/ScreeningRunScorecard';
 
 const MARKET_IDS = ['us', 'cn'];
 const DEFAULT_STRATEGIES: Record<string, string> = { us: 'us_momentum_liquidity', cn: 'dual_low' };
@@ -1063,7 +1064,7 @@ const StockScreeningPage: React.FC = () => {
         return;
       }
       if (detail?.result) {
-        applyScreenResult(detail.result);
+        applyScreenResult({ ...detail.result, runId, market: detail.market || detail.result.market });
         historyContextStrategyRef.current = true;
         preferDefaultMarketRef.current = false;
         // 同步持久化恢复指针：刷新后应恢复用户刚选中的历史 run，
@@ -1372,7 +1373,7 @@ const StockScreeningPage: React.FC = () => {
           return;
         }
         if (detail?.result) {
-          applyScreenResult(detail.result);
+          applyScreenResult({ ...detail.result, runId, market: detail.market || detail.result.market });
           historyContextStrategyRef.current = true;
           // 同步恢复该历史 run 的策略与市场上下文，避免结果区展示和
           // 深度分析沿用当前表单策略（与 handleHistoryRunSelect 一致）
@@ -2066,6 +2067,10 @@ const StockScreeningPage: React.FC = () => {
               {screeningText(language, 'candidateCount', { count: candidates.length })}
             </div>
           </div>
+
+        {!loading && screenMeta.market === 'us' && screenMeta.runId?.trim() ? (
+          <ScreeningRunScorecard runId={screenMeta.runId} language={language} />
+        ) : null}
 
         {candidates.length === 0 ? (
           <div className="rounded-xl border border-dashed border-border bg-surface/70 px-5 py-10 text-center">

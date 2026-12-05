@@ -102,7 +102,7 @@ describe('HomeStockWorkspace', () => {
     }
   });
 
-  it('shows the calendar in the watchlist and only requests US equity codes', () => {
+  it('loads the separate watchlist earnings calendar only on request and only for US equities', async () => {
     renderWorkspace({
       watchlistRows: [
         { code: 'aapl.us', analyzedToday: false },
@@ -113,8 +113,9 @@ describe('HomeStockWorkspace', () => {
       ],
     });
 
+    expect(earningsCalendarApi.getSnapshot).not.toHaveBeenCalled();
     fireEvent.click(screen.getByText('更新安排与财报'));
-    expect(screen.getByRole('region', { name: '财报日历' })).toBeVisible();
+    expect(await screen.findByRole('region', { name: '财报日历' })).toBeVisible();
     expect(earningsCalendarApi.getSnapshot).toHaveBeenCalledWith(['AAPL', 'BRK.B'], expect.any(AbortSignal));
   });
 

@@ -1,0 +1,30 @@
+.module { min-width: 0; border: 1px solid var(--border-subtle); border-radius: .78rem; background: hsl(var(--card)); }
+.sections { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.section { min-width: 0; padding: .65rem .85rem; }
+.section + .section { border-inline-start: 1px solid var(--border-subtle); }
+.header { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: .2rem .85rem; margin-bottom: .15rem; }
+.header h2 { margin: 0; color: hsl(var(--foreground)); font-size: .9rem; font-weight: 650; }
+.weekRange { display: flex; flex-wrap: wrap; gap: .25rem .4rem; color: hsl(var(--secondary-text)); font-size: .72rem; }
+.date { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.events li + li { border-top: 1px solid var(--border-subtle); }
+.row { display: flex; width: 100%; gap: .35rem; align-items: center; justify-content: space-between; min-height: 2.75rem; padding: .35rem .2rem; color: hsl(var(--foreground)); text-align: start; }
+:is(a, button).row:hover { background: hsl(var(--hover)); }
+:is(a, button).row:focus-visible { outline: 2px solid var(--research-accent); outline-offset: 2px; }
+.row svg { flex: none; color: hsl(var(--secondary-text)); }
+.summary { display: block; min-width: 0; line-height: 1.35; }
+.identity, .evidence { display: flex; flex-wrap: wrap; align-items: baseline; min-width: 0; gap: .08rem .45rem; }
+.identity { font-size: .76rem; }
+.identity strong { font-variant-numeric: tabular-nums; }
+.name { max-width: 100%; overflow-wrap: anywhere; }
+.scope, .evidence, .status, .recover { color: hsl(var(--secondary-text)); font-size: .72rem; }
+.change { display: block; margin-block: .12rem; font-size: .77rem; font-weight: 550; }
+.status { max-width: 100%; margin: .35rem 0 .12rem; line-height: 1.45; }
+.more { min-height: 2.75rem; padding-inline: .2rem; font-size: .73rem; color: var(--research-accent); font-weight: 650; }
+.more:hover { text-decoration: underline; }
+.recover { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: .3rem .75rem; padding-inline: .85rem; border-top: 1px solid var(--border-subtle); }
+.recover button { min-height: 2.75rem; padding-inline: .25rem; font-weight: 650; color: var(--research-accent); }
+
+@media (max-width: 620px) {
+  .sections { grid-template-columns: minmax(0, 1fr); }
+  .section + .section { border-inline-start: 0; border-top: 1px solid var(--border-subtle); }
+}

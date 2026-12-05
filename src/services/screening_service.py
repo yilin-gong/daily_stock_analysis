@@ -1320,6 +1320,9 @@ class ScreeningService:
             "result_variant_pool_size": raw_data.get("result_variant_pool_size") or 0,
             "result_variant_rotated_slots": raw_data.get("result_variant_rotated_slots") or 0,
         }
+        response["selection_variant_enabled"] = bool(selection_seed.strip())
+        response["requested_max_results"] = max_results
+        response["screening_completed_at"] = datetime.now(timezone.utc).isoformat()
         if self.db_manager is not None:
             self.db_manager.save_screening_run(response)
         return response

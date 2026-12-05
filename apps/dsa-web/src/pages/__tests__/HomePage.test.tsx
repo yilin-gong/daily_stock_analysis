@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { analysisApi, DuplicateTaskError } from '../../api/analysis';
 import { agentApi } from '../../api/agent';
 import { historyApi } from '../../api/history';
+import { homeAttentionApi } from '../../api/homeAttention';
 import { systemConfigApi } from '../../api/systemConfig';
 import { usMarketSectorsApi } from '../../api/usMarketSectors';
 import { UiLanguageProvider } from '../../contexts/UiLanguageContext';
@@ -78,6 +79,7 @@ vi.mock('../../api/agent', () => ({
 }));
 
 vi.mock('../../api/usMarketSectors', () => ({ usMarketSectorsApi: { getSnapshot: vi.fn() } }));
+vi.mock('../../api/homeAttention', () => ({ homeAttentionApi: { getSnapshot: vi.fn() } }));
 
 vi.mock('../../hooks/useTaskStream', () => ({
   useTaskStream: vi.fn(),
@@ -283,6 +285,10 @@ describe('HomePage', () => {
     window.localStorage.setItem(UI_LANGUAGE_STORAGE_KEY, 'zh');
     useStockPoolStore.getState().resetDashboardState();
     vi.mocked(historyApi.getStockBarList).mockReset().mockResolvedValue({ total: 0, items: [] });
+    vi.mocked(homeAttentionApi.getSnapshot).mockReset().mockResolvedValue({
+      checkedAt: '2026-12-04T19:00:00Z', attention: { status: 'empty', items: [] },
+      weeklyEvents: { status: 'empty', items: [], weekStart: '2026-11-30', weekEnd: '2026-12-04' },
+    });
     vi.mocked(analysisApi.getTasks).mockResolvedValue({
       total: 0,
       pending: 0,
@@ -326,6 +332,49 @@ describe('HomePage', () => {
       expect(screen.getByRole('region', { name: '最近报告' })).toBeVisible();
       expect(screen.queryByRole('region', { name: '分析报告' })).not.toBeInTheDocument();
       expect(historyApi.getDetail).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it('opens the saved attention report without changing the existing query parameters or hash', async () => {
+    vi.stubEnv('VITE_DSA_DEFAULT_MARKET', 'us');
+    try {
+      vi.mocked(historyApi.getList).mockResolvedValue({ total: 0, page: 1, limit: 20, items: [] });
+      vi.mocked(historyApi.getDetail).mockResolvedValue({
+        ...historyReport,
+        meta: { ...historyReport.meta, id: 21, stockCode: 'AAPL', stockName: 'Apple' },
+      });
+      vi.mocked(usMarketSectorsApi.getSnapshot).mockResolvedValue({
+        market: 'us', status: 'unavailable', asOfDate: null, previousSessionDate: null, sectors: [],
+      });
+      vi.mocked(homeAttentionApi.getSnapshot).mockResolvedValue({
+        checkedAt: '2026-12-04T19:00:00Z',
+        attention: { status: 'ready', items: [{
+          id: 'signal:AAPL:21', kind: 'signal_changed', stockCode: 'AAPL', stockName: 'Apple', date: '2026-12-04',
+          dateEnd: null, occurredAt: '2026-12-04T19:00:00Z', timeOfDay: 'unknown', source: 'analysis', scope: 'holding',
+          navigation: { kind: 'report', reportId: 21 }, details: { previousAction: 'hold', action: 'reduce' },
+        }] },
+        weeklyEvents: { status: 'empty', items: [], weekStart: '2026-11-30', weekEnd: '2026-12-04' },
+      });
+
+      render(<MemoryRouter initialEntries={['/?source=kept#watchlist']}><HomePage /></MemoryRouter>);
+      const section = screen.getByRole('region', { name: '现在需要看' });
+      const search = screen.getByRole('combobox', { name: '股票代码或名称' });
+      const ledger = screen.getByRole('region', { name: '自选股与报告' });
+      expect(search.compareDocumentPosition(section) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      expect(section.compareDocumentPosition(ledger) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      const trigger = await within(section).findByRole('button', { name: /AAPL.*持有 → 减仓/ });
+      trigger.focus();
+      fireEvent.click(trigger);
+      const report = await screen.findByRole('region', { name: '分析报告' });
+      expect(await within(report).findByRole('heading', { name: 'Apple' })).toBeVisible();
+      expect(historyApi.getDetail).toHaveBeenCalledWith(21);
+      expect(navigateMock).toHaveBeenCalledWith({ pathname: '/', search: 'source=kept&report=21', hash: '#watchlist' }, expect.any(Object));
+      expect(analysisApi.analyzeAsync).not.toHaveBeenCalled();
+      fireEvent.click(within(report).getByRole('button', { name: '返回看板' }));
+      await waitFor(() => expect(trigger).toHaveFocus());
+      expect(homeAttentionApi.getSnapshot).toHaveBeenCalledTimes(1);
     } finally {
       vi.unstubAllEnvs();
     }

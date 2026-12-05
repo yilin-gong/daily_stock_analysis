@@ -190,12 +190,15 @@ def _cached_snapshot(row: tuple | None, market_date: date, has_key: bool) -> Ear
     return EarningsCalendarSnapshot("ready" if current else "stale", reason, timestamp, events)
 
 
-def get_us_earnings_calendar(*, config: Config | None = None, now: datetime | None = None) -> EarningsCalendarSnapshot:
+def get_us_earnings_calendar(
+    *, config: Config | None = None, now: datetime | None = None, cache_only: bool = False,
+) -> EarningsCalendarSnapshot:
     """Retrieve the public calendar once per New York day across server processes.
 
     Refresh attempts are committed before contacting Alpha Vantage; successes
     replace the snapshot transactionally. Quota errors and interrupted refreshes
-    leave the previous result available. Call from a synchronous worker.
+    leave the previous result available. A cache-only caller never starts a
+    refresh or opens a new database. Call from a synchronous worker.
     """
     if config is None:
         from src.config import get_config
@@ -206,6 +209,17 @@ def get_us_earnings_calendar(*, config: Config | None = None, now: datetime | No
     now = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
     market_date = now.astimezone(_MARKET_TZ).date()
     today = market_date.isoformat()
+    if cache_only:
+        if not path.is_file():
+            return EarningsCalendarSnapshot("unavailable", "cache_missing")
+        try:
+            with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=0.2)) as connection:
+                row = connection.execute(
+                    "SELECT attempt_date, reason, fetched_at, events FROM calendar_state WHERE id = 1"
+                ).fetchone()
+            return _cached_snapshot(row, market_date, bool(key))
+        except (OSError, sqlite3.Error, KeyError, TypeError, ValueError):
+            return EarningsCalendarSnapshot("unavailable", "cache_error")
     if not key and not path.is_file():
         return EarningsCalendarSnapshot("unconfigured", "missing_key")
 
