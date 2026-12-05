@@ -472,7 +472,7 @@ def test_saved_prices_survive_restart_and_reuse_across_aliases_and_limits(db, mo
         assert charts.SNAPSHOT_KEY not in json.loads(record.context_snapshot)
         assert session.query(StockDaily).count() == 0
         saved_window = session.query(ReportChartPriceWindow).filter(
-            ~ReportChartPriceWindow.cache_key.startswith("us-bar-archive-v1:"),
+            ~ReportChartPriceWindow.cache_key.startswith("us-bar-archive-"),
         ).one()
         assert saved_window.expires_at is None
         stored_payload = json.loads(saved_window.payload)
