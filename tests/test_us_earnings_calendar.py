@@ -87,7 +87,9 @@ def test_only_one_concurrent_request_claims_the_shared_daily_fetch(config, monke
         try:
             assert started.wait(5)
             parallel = calendar.get_us_earnings_calendar(config=config, now=_NOW)
-            assert parallel == calendar.EarningsCalendarSnapshot("unavailable", "refresh_incomplete")
+            assert parallel == calendar.EarningsCalendarSnapshot(
+                "unavailable", "refresh_incomplete", attempted_on=date(2026, 12, 4),
+            )
         finally:
             release.set()
         assert first.result(timeout=5).status == "ready"
@@ -110,7 +112,7 @@ def test_removed_key_still_returns_previously_cached_events(config, monkeypatch)
     monkeypatch.setattr(calendar, "_fetch_csv", lambda _: pytest.fail("Unexpected Alpha Vantage request"))
 
     past = calendar.get_us_earnings_calendar(config=config, now=_NOW + timedelta(days=1))
-    assert past == calendar.EarningsCalendarSnapshot("stale", "missing_key", ready.fetched_at, ready.events)
+    assert past == calendar.EarningsCalendarSnapshot("stale", "missing_key", ready.fetched_at, ready.events, ready.attempted_on)
 
 
 def test_cache_only_does_not_create_cache_or_claim_a_new_day(config, monkeypatch, tmp_path):

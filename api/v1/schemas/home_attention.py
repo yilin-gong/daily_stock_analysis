@@ -1,12 +1,13 @@
 """Wire types for the US homepage attention and holdings calendar."""
 
 from datetime import date, datetime
-from typing import Literal
+from typing import Annotated, Literal
 
 from pydantic import BaseModel, Field
 
 
-HomeSource = Literal["holdings", "watchlist", "signals", "daily_prices", "earnings"]
+HomeSource = Literal["holdings", "watchlist", "signals", "daily_prices", "indicators", "earnings"]
+CoverageCount = Annotated[int, Field(strict=True, ge=0)]
 
 
 class HomeAttentionCoverage(BaseModel):
@@ -15,6 +16,12 @@ class HomeAttentionCoverage(BaseModel):
     checked_count: int | None = None
     requested_count: int | None = None
     reason: str | None = None
+    reason_counts: dict[str, CoverageCount] = Field(default_factory=dict)
+    as_of_session: date | None = None
+    latest_close_checked_count: CoverageCount | None = None
+    close_checked_count: CoverageCount | None = None
+    volume_checked_count: CoverageCount | None = None
+    refresh_pending: bool = False
 
 
 class HomeEventNavigation(BaseModel):
@@ -32,6 +39,9 @@ class HomeEventDetails(BaseModel):
     moving_average_period: int | None = None
     current_close: float | None = None
     moving_average: float | None = None
+    date_certainty: Literal["confirmed", "estimated"] | None = None
+    source_url: str | None = None
+    stale: bool | None = None
 
 
 class HomeAttentionEvent(BaseModel):

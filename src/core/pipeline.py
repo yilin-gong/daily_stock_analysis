@@ -127,6 +127,7 @@ from src.core.trading_calendar import (
     get_effective_trading_date,
     get_market_for_stock,
     get_market_now,
+    get_trading_session_close,
     infer_market_phase,
     is_market_open,
 )
@@ -397,6 +398,21 @@ class StockAnalysisPipeline:
                 },
             )
 
+    def _has_reusable_daily_bar(self, code: str, target: date) -> bool:
+        if get_market_for_stock(normalize_stock_code(code)) == "us":
+            close = get_trading_session_close("us", target)
+            return close is not None and self.db.has_today_data(code, target, session_close=close)
+        return self.db.has_today_data(code, target)
+
+    def _fetch_analysis_daily_bars(self, code: str, target: date, days: int):
+        if get_market_for_stock(normalize_stock_code(code)) == "us":
+            if get_trading_session_close("us", target) is None:
+                raise ValueError(f"Could not verify US trading session {target}")
+            return self.fetcher_manager.get_daily_data(
+                code, days=days, end_date=target.isoformat(), required_us_session=target,
+            )
+        return self.fetcher_manager.get_daily_data(code, days=days)
+
     def fetch_and_save_stock_data(
         self, 
         code: str,
@@ -431,7 +447,7 @@ class StockAnalysisPipeline:
             )
 
             # 断点续传检查：如果最新可复用交易日的数据已存在，则跳过
-            if not force_refresh and self.db.has_today_data(code, target_date):
+            if not force_refresh and self._has_reusable_daily_bar(code, target_date):
                 logger.info(
                     f"{stock_name}({code}) {target_date} 数据已存在，跳过获取（断点续传）"
                 )
@@ -439,7 +455,7 @@ class StockAnalysisPipeline:
 
             # 从数据源获取数据
             logger.info(f"{stock_name}({code}) 开始从数据源获取数据...")
-            df, source_name = self.fetcher_manager.get_daily_data(code, days=30)
+            df, source_name = self._fetch_analysis_daily_bars(code, target_date, days=30)
 
             if df is None or df.empty:
                 return False, "获取数据为空"
@@ -1503,11 +1519,13 @@ class StockAnalysisPipeline:
             )
         start = target - timedelta(days=int(min_days * 1.8))
         bars = self.db.get_data_range(code, start, target)
-        if bars and len(bars) >= min(min_days, 200):
+        if bars and len(bars) >= min(min_days, 200) and (
+            get_market_for_stock(normalize_stock_code(code)) != "us" or self._has_reusable_daily_bar(code, target)
+        ):
             logger.debug("[%s] Agent history: %d bars in DB, sufficient", code, len(bars))
             return
         try:
-            df, source = self.fetcher_manager.get_daily_data(code, days=min_days)
+            df, source = self._fetch_analysis_daily_bars(code, target, days=min_days)
             if df is not None and not df.empty:
                 self.db.save_daily_data(df, code, source)
                 logger.info("[%s] Prefetched %d rows of history for agent (source: %s)", code, len(df), source)
@@ -3929,7 +3947,7 @@ class StockAnalysisPipeline:
                     if analysis_targets is not None and idx < len(analysis_targets)
                     else None
                 )
-                if self.db.has_today_data(
+                if self._has_reusable_daily_bar(
                     code,
                     self._resolve_resume_target_date(
                         code,

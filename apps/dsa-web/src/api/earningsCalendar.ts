@@ -2,7 +2,7 @@ import apiClient from './index';
 import { toCamelCase } from './utils';
 
 export type EarningsReleaseTime = 'before_open' | 'after_close' | 'during_session' | 'unknown';
-export type EarningsSource = 'yfinance' | 'nasdaq' | 'alpha_vantage';
+export type EarningsSource = 'yfinance' | 'nasdaq' | 'finnhub' | 'alpha_vantage';
 
 export interface EarningsEvent {
   symbol: string;
@@ -14,6 +14,9 @@ export interface EarningsEvent {
   currency: string | null;
   timeOfDay: EarningsReleaseTime;
   source: EarningsSource;
+  dateCertainty?: 'confirmed' | 'estimated';
+  sourceUrl?: string | null;
+  stale?: boolean;
 }
 
 export interface EarningsCalendarSnapshot {
@@ -24,6 +27,8 @@ export interface EarningsCalendarSnapshot {
   events: EarningsEvent[];
   matchedSymbolCount?: number;
   requestedSymbolCount?: number;
+  reasonCounts?: Record<string, number>;
+  refreshPending?: boolean;
 }
 
 export const earningsCalendarApi = {

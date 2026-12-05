@@ -12,7 +12,7 @@
 """
 
 import logging
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Optional
 import re
 
@@ -21,7 +21,6 @@ from fastapi import APIRouter, File, HTTPException, Query, Request, UploadFile, 
 from api.deps import get_config_dep, get_system_config_service
 
 from api.v1.schemas.stocks import (
-    EarningsCalendarEventResponse,
     EarningsCalendarLookup,
     EarningsCalendarResponse,
     ExtractFromImageResponse,
@@ -50,8 +49,7 @@ from src.services.stock_profile_service import InvalidStockProfileCode, StockPro
 from src.services.run_diagnostics import sanitize_diagnostic_text
 from src.services.stock_list_parser import split_stock_list
 from src.services.system_config_service import SystemConfigService
-from src.services.us_earnings_calendar import get_us_earnings_calendar
-from src.services.us_public_earnings import get_public_us_earnings
+from src.services.us_earnings_calendar import earnings_symbol, get_tracked_us_earnings, summarize_tracked_earnings
 from src.services.watchlist_quotes import WatchlistQuotesResponse, read_watchlist_quotes
 from data_provider.base import normalize_stock_code
 from data_provider.us_index_mapping import is_us_stock_code
@@ -358,68 +356,40 @@ def get_watchlist_quotes(service: SystemConfigService = Depends(get_system_confi
     return read_watchlist_quotes(_read_watchlist_codes(service))
 
 
-def _earnings_symbol(code: str) -> str:
-    return code.strip().upper().removesuffix(".US").replace("-", ".").replace("_", ".")
-
-
 @router.post("/earnings-calendar", response_model=EarningsCalendarResponse, summary="Filter upcoming US earnings")
 def lookup_earnings_calendar(
     request: EarningsCalendarLookup,
     config: Config = Depends(get_config_dep),
 ) -> EarningsCalendarResponse:
-    """Look up public dates first; consult the shared provider cache for gaps."""
-    symbols = {symbol for code in request.stock_codes if is_us_stock_code(symbol := _earnings_symbol(code))}
+    """Read upcoming earnings observations and coalesce a bounded shared refresh."""
+    symbols = {symbol for code in request.stock_codes if is_us_stock_code(symbol := earnings_symbol(code))}
     if not symbols:
         return EarningsCalendarResponse(status="ready")
 
     now = get_market_now("us")
-    public = get_public_us_earnings(sorted(symbols), now=now)
-    upcoming = {}
-    covered = symbols - {_earnings_symbol(code) for code in public["unresolved_codes"]}
-    for row in public["events"]:
-        event = EarningsCalendarEventResponse.model_validate(row)
-        symbol = _earnings_symbol(event.symbol)
-        if symbol in symbols and (event.report_date_end or event.report_date) >= now.date():
-            upcoming[(event.report_date, symbol)] = event
-            covered.add(symbol)
-
-    pending = {_earnings_symbol(code) for code in public.get("pending_codes", [])} & (symbols - covered)
-    missing = symbols - covered - pending
-    status = ("partial" if covered else "unavailable") if pending else "ready"
-    reason = "public_pending" if pending else None
-    checked_at = public.get("checked_at") if covered else None
-    if isinstance(checked_at, str):
-        checked_at = datetime.fromisoformat(checked_at)
-    time_observations = [checked_at] if checked_at is not None else []
-    if missing:
-        calendar = get_us_earnings_calendar(config=config, now=now)
-        status = calendar.status
-        reason = calendar.reason
-        if calendar.status == "ready" and pending:
-            status, reason = "partial", "public_pending"
-        elif calendar.status not in {"ready", "stale"} and covered:
-            status = "partial"
-        added_fallback_events = False
-        for row in calendar.events:
-            symbol = _earnings_symbol(row.symbol)
-            if symbol in missing and row.report_date >= now.date():
-                key = (row.report_date, symbol)
-                if key not in upcoming:
-                    upcoming[key] = EarningsCalendarEventResponse.model_validate(row)
-                    added_fallback_events = True
-        if calendar.fetched_at is not None and (added_fallback_events or not covered):
-            time_observations.append(calendar.fetched_at)
-
-    events = [upcoming[key] for key in sorted(upcoming)]
-    sources = {event.source for event in events}
-
+    start, end = now.date(), now.date() + timedelta(days=95)
+    evidence = get_tracked_us_earnings(sorted(symbols), config=config, now=now, end=end)
+    events, counts = summarize_tracked_earnings(evidence, symbols, start=start, end=end)
+    sources = {event["source"] for event in events}
+    resolved = sum(counts.get(status, 0) for status in ("confirmed_date", "confirmed_no_event", "not_applicable"))
+    status = "ready" if resolved == len(symbols) else "partial" if events or resolved else "unavailable"
+    if events and len(events) == counts.get("stale", 0) and resolved == 0:
+        status = "stale"
+    pending = bool(symbols & evidence.pending)
+    reason = "public_pending" if pending else next((reason for key, reason in (
+        ("stale", "cached_earnings_stale"),
+        ("provider_unavailable", "provider_unavailable"), ("unverified", "earnings_unverified"),
+        ("estimated_date", "unverified_earnings_date"),
+    ) if counts.get(key)), None)
     return EarningsCalendarResponse(
         source="mixed" if len(sources) > 1 else next(iter(sources), None),
         status=status,
         reason=reason,
-        fetched_at=min(time_observations) if time_observations else None,
+        fetched_at=evidence.fetched_at,
         requested_symbol_count=len(symbols),
-        matched_symbol_count=len({symbol for _, symbol in upcoming}),
+        matched_symbol_count=len(events),
+        reason_counts=counts,
+        refresh_pending=pending,
         events=events,
     )
 

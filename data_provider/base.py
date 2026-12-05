@@ -19,7 +19,7 @@ import random
 import time
 from threading import BoundedSemaphore, RLock, Thread
 from abc import ABC, abstractmethod
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from typing import Callable, Optional, List, Tuple, Dict, Any
 
 import pandas as pd
@@ -103,6 +103,13 @@ def normalize_stock_code(stock_code: str) -> str:
     """
     code = stock_code.strip()
     upper = code.upper()
+
+    if upper.endswith(".US") or "-" in upper:
+        from .us_index_mapping import is_us_stock_code
+
+        us_code = upper.removesuffix(".US").replace("-", ".")
+        if is_us_stock_code(us_code):
+            return us_code
 
     # Normalize HK prefix to a canonical 5-digit form (e.g. hk1810 -> HK01810)
     if upper.startswith('HK') and not upper.startswith('HK.'):
@@ -1949,6 +1956,7 @@ class DataFetcherManager:
         days: int = 30,
         *,
         analysis_target: Optional[AnalysisTarget] = None,
+        required_us_session: Optional[date] = None,
     ) -> Tuple[pd.DataFrame, str]:
         """
         获取日线数据（自动切换数据源）
@@ -2071,6 +2079,14 @@ class DataFetcherManager:
                             end_date=end_date,
                             days=days,
                         )
+                        if required_us_session is not None and df is not None and not df.empty:
+                            if not {"date", "close"} <= set(df.columns):
+                                raise DataFetchError("Missing dates or closing prices")
+                            dates = pd.to_datetime(df["date"], errors="coerce").dt.date
+                            closes = pd.to_numeric(df.loc[dates == required_us_session, "close"], errors="coerce")
+                            if len(closes) != 1 or not np.isfinite(closes.iloc[0]) or closes.iloc[0] <= 0:
+                                raise DataFetchError(f"Missing completed US session {required_us_session}")
+                            df = df.loc[dates <= required_us_session]
                         if df is not None and not df.empty:
                             duration_ms = int((time.time() - attempt_start) * 1000)
                             record_provider_run(

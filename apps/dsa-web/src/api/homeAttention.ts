@@ -26,15 +26,24 @@ export interface HomeAttentionEvent {
     movingAveragePeriod?: number | null;
     currentClose?: number | null;
     movingAverage?: number | null;
+    dateCertainty?: 'confirmed' | 'estimated' | null;
+    sourceUrl?: string | null;
+    stale?: boolean | null;
   };
 }
 
 export interface HomeEventCoverage {
-  source: 'holdings' | 'watchlist' | 'signals' | 'daily_prices' | 'earnings';
+  source: 'holdings' | 'watchlist' | 'signals' | 'daily_prices' | 'indicators' | 'earnings';
   status: 'checked' | 'partial' | 'unavailable';
   checkedCount: number | null;
   requestedCount: number | null;
   reason: string | null;
+  reasonCounts?: Record<string, number>;
+  asOfSession?: string | null;
+  latestCloseCheckedCount?: number | null;
+  closeCheckedCount?: number | null;
+  volumeCheckedCount?: number | null;
+  refreshPending?: boolean;
 }
 
 export interface HomeEventSection {

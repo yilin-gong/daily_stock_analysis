@@ -317,9 +317,27 @@ def _refresh_due(now: Optional[datetime] = None) -> None:
         )
 
 
+def _refresh_completed_daily_coverage() -> None:
+    from src.config import get_config
+    from src.services.home_attention import refresh_home_daily_coverage
+    from src.storage import DatabaseManager
+
+    config = copy(get_config())
+    config.refresh_stock_list()
+    refresh_home_daily_coverage(DatabaseManager.get_instance(), config.stock_list, now=datetime.now(timezone.utc))
+
+
 async def run_watchlist_quote_worker() -> None:
     """Refresh independently of the browser, without blocking the event loop."""
+    loop = asyncio.get_running_loop()
+    next_daily_check = loop.time()
     while True:
+        if loop.time() >= next_daily_check:
+            try:
+                await asyncio.to_thread(_refresh_completed_daily_coverage)
+            except Exception:
+                logger.exception("Could not schedule US completed-session coverage")
+            next_daily_check = loop.time() + 15 * 60
         try:
             await asyncio.to_thread(_refresh_due)
         except Exception:

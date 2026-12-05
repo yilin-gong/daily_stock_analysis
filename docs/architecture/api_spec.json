@@ -3482,6 +3482,48 @@
           }
         }
       }
+    },
+    "/api/v1/stocks/earnings-calendar": {
+      "post": {
+        "tags": [
+          "Stocks"
+        ],
+        "summary": "Filter upcoming US earnings",
+        "description": "Read upcoming earnings observations and coalesce a bounded shared refresh.",
+        "operationId": "lookup_earnings_calendar_api_v1_stocks_earnings_calendar_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EarningsCalendarLookup"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EarningsCalendarResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -12576,6 +12618,7 @@
                 "watchlist",
                 "signals",
                 "daily_prices",
+                "indicators",
                 "earnings"
               ]
             },
@@ -12888,6 +12931,43 @@
               }
             ],
             "title": "Moving Average"
+          },
+          "date_certainty": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "confirmed",
+                  "estimated"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Date Certainty"
+          },
+          "source_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Url"
+          },
+          "stale": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stale"
           }
         },
         "type": "object",
@@ -12994,6 +13074,7 @@
               "watchlist",
               "signals",
               "daily_prices",
+              "indicators",
               "earnings"
             ],
             "title": "Source"
@@ -13039,6 +13120,67 @@
               }
             ],
             "title": "Reason"
+          },
+          "reason_counts": {
+            "additionalProperties": {
+              "type": "integer",
+              "minimum": 0.0
+            },
+            "type": "object",
+            "title": "Reason Counts"
+          },
+          "as_of_session": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "As Of Session"
+          },
+          "latest_close_checked_count": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Latest Close Checked Count"
+          },
+          "close_checked_count": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Close Checked Count"
+          },
+          "volume_checked_count": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Volume Checked Count"
+          },
+          "refresh_pending": {
+            "type": "boolean",
+            "title": "Refresh Pending",
+            "default": false
           }
         },
         "type": "object",
@@ -13406,6 +13548,7 @@
                 "watchlist",
                 "signals",
                 "daily_prices",
+                "indicators",
                 "earnings"
               ]
             },
@@ -13430,6 +13573,238 @@
           "status"
         ],
         "title": "HomeHighlights"
+      },
+      "EarningsCalendarLookup": {
+        "properties": {
+          "stock_codes": {
+            "items": {
+              "type": "string",
+              "maxLength": 24
+            },
+            "type": "array",
+            "maxItems": 250,
+            "title": "Stock Codes"
+          }
+        },
+        "type": "object",
+        "required": [
+          "stock_codes"
+        ],
+        "title": "EarningsCalendarLookup",
+        "description": "Tickers to filter locally against the shared U.S. earnings calendar."
+      },
+      "EarningsCalendarResponse": {
+        "properties": {
+          "source": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "yfinance",
+                  "nasdaq",
+                  "finnhub",
+                  "alpha_vantage",
+                  "mixed"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "ready",
+              "stale",
+              "partial",
+              "unconfigured",
+              "unavailable"
+            ],
+            "title": "Status"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "fetched_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fetched At"
+          },
+          "requested_symbol_count": {
+            "type": "integer",
+            "title": "Requested Symbol Count",
+            "default": 0
+          },
+          "matched_symbol_count": {
+            "type": "integer",
+            "title": "Matched Symbol Count",
+            "default": 0
+          },
+          "reason_counts": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "type": "object",
+            "title": "Reason Counts"
+          },
+          "refresh_pending": {
+            "type": "boolean",
+            "title": "Refresh Pending",
+            "default": false
+          },
+          "events": {
+            "items": {
+              "$ref": "#/components/schemas/EarningsCalendarEventResponse"
+            },
+            "type": "array",
+            "title": "Events"
+          }
+        },
+        "type": "object",
+        "required": [
+          "status"
+        ],
+        "title": "EarningsCalendarResponse"
+      },
+      "EarningsCalendarEventResponse": {
+        "properties": {
+          "symbol": {
+            "type": "string",
+            "title": "Symbol"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          },
+          "report_date": {
+            "type": "string",
+            "format": "date",
+            "title": "Report Date"
+          },
+          "report_date_end": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Report Date End"
+          },
+          "fiscal_date_ending": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fiscal Date Ending"
+          },
+          "estimate": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Estimate"
+          },
+          "currency": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Currency"
+          },
+          "time_of_day": {
+            "type": "string",
+            "enum": [
+              "before_open",
+              "after_close",
+              "during_session",
+              "unknown"
+            ],
+            "title": "Time Of Day",
+            "default": "unknown"
+          },
+          "source": {
+            "type": "string",
+            "enum": [
+              "yfinance",
+              "nasdaq",
+              "finnhub",
+              "alpha_vantage"
+            ],
+            "title": "Source",
+            "default": "alpha_vantage"
+          },
+          "date_certainty": {
+            "type": "string",
+            "enum": [
+              "confirmed",
+              "estimated"
+            ],
+            "title": "Date Certainty",
+            "default": "estimated"
+          },
+          "source_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Url"
+          },
+          "stale": {
+            "type": "boolean",
+            "title": "Stale",
+            "default": false
+          }
+        },
+        "type": "object",
+        "required": [
+          "symbol",
+          "report_date"
+        ],
+        "title": "EarningsCalendarEventResponse"
       }
     },
     "securitySchemes": {

@@ -23,7 +23,7 @@ describe('EarningsCalendar', () => {
     loadCalendar.mockResolvedValue({
       ...ready, source: 'mixed', status: 'partial', matchedSymbolCount: 2, requestedSymbolCount: 3,
       events: [
-        { ...event, reportDateEnd: '2026-12-16' },
+        { ...event, reportDateEnd: '2026-12-16', dateCertainty: 'estimated' },
         { ...event, symbol: 'TSLA', timeOfDay: 'after_close', estimate: 0, currency: 'USD', source: 'alpha_vantage' },
       ],
     });
@@ -36,9 +36,11 @@ describe('EarningsCalendar', () => {
     const [first, second] = calendar.getAllByRole('listitem').map((item) => within(item));
     expect(first.getByText('2026年12月15日')).toHaveAttribute('datetime', '2026-12-15');
     expect(first.getByText('2026年12月16日')).toHaveAttribute('datetime', '2026-12-16');
-    expect(first.getByRole('link', { name: 'Yahoo Finance' })).toBeInTheDocument();
+    expect(first.getByText('Yahoo Finance')).toBeInTheDocument();
+    expect(first.getByText('预计日期')).toBeInTheDocument();
+    expect(first.queryByRole('link', { name: 'Yahoo Finance' })).not.toBeInTheDocument();
     expect(first.queryByText(/EPS/)).not.toBeInTheDocument();
-    expect(second.getByRole('link', { name: 'Alpha Vantage' })).toBeInTheDocument();
+    expect(second.getByText('Alpha Vantage')).toBeInTheDocument();
     expect(second.getByText(/EPS 预估.*0\.00/)).toBeInTheDocument();
     expect(second.getByText('盘后')).toBeInTheDocument();
   });
@@ -93,13 +95,13 @@ describe('EarningsCalendar', () => {
     expect(loadCalendar).toHaveBeenCalledTimes(2);
   });
 
-  it('retries pending public data once and cancels timers for scopes that leave', async () => {
+  it('bounds pending refreshes and cancels timers for scopes that leave', async () => {
     vi.useFakeTimers();
     try {
       const pending: EarningsCalendarSnapshot = {
-        ...ready, status: 'unavailable', source: null, reason: 'public_pending', fetchedAt: null, events: [],
+        ...ready, status: 'unavailable', source: null, reason: null, refreshPending: true, fetchedAt: null, events: [],
       };
-      loadCalendar.mockResolvedValueOnce(pending).mockResolvedValueOnce(pending).mockResolvedValueOnce(pending);
+      loadCalendar.mockResolvedValue(pending);
       const view = render(<EarningsCalendar stockCodes={['AAPL']} />);
       await act(async () => undefined);
       expect(screen.getByText('等待公开数据')).toBeInTheDocument();
@@ -108,9 +110,24 @@ describe('EarningsCalendar', () => {
       await act(async () => { await vi.advanceTimersByTimeAsync(2500); });
       expect(loadCalendar.mock.calls.map(([codes]) => codes)).toEqual([['AAPL'], ['MSFT'], ['MSFT']]);
       await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
-      expect(loadCalendar).toHaveBeenCalledTimes(3);
+      await act(async () => { await vi.advanceTimersByTimeAsync(9000); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+      expect(loadCalendar.mock.calls.map(([codes]) => codes)).toEqual([['AAPL'], ['MSFT'], ['MSFT'], ['MSFT'], ['MSFT']]);
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('links an actual dated public record and only names the other provider', async () => {
+    const sourceUrl = 'https://www.nasdaq.com/market-activity/earnings?date=2026-12-15';
+    loadCalendar.mockResolvedValue({ ...ready, source: 'mixed', events: [
+      { ...event, source: 'nasdaq', sourceUrl, dateCertainty: 'estimated' },
+      { ...event, symbol: 'IBM', source: 'finnhub', stale: true },
+    ] });
+    render(<EarningsCalendar stockCodes={['AAPL', 'IBM']} />);
+    expect(await screen.findByRole('link', { name: 'Nasdaq' })).toHaveAttribute('href', sourceUrl);
+    expect(screen.getByText('Finnhub')).toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: 'Finnhub' })).not.toBeInTheDocument();
+    expect(screen.getByText('缓存数据')).toBeInTheDocument();
   });
 });

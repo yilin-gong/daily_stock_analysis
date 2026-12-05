@@ -42,7 +42,8 @@ function chart({ samples = bars, points = momentum, layers = allLayers }: {
   points?: StockTechnicalMomentumPoint[];
   layers?: StockTechnicalChartLayers;
 } = {}) {
-  return <StockTechnicalChart bars={samples} index={samples.length - 1} chooseBar={vi.fn()} layers={layers} momentum={points}
+  return <StockTechnicalChart bars={samples} index={samples.length - 1} inspect={vi.fn()} pin={vi.fn()} clearInspection={() => false}
+    inspectLabel="Select session" hintId="chart-hint" layers={layers} momentum={points}
     priceAxis={(value) => value.toFixed(2)} dateAxis={(date) => date.slice(5)} labels={labels} />;
 }
 

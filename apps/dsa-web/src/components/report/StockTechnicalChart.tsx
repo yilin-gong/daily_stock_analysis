@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type PointerEvent } from 'react';
+import { useEffect, useRef, useState, type KeyboardEvent, type PointerEvent } from 'react';
 import type { StockTechnicalBar, StockTechnicalMomentumPoint } from '../../types/stockTechnicalChart';
 import styles from './StockTechnicalPanel.module.css';
 import layersCss from './StockTechnicalLayers.module.css';
@@ -70,6 +70,7 @@ interface PlotGeometry {
   left: number;
   right: number;
   index: number;
+  cursorDate: string;
   slot: number;
   x: (index: number) => number;
   breaks: readonly boolean[];
@@ -122,7 +123,7 @@ function TimeProjection({ plot, top, bottom }: { plot: PlotGeometry; top: number
       {plot.breaks.map((hasGap, i) => hasGap && i > 0 ? (
         <line key={i} className={layersCss.gap} data-session-gap="true" x1={plot.x(i) - plot.slot / 2} x2={plot.x(i) - plot.slot / 2} y1={top} y2={bottom} />
       ) : null)}
-      <line className={styles.cursor} data-chart-cursor="true" x1={plot.x(plot.index)} x2={plot.x(plot.index)} y1={top} y2={bottom} />
+      <line className={styles.cursor} data-chart-cursor="true" data-cursor-date={plot.cursorDate} x1={plot.x(plot.index)} x2={plot.x(plot.index)} y1={top} y2={bottom} />
     </>
   );
 }
@@ -182,7 +183,11 @@ interface ChartLabels {
 interface StockTechnicalChartProps {
   bars: StockTechnicalBar[];
   index: number;
-  chooseBar: (index: number) => void;
+  inspect: (index: number | null) => void;
+  pin: (index: number, toggle?: boolean) => void;
+  clearInspection: () => boolean;
+  inspectLabel: string;
+  hintId: string;
   layers: Readonly<StockTechnicalChartLayers>;
   momentum: (StockTechnicalMomentumPoint | undefined)[];
   priceAxis: AxisFormat;
@@ -190,7 +195,7 @@ interface StockTechnicalChartProps {
   labels: ChartLabels;
 }
 
-export function StockTechnicalChart({ bars, index, chooseBar, layers, momentum, priceAxis, dateAxis, labels }: StockTechnicalChartProps) {
+export function StockTechnicalChart({ bars, index, inspect, pin, clearInspection, inspectLabel, hintId, layers, momentum, priceAxis, dateAxis, labels }: StockTechnicalChartProps) {
   const { container, width } = useChartWidth();
   if (!bars.length) return null;
 
@@ -198,7 +203,7 @@ export function StockTechnicalChart({ bars, index, chooseBar, layers, momentum, 
   const right = width - 55;
   const slot = (right - left) / bars.length;
   const x = (i: number) => left + slot * (i + .5);
-  const plot: PlotGeometry = { width, left, right, index, slot, x, breaks: bars.map((bar) => bar.sessionBreak === true) };
+  const plot: PlotGeometry = { width, left, right, index, cursorDate: bars[index].date, slot, x, breaks: bars.map((bar) => bar.sessionBreak === true) };
   const visibleMomentum = bars.map((bar, i) => momentum[i]?.date === bar.date ? momentum[i] : undefined);
   const overlayValues = (field: OverlayName) => bars.map((bar) => bar[field]);
   const ema20 = layers.ema ? overlayValues('ema20') : [];
@@ -236,18 +241,44 @@ export function StockTechnicalChart({ bars, index, chooseBar, layers, momentum, 
   const tsiSignal = visibleMomentum.map((point) => point?.tsiSignal);
   const rsi = visibleMomentum.map((point) => point?.rsi);
 
-  const selectAtPointer = (event: PointerEvent<SVGSVGElement>) => {
-    const bounds = event.currentTarget.getBoundingClientRect();
-    if (bounds.width <= 0) return;
+  const pointerIndex = (event: PointerEvent<HTMLDivElement>) => {
+    const svg = event.target instanceof SVGElement ? event.target.closest('svg') : null;
+    const bounds = svg?.getBoundingClientRect();
+    if (!bounds || bounds.width <= 0) return null;
     const position = (event.clientX - bounds.left) / bounds.width * width;
-    if (position < left || position > right) return;
-    chooseBar(Math.min(bars.length - 1, Math.floor((position - left) / slot)));
+    if (!Number.isFinite(position) || position < left || position > right) return null;
+    return Math.min(bars.length - 1, Math.floor((position - left) / slot));
+  };
+
+  const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (event.key === 'Delete') {
+      if (clearInspection()) {
+        event.preventDefault();
+        event.stopPropagation();
+      }
+      return;
+    }
+    const actions: Record<string, number> = {
+      ArrowLeft: Math.max(0, index - 1), ArrowRight: Math.min(bars.length - 1, index + 1), Home: 0, End: bars.length - 1,
+    };
+    const next = Object.hasOwn(actions, event.key) ? actions[event.key] : undefined;
+    if (next === undefined) return;
+    event.preventDefault();
+    pin(next);
   };
 
   return (
-    <div ref={container} className={styles.plot}>
+    <div ref={container} className={styles.plot} role="group" tabIndex={0} aria-label={inspectLabel} aria-describedby={hintId}
+      data-testid="stock-technical-plot-group" onKeyDown={onKeyDown}
+      onPointerMove={(event) => { if (event.pointerType !== 'touch') inspect(pointerIndex(event)); }}
+      onPointerLeave={() => inspect(null)}
+      onPointerUp={(event) => {
+        if (event.button !== 0) return;
+        const index = pointerIndex(event);
+        if (index !== null) pin(index, true);
+      }}>
       <svg data-testid="stock-technical-chart" role="img" aria-label={labels.price}
-        width="100%" height={chartBottom + 4} viewBox={`0 0 ${width} ${chartBottom + 4}`} onPointerDown={selectAtPointer}>
+        width="100%" height={chartBottom + 4} viewBox={`0 0 ${width} ${chartBottom + 4}`}>
         <ScaleGuides ticks={priceTicks} y={y} plot={plot} format={priceAxis} />
         <BollingerBand upper={bbUpper} lower={bbLower} plot={plot} y={y} />
         {bars.map((bar, i) => {

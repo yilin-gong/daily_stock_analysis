@@ -38,16 +38,21 @@ class EarningsCalendarEventResponse(BaseModel):
     estimate: Optional[float] = Field(None, allow_inf_nan=False)
     currency: Optional[str] = None
     time_of_day: Literal["before_open", "after_close", "during_session", "unknown"] = "unknown"
-    source: Literal["yfinance", "nasdaq", "alpha_vantage"] = "alpha_vantage"
+    source: Literal["yfinance", "nasdaq", "finnhub", "alpha_vantage"] = "alpha_vantage"
+    date_certainty: Literal["confirmed", "estimated"] = "estimated"
+    source_url: str | None = None
+    stale: bool = False
 
 
 class EarningsCalendarResponse(BaseModel):
-    source: Optional[Literal["yfinance", "nasdaq", "alpha_vantage", "mixed"]] = None
+    source: Optional[Literal["yfinance", "nasdaq", "finnhub", "alpha_vantage", "mixed"]] = None
     status: Literal["ready", "stale", "partial", "unconfigured", "unavailable"]
     reason: Optional[str] = None
     fetched_at: Optional[datetime] = None
     requested_symbol_count: int = 0
     matched_symbol_count: int = 0
+    reason_counts: dict[str, int] = Field(default_factory=dict)
+    refresh_pending: bool = False
     events: List[EarningsCalendarEventResponse] = Field(default_factory=list)
 
 

@@ -53,7 +53,7 @@ def test_public_calendar_uses_one_quote_request_and_filters_date_range(monkeypat
     assert result["events"][0] == {
         "symbol": "IBM", "report_date": "2026-12-09", "report_date_end": "2026-12-11",
         "estimate": None, "name": "International Business Machines", "currency": "USD",
-        "source": "yfinance", "time_of_day": "unknown",
+        "source": "yfinance", "time_of_day": "unknown", "date_certainty": "estimated",
     }
     assert result["events"][1]["report_date_end"] is None
     assert result["unresolved_codes"] == ["CAT"]
@@ -86,6 +86,7 @@ def test_confirmed_funds_do_not_need_an_earnings_fallback(monkeypatch):
 
     assert result["events"] == []
     assert result["unresolved_codes"] == ["IBM", "CAT"]
+    assert result["non_earnings_codes"] == ["SOXX", "VFINX"]
     assert result["pending_codes"] == []
     assert "quoteType" in transport.call_args.kwargs["params"]["fields"].split(",")
 
@@ -98,6 +99,7 @@ def test_provider_failure_reports_unresolved_without_fake_freshness(monkeypatch)
         result = earnings.get_public_us_earnings(["IBM", "CAT"])
         assert result == {
             "events": [], "unresolved_codes": ["IBM", "CAT"], "pending_codes": [], "checked_at": None,
+            "non_earnings_codes": [], "failed_codes": ["IBM", "CAT"],
         }
     fetch.assert_called_once()
 
@@ -168,7 +170,7 @@ def test_fallback_on_invalid_quote_rows_and_dates(monkeypatch):
         None,
         {"symbol": "IBM", "earningsTimestamp": float("inf"), "earningsTimestampStart": True},
         {"symbol": "CAT.DE", "earningsTimestamp": _timestamp(2026, 12, 14)},
-        {"symbol": "ORCL", "earningsTimestamp": _timestamp(2027, 8, 1)},
+        {"symbol": "ORCL", "earningsTimestamp": _timestamp(2027, 8, 1), "earningsTimestampEnd": _timestamp(2026, 12, 14)},
     ))
     monkeypatch.setattr("yfinance.data.YfData.get_raw_json", transport)
     result = earnings.get_public_us_earnings(["IBM", "CAT", "ORCL"], now=datetime(2026, 12, 4))

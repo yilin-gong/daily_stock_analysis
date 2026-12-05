@@ -17,6 +17,7 @@ from src.repositories.decision_signal_repo import DecisionSignalRepository
 from src.repositories.portfolio_repo import PortfolioRepository
 from src.services import home_attention, portfolio_service
 from src.services.portfolio_service import PortfolioService
+from src.services.us_earnings_calendar import TrackedEarnings
 from src.storage import AnalysisHistory, DatabaseManager, StockDaily
 
 NY = ZoneInfo("America/New_York")
@@ -82,14 +83,11 @@ def _daily(db, code, *, saved_at=None, missing_date=None, current_day=FRIDAY):
         session.commit()
 
 
-def _public(*symbols):
-    return {
-        "events": [{
-            "symbol": code, "report_date": "2026-12-07", "report_date_end": None,
-            "source": "yfinance", "name": code, "time_of_day": "unknown",
-        } for code in symbols],
-        "unresolved_codes": [], "pending_codes": [], "checked_at": SATURDAY.isoformat(),
-    }
+def _public(*symbols, report_date="2026-12-07", certainty="confirmed"):
+    return TrackedEarnings(events=[{
+        "symbol": code, "report_date": report_date, "report_date_end": None,
+        "source": "yfinance", "name": code, "time_of_day": "unknown", "date_certainty": certainty,
+    } for code in symbols], fetched_at=SATURDAY)
 
 
 def _build(db, *watchlist, account_id=None, now=SATURDAY):
@@ -108,15 +106,16 @@ def test_real_events_use_canonical_scope_completed_closes_and_exact_report(datab
     _daily(database, "BRK.B")
     _daily(database, "MSFT", saved_at=datetime(2026, 12, 4, 15, tzinfo=NY))
 
-    def public(codes, *, now):
+    def public(codes, *, config, now, end):
         assert codes == ["BRK.B", "MSFT"]
+        assert end == date(2026, 12, 11)
         return _public("BRK.B", "MSFT")
 
-    monkeypatch.setattr(home_attention, "get_public_us_earnings", public)
+    monkeypatch.setattr(home_attention, "get_tracked_us_earnings", public)
     result = _build(database, "MSFT", "brk-b.us", "BRK.B", "600519", account_id=primary)
     attention = result["attention"]
     assert attention["status"] == "partial"
-    assert set(attention["unavailable_sources"]) == {"daily_prices"}
+    assert set(attention["unavailable_sources"]) == {"daily_prices", "signals"}
     assert {event["kind"] for event in attention["items"]} == {"signal_changed", "earnings", "volume_spike", "ma_cross"}
     assert len(attention["items"]) == len({event["id"] for event in attention["items"]}) == 4
     assert attention["weekly_overlap_count"] == 1
@@ -139,7 +138,7 @@ def test_weekly_duplicates_do_not_consume_attention_slots(database, monkeypatch)
     positions = ("AAPL", "BRK.B", "GOOG", "MSFT", "NVDA")
     _account(database, *positions)
     _daily(database, "TSLA")
-    monkeypatch.setattr(home_attention, "get_public_us_earnings", lambda *_a, **_kw: _public(*positions))
+    monkeypatch.setattr(home_attention, "get_tracked_us_earnings", lambda *_a, **_kw: _public(*positions))
 
     result = _build(database, "TSLA")
     assert result["attention"]["weekly_overlap_count"] == 5
@@ -157,7 +156,9 @@ def test_gaps_and_unlinked_archived_cross_profile_reports_do_not_emit_events(dat
     _signal(database, "NVDA", "hold", stamp - timedelta(days=1), profile="aggressive")
     _signal(database, "NVDA", "reduce", stamp)
     _daily(database, "AAPL", missing_date=date(2026, 12, 3))
-    monkeypatch.setattr(home_attention, "get_public_us_earnings", lambda *_args, **_kwargs: _public())
+    monkeypatch.setattr(home_attention, "get_tracked_us_earnings", lambda *_args, **_kwargs: _public(
+        "AAPL", "MSFT", "NVDA", report_date="2026-12-21",
+    ))
     result = _build(database)
     assert result["attention"]["items"] == []
     assert result["attention"]["status"] == "partial"
@@ -165,28 +166,50 @@ def test_gaps_and_unlinked_archived_cross_profile_reports_do_not_emit_events(dat
     assert result["weekly_events"]["status"] == "empty"
 
 
-def test_weekly_earnings_unavailable_differs_from_empty_and_reuses_cache_only(database, monkeypatch):
+def test_weekly_earnings_unavailable_differs_from_confirmed_empty(database, monkeypatch):
     _account(database, "AAPL")
-    monkeypatch.setattr(home_attention, "get_public_us_earnings", lambda *_a, **_kw: {
-        **_public(), "unresolved_codes": ["AAPL"],
-    })
-    calls = []
-
-    def cached(*, config, now, cache_only):
-        calls.append(cache_only)
-        return SimpleNamespace(status="unavailable", events=())
-
-    monkeypatch.setattr(home_attention, "get_us_earnings_calendar", cached)
+    monkeypatch.setattr(home_attention, "get_tracked_us_earnings", lambda *_a, **_kw: _public())
     result = _build(database)
-    assert calls == [True]
     assert result["weekly_events"]["status"] == "unavailable"
     assert result["weekly_events"]["unavailable_sources"] == ["earnings"]
     assert result["weekly_events"]["items"] == []
+    assert result["weekly_events"]["coverage"][-1]["reason_counts"] == {"unverified": 1}
+
+    monkeypatch.setattr(home_attention, "get_tracked_us_earnings", lambda *_a, **_kw: _public("AAPL", report_date="2026-12-14"))
+    result = _build(database)
+    assert result["weekly_events"]["status"] == "empty"
+    assert result["weekly_events"]["coverage"][-1]["reason_counts"] == {"confirmed_no_event": 1}
+
+
+def test_weekly_earnings_preserves_estimate_pending_and_non_reporting_states(database, monkeypatch):
+    _account(database, "AAPL", "SPY", "MSFT")
+    evidence = _public("AAPL", certainty="estimated")
+    evidence.non_earnings.add("SPY")
+    evidence.pending.add("MSFT")
+    monkeypatch.setattr(home_attention, "get_tracked_us_earnings", lambda *_a, **_kw: evidence)
+    week = _build(database)["weekly_events"]
+    coverage = week["coverage"][-1]
+    assert week["status"] == "partial" and coverage["checked_count"] == 0
+    assert coverage["reason_counts"] == {"estimated_date": 1, "not_applicable": 1, "pending": 1}
+    assert coverage["refresh_pending"]
+    assert week["items"][0]["details"]["date_certainty"] == "estimated"
+
+
+def test_estimated_next_date_outside_week_remains_unverified_observation(database, monkeypatch):
+    _account(database, "AAPL", "MSFT")
+    evidence = _public("AAPL", report_date="2026-12-14", certainty="estimated")
+    evidence.pending.add("AAPL")
+    monkeypatch.setattr(home_attention, "get_tracked_us_earnings", lambda *_a, **_kw: evidence)
+    week = _build(database)["weekly_events"]
+    coverage = week["coverage"][-1]
+    assert week["status"] == "partial" and week["items"] == []
+    assert coverage["reason_counts"] == {"estimated_date": 1, "unverified": 1}
+    assert coverage["refresh_pending"] and coverage["checked_count"] == 0
 
 
 @pytest.mark.parametrize(("now", "expected"), [
-    (datetime(2026, 11, 27, 12, 45, tzinfo=NY), datetime(2026, 11, 27, 13, 15, tzinfo=NY)),
-    (datetime(2026, 12, 4, 15, 55, tzinfo=NY), datetime(2026, 12, 4, 16, 15, tzinfo=NY)),
+    (datetime(2026, 11, 27, 12, 45, tzinfo=NY), datetime(2026, 11, 27, 13, 16, tzinfo=NY)),
+    (datetime(2026, 12, 4, 15, 55, tzinfo=NY), datetime(2026, 12, 4, 16, 16, tzinfo=NY)),
     (datetime(2026, 12, 4, 19, 0, tzinfo=NY), datetime(2026, 12, 5, 0, 0, tzinfo=NY)),
 ])
 def test_home_refresh_includes_early_and_regular_close_then_weekend_rollover(now, expected):
@@ -199,7 +222,7 @@ def test_api_rejects_inactive_accounts_and_uses_server_watchlist(database, monke
     active = _account(database)
     inactive = _account(database, "MSFT")
     PortfolioService(PortfolioRepository(database)).deactivate_account(inactive)
-    monkeypatch.setattr(home_attention, "get_public_us_earnings", lambda *_a, **_kw: _public())
+    monkeypatch.setattr(home_attention, "get_tracked_us_earnings", lambda *_a, **_kw: _public())
     app = FastAPI()
     app.include_router(endpoint.router, prefix="/api/v1/home")
     app.dependency_overrides[get_database_manager] = lambda: database

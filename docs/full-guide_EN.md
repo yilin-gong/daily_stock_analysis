@@ -1563,6 +1563,8 @@ Portfolio concentration uses the market value of holdings. When sector classific
 
 On the US homepage, the attention list highlights recent changes in saved recommendations, unusual trading volume and moving-average crosses for holdings and watchlist stocks. The weekly holdings calendar shows earnings dates and available timing information. On weekends it switches to the upcoming trading week. Check the coverage shown alongside each section when data is incomplete.
 
+Expand home coverage details to inspect latest closes, 21-session price and volume history, saved recommendation comparisons and earnings checks. The app fills missing windows for holdings and watchlist stocks after the close and caches comparable adjusted series in the database. The weekly calendar covers holdings.
+
 Open a US screening result or a saved run to see entrants, exits and rank changes. Performance uses the first regular NYSE open after the run was saved and the close of the first, fifth or tenth NYSE session. The five- and ten-session results appear first. Expand the first-session result for a shorter view. For each mature window, compare the equal-weight return of the saved basket with SPY and check price coverage. The basket return requires prices for every selection.
 
 The US homepage compares the 11 S&P 500 Select Sector SPDR ETFs using the two most recent completed sessions. Expand the panel for each ETF’s percentage change, closing-price source and original news coverage. A publisher must explicitly attribute a move to an event for the article to be labeled as an explanation. When configured, Codex can run one grouped web search per completed session if free sources lack an attributed driver. The panel identifies missing quotes and unverified explanations separately. New US market reviews retain their dated prices and source links. The API is `GET /api/v1/market/sectors?market=us`.
@@ -1574,6 +1576,8 @@ Open **Candlestick chart** beside the symbol in a saved stock report to inspect 
 The application stores retrieved daily prices and volume in its database. Reports for the same market, symbol and cutoff session can reuse these prices across restarts. The chart indicates when provider history has been saved or reused. A different cutoff may require a new history in a consistent adjustment basis. Empty or failed requests can be retried.
 
 Use **Play** to advance one trading session at a time. Candles, volume, indicator readings and signal markers update together. Pause or scrub the date to examine a session, or switch indicator groups during playback.
+
+Hover over a candle, volume bar or indicator panel to inspect the date, open, high, low, close, volume and enabled studies together. Tap on touchscreens or use the left and right arrow keys. During replay, inspection stops at the last displayed session.
 
 Open the indicator options to select price overlays and the panels below them. The default shows volume SuperTrend, 20- and 50-session exponential moving averages (EMA), and trading volume. You can add Bollinger Bands to the same price chart or restore the default combination at any time. The middle band is the 20-session mean closing price. The outer bands sit two population standard deviations above and below it. Overlay a 20-session volume average on the volume bars to compare each session with its recent trading activity.
 

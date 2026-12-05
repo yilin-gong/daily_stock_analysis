@@ -31,6 +31,13 @@ const chart: StockTechnicalChartData = {
   },
 };
 
+function pointAt(svg: HTMLElement, action: 'pointermove' | 'pointerup', clientX: number, pointerType: 'mouse' | 'touch' = 'mouse') {
+  vi.spyOn(svg, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 600, 260));
+  const event = new MouseEvent(action, { bubbles: true, clientX, button: 0 });
+  Object.defineProperty(event, 'pointerType', { value: pointerType });
+  fireEvent(svg, event);
+}
+
 describe('StockTechnicalPanel', () => {
   it('plots real OHLC, volume and distinct calculated change marks, with a dated accessible readout', () => {
     const { container } = render(<StockTechnicalPanel stockCode="AAPL" data={chart} phase="ready" onRetry={vi.fn()} />);
@@ -61,6 +68,90 @@ describe('StockTechnicalPanel', () => {
     fireEvent.change(slider, { target: { value: '2' } });
     fireEvent.click(screen.getByRole('checkbox', { name: '成交量' }));
     expect(container.querySelector('[data-volume-bar]')).not.toBeInTheDocument();
+  });
+
+  it('synchronizes hover, touch and keyboard across enabled plots without changing the playback date', () => {
+    const overlayBars = chart.bars.map((bar) => ({
+      ...bar,
+      ...(bar.date === '2026-12-02' ? { ema20: 91.5, ema50: null, volumeSma20: 75, bbUpper: 115, bbMiddle: 88, macd: 17, macdSignal: 4, macdHistogram: 13 } : {}),
+    }));
+    const momentum = chart.momentumIndicators!;
+    const data = { ...chart, bars: overlayBars, momentumIndicators: { ...momentum, points: [
+      { ...momentum.points[0], date: '2026-12-02', momentum: 6.9, tsi: 71, rsi: 58 }, ...momentum.points,
+    ] } };
+    render(<StockTechnicalPanel stockCode="AAPL" data={data} phase="ready" onRetry={vi.fn()} />);
+    fireEvent.click(screen.getByText('组合指标'));
+    const options = within(screen.getByTestId('stock-technical-combination'));
+    for (const label of ['布林带 (20, 2)', '20 日均量', 'MACD', '挤压动量', 'TSI / RSI']) {
+      fireEvent.click(options.getByRole('checkbox', { name: label }));
+    }
+
+    const plot = screen.getByRole('group', { name: '查看图上交易日' });
+    const readout = screen.getByTestId('stock-technical-readout');
+    const slider = screen.getByRole('slider', { name: '选择交易日' });
+    const cursors = () => Array.from(plot.querySelectorAll('[data-cursor-date]')).map((node) => node.getAttribute('data-cursor-date'));
+    const readoutDate = () => readout.querySelector('time')?.getAttribute('datetime');
+    const readValue = (label: string) => within(readout).getByText(label, { selector: 'dt' }).nextElementSibling;
+    expect(cursors()).toEqual(Array(5).fill('2026-12-04'));
+    pointAt(screen.getByTestId('stock-technical-macd'), 'pointermove', 300);
+    expect(cursors()).toEqual(Array(5).fill('2026-12-02'));
+    expect(readoutDate()).toBe('2026-12-02');
+    expect(readValue('收盘')).toHaveTextContent('102.00');
+    expect(readValue('成交量')).toHaveTextContent('83');
+    expect(readValue('20 日均量')).toHaveTextContent('75');
+    expect(readValue('EMA 20')).toHaveTextContent('91.50');
+    expect(readValue('EMA 50')).toHaveAttribute('aria-label', '该日暂无数值');
+    expect(readValue('布林上轨')).toHaveTextContent('115.00');
+    expect(readValue('DIF 主线')).toHaveTextContent('17.00');
+    expect(readValue('动量')).toHaveTextContent('6.90');
+    expect(readValue('TSI')).toHaveTextContent('71.00');
+    expect(readValue('RSI')).toHaveTextContent('58.00');
+    expect(readValue('Volume SuperTrend')).toHaveTextContent('97.00');
+    expect(slider).toHaveValue('2');
+    fireEvent.pointerOut(plot, { relatedTarget: document.body });
+    expect(readoutDate()).toBe('2026-12-04');
+
+    pointAt(screen.getByTestId('stock-technical-rsi'), 'pointerup', 100, 'touch');
+    expect(readout).toHaveAttribute('data-inspection-mode', 'pinned');
+    expect(readoutDate()).toBe('2026-12-01');
+    expect(cursors()).toEqual(Array(5).fill('2026-12-01'));
+    expect(readValue('成交量')).toHaveTextContent('—');
+    pointAt(screen.getByTestId('stock-technical-rsi'), 'pointerup', 100, 'touch');
+    expect(readoutDate()).toBe('2026-12-04');
+    fireEvent.keyDown(plot, { key: 'Home' });
+    fireEvent.keyDown(plot, { key: 'ArrowRight' });
+    expect(readoutDate()).toBe('2026-12-02');
+    fireEvent.keyDown(plot, { key: 'Delete' });
+    expect(readoutDate()).toBe('2026-12-04');
+    expect(slider).toHaveValue('2');
+
+    fireEvent.change(slider, { target: { value: '1' } });
+    fireEvent.keyDown(plot, { key: 'End' });
+    expect(readoutDate()).toBe('2026-12-02');
+    expect(plot.querySelector('[data-candle-date="2026-12-04"]')).not.toBeInTheDocument();
+    expect(plot.querySelector('[data-cursor-date="2026-12-04"]')).not.toBeInTheDocument();
+  });
+
+  it('continues replay on hover and pauses without rewinding when a visible session is pinned', async () => {
+    vi.useFakeTimers();
+    try {
+      render(<StockTechnicalPanel stockCode="AAPL" data={chart} phase="ready" onRetry={vi.fn()} />);
+      const svg = screen.getByTestId('stock-technical-chart');
+      const slider = screen.getByRole('slider', { name: '选择交易日' });
+      fireEvent.click(screen.getByRole('button', { name: '播放' }));
+      pointAt(svg, 'pointermove', 500);
+      expect(screen.getByRole('button', { name: '暂停' })).toBeVisible();
+      await act(async () => vi.advanceTimersByTimeAsync(900));
+      expect(slider).toHaveValue('1');
+      pointAt(svg, 'pointerup', 100, 'touch');
+      expect(screen.getByRole('button', { name: '播放' })).toBeVisible();
+      expect(slider).toHaveValue('1');
+      expect(svg.querySelector('[data-chart-cursor]')).toHaveAttribute('data-cursor-date', '2026-12-01');
+      await act(async () => vi.advanceTimersByTimeAsync(900));
+      expect(svg.querySelectorAll('[data-candle-date]')).toHaveLength(2);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('switches among all three chart groups and plots only dated auxiliary samples', () => {

@@ -23,8 +23,22 @@
 .more:hover { text-decoration: underline; }
 .recover { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: .3rem .75rem; padding-inline: .85rem; border-top: 1px solid var(--border-subtle); }
 .recover button { min-height: 2.75rem; padding-inline: .25rem; font-weight: 650; color: var(--research-accent); }
+.coverage { border-top: 1px solid var(--border-subtle); padding-inline: .85rem; }
+.coverage summary { display: flex; justify-content: space-between; align-items: center; gap: .45rem; min-height: 2.75rem; color: hsl(var(--secondary-text)); font-size: .77rem; font-weight: 600; cursor: pointer; list-style: none; }
+.coverage summary::-webkit-details-marker { display: none; }
+.coverage[open] summary svg { transform: rotate(180deg); }
+.coverageBody { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .8rem; padding: .15rem 0 .75rem; }
+.coverageScope { min-width: 0; }
+.coverageScope h3, .coverageRow h4 { margin: 0; color: hsl(var(--foreground)); font-size: .77rem; font-weight: 650; }
+.coverageList { margin-top: .25rem; }
+.coverageRow { border-top: 1px solid var(--border-subtle); padding: .35rem 0; }
+.coverageFacts { margin: .18rem 0 0; color: hsl(var(--secondary-text)); font-size: .72rem; }
+.coverageFacts div { display: flex; justify-content: space-between; align-items: baseline; gap: .3rem; }
+.coverageFacts dd { color: hsl(var(--foreground)); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.coverageDate { margin: .18rem 0 0; color: hsl(var(--secondary-text)); font-size: .72rem; }
 
 @media (max-width: 620px) {
   .sections { grid-template-columns: minmax(0, 1fr); }
   .section + .section { border-inline-start: 0; border-top: 1px solid var(--border-subtle); }
+  .coverageBody { grid-template-columns: minmax(0, 1fr); }
 }

@@ -114,6 +114,8 @@ REPAIR_SOURCES = (
     "src/services/history_comparison_service.py",
     "src/services/history_service.py",
     "src/services/home_attention.py",
+    "src/services/home_daily_backfill.py",
+    "src/services/home_daily_evidence.py",
     "src/services/intelligence_service.py",
     "src/services/news_article_metadata.py",
     "src/services/portfolio_alerts.py",

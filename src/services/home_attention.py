@@ -3,36 +3,45 @@
 from __future__ import annotations
 
 import logging
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta, timezone
+from functools import partial
 from math import isfinite
 from statistics import mean
 from typing import Any
 
-from sqlalchemy import desc, func, select
+from sqlalchemy import case, func, select
+from sqlalchemy.orm import load_only
 
 from data_provider.us_index_mapping import is_us_stock_code
 from src.config import Config
 from src.core.trading_calendar import get_market_now, get_trading_dates, get_trading_session_close
 from src.repositories.portfolio_repo import PortfolioRepository
-from src.services.decision_signal_service import DECISION_ACTIONS, DecisionSignalService
+from src.schemas.decision_action import localize_action_label, normalize_decision_action_source
+from src.schemas.decision_profile import VALID_DECISION_PROFILES
+from src.services.decision_signal_service import DECISION_ACTIONS, HORIZONS, MARKET_PHASES, DecisionSignalService
+from src.services.home_daily_evidence import read_home_daily_evidence
 from src.services.portfolio_service import PortfolioService
 from src.services.portfolio_signal_service import list_signal_positions, portfolio_signal_identity
-from src.services.us_earnings_calendar import get_us_earnings_calendar
-from src.services.us_public_earnings import get_public_us_earnings
+from src.services.us_earnings_calendar import get_tracked_us_earnings, summarize_tracked_earnings
 from src.services.watchlist_quotes import _session_slot
-from src.storage import AnalysisHistory, DatabaseManager, DecisionSignalRecord, StockDaily, to_utc_naive_datetime
+from src.storage import AnalysisHistory, DatabaseManager, DecisionSignalRecord, to_utc_naive_datetime
+from src.utils.data_processing import parse_json_field
 
 logger = logging.getLogger(__name__)
 _MA_SESSIONS = 20
 _VOLUME_MULTIPLE = 2.0
 _SIGNAL_MAX_AGE = timedelta(days=7)
 _SIGNAL_BASELINE_MAX_AGE = timedelta(days=180)
+_SIGNAL_REPORTS_PER_SYMBOL = 6
+_SIGNAL_ROWS_PER_REPORT = 32
+_STOCK_REPORT_TYPES = {"", "simple", "full", "brief", "detailed", "stock"}
+_SIGNAL_COUNT_KEYS = ("no_reports", "no_recent_reports", "no_recommendations", "no_comparable_history", "unchanged", "changed")
 _ATTENTION_LIMIT = 5
 _EARNINGS_NEARBY = timedelta(days=3)
-_POST_CLOSE_CHECK = timedelta(minutes=15)
+_POST_CLOSE_CHECK = timedelta(minutes=16)
 _EVENING_CHECK = timedelta(hours=2, minutes=15)
 
 
@@ -124,34 +133,99 @@ def _read_holdings(
     return holdings
 
 
-def _report_signal_pair(
-    rows: list[tuple[Any, str, str | None, datetime | None]],
-) -> tuple[DecisionSignalRecord, DecisionSignalRecord] | None:
-    newest, *older = rows
-    current, report_code, report_kind, report_time = newest
-    if not _valid_report_signal(current, report_code, report_kind, report_time):
+@dataclass(frozen=True)
+class _ReportRecommendation:
+    source: str
+    source_agent: str | None
+    profile: str | None
+    horizon: str | None
+    position_state: str | None
+    action: str | None
+
+    @property
+    def comparison_key(self) -> tuple[str, str | None, str | None, str | None, str | None]:
+        return self.source, self.source_agent, self.profile, self.horizon, self.position_state
+
+
+def _report_json(value: Any) -> dict[str, Any]:
+    try:
+        decoded = parse_json_field(value)
+    except RecursionError:
+        return {}
+    return decoded if isinstance(decoded, dict) else {}
+
+
+def _report_action(raw: dict[str, Any]) -> str | None:
+    source = normalize_decision_action_source(raw.get("decision_action_source"))
+    if raw.get("decision_action_source") is not None and source is None:
         return None
-    for previous, code, kind, stamp in older:
-        if previous.source_report_id == current.source_report_id:
-            continue
-        if _valid_report_signal(previous, code, kind, stamp):
-            return current, previous
-        # Respect a removed or archived recommendation instead of jumping past it.
+    if raw.get("success") is not True or source not in {None, "model_action", "model_advice"}:
         return None
+    action = raw.get("action")
+    if isinstance(action, str) and action in DECISION_ACTIONS:
+        return action
+    if source == "model_advice":
+        advice = raw.get("operation_advice")
+        language = raw.get("report_language")
+        if isinstance(advice, str) and advice.strip() and (language is None or isinstance(language, str)):
+            return next((action for action in DECISION_ACTIONS
+                         if advice.strip() == localize_action_label(action, language)), None)
     return None
 
 
-def _valid_report_signal(
-    row: DecisionSignalRecord, report_code: str | None, report_kind: str | None, report_time: datetime | None,
-) -> bool:
-    return bool(
-        row.status != "archived"
-        and row.action in DECISION_ACTIONS
-        and _us_code(report_code) == _us_code(row.stock_code)
-        and report_kind not in {"market_review", "index"}
-        and report_time is not None
-        and DecisionSignalService._coerce_history_created_at_to_utc_naive(report_time) <= row.created_at
+def _report_recommendations(
+    report: AnalysisHistory, code: str, stamp: datetime, rows: list[DecisionSignalRecord], *, phase: str | None,
+) -> dict[tuple[str, str | None, str | None, str | None, str | None], _ReportRecommendation]:
+    raw = _report_json(report.raw_result)
+    raw_source = normalize_decision_action_source(raw.get("decision_action_source"))
+    if raw.get("success") is False or raw.get("error_message") or raw_source in {"missing", "failed"}:
+        return {}
+    if raw.get("code") and _us_code(raw["code"]) != code:
+        return {}
+
+    found = {}
+    linked_report = False
+    for row in rows:
+        if _us_code(row.stock_code) != code or row.market != "us" or row.created_at < stamp:
+            continue
+        linked_report = True
+        metadata = _report_json(row.metadata_json)
+        basis = normalize_decision_action_source(metadata.get("decision_action_source")) or raw_source
+        if basis in {"missing", "failed"}:
+            continue
+        position_state = None
+        if basis == "position_advice":
+            holding = metadata.get("holding_state")
+            position_state = holding if isinstance(holding, str) and holding in {"holding", "empty"} else "unknown"
+        candidate = _ReportRecommendation(
+            row.source_type, row.source_agent,
+            row.decision_profile if row.decision_profile in VALID_DECISION_PROFILES else None,
+            row.horizon if row.horizon in HORIZONS else None,
+            position_state,
+            row.action if row.status != "archived" and row.action in DECISION_ACTIONS else None,
+        )
+        found.setdefault(candidate.comparison_key, candidate)
+    if linked_report:
+        return found
+
+    # Recover only the report's already-stored action. Do not turn sentiment scores,
+    # conditional prose, or an archived/reassessed signal into a new recommendation.
+    action = _report_action(raw)
+    if action is None:
+        return {}
+    # Both stock report producers use the same balanced analysis extractor.
+    # An explicit unknown value still lacks proof about the decision profile.
+    profile = raw.get("decision_profile", "balanced")
+    horizon = raw.get("horizon")
+    if horizon is None and (action == "alert" or isinstance(phase, str) and phase in MARKET_PHASES):
+        horizon = DecisionSignalService._default_horizon(action=action, market_phase=phase)
+    candidate = _ReportRecommendation(
+        "analysis", None,
+        profile if isinstance(profile, str) and profile in VALID_DECISION_PROFILES else None,
+        horizon if isinstance(horizon, str) and horizon in HORIZONS else None,
+        None, action,
     )
+    return {candidate.comparison_key: candidate}
 
 
 def _signal_events(
@@ -159,131 +233,149 @@ def _signal_events(
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     aliases = _aliases(universe.codes)
     cutoff = to_utc_naive_datetime(now)
+    local_now = now.astimezone().replace(tzinfo=None)
+    history = AnalysisHistory
     signal = DecisionSignalRecord
-    groups = defaultdict(list)
+    reports = defaultdict(list)
+    counts = dict.fromkeys(_SIGNAL_COUNT_KEYS, 0)
+    events = []
+    saved_phase = case(
+        (func.json_valid(history.context_snapshot) == 1,
+         func.json_extract(history.context_snapshot, "$.market_phase_summary.phase")),
+        else_=None,
+    )
     with db.get_session() as session:
         for offset in range(0, len(aliases), 400):
-            # Limit each exact spelling/profile/horizon, then merge aliases before comparing.
-            cohort = (signal.stock_code, signal.decision_profile, signal.horizon)
-            by_report = select(
-                signal.id.label("id"),
+            # Group repeated saves from one query before limiting distinct reports.
+            # A malformed or absent snapshot still returns its report and raw action.
+            revisions = select(
+                history.id.label("id"), history.code.label("code"), history.created_at.label("created_at"),
                 func.row_number().over(
-                    partition_by=(*cohort, signal.source_report_id),
-                    order_by=(desc(signal.created_at), desc(signal.id)),
-                ).label("report_rank"),
+                    partition_by=(history.code, func.coalesce(func.nullif(history.query_id, ""), history.id)),
+                    order_by=(history.created_at.desc(), history.id.desc()),
+                ).label("revision"),
             ).where(
-                signal.market == "us", signal.stock_code.in_(aliases[offset:offset + 400]),
-                signal.source_type.in_(("analysis", "agent")), signal.source_report_id.is_not(None),
-                signal.created_at.between(cutoff - _SIGNAL_BASELINE_MAX_AGE, cutoff),
+                history.code.in_(aliases[offset:offset + 400]),
+                func.coalesce(func.lower(history.report_type), "").in_(_STOCK_REPORT_TYPES),
+                history.created_at.between(local_now - _SIGNAL_BASELINE_MAX_AGE - timedelta(days=1), local_now),
             ).subquery()
             ranked = select(
-                signal.id.label("id"),
+                revisions.c.id,
                 func.row_number().over(
-                    partition_by=cohort, order_by=(desc(signal.created_at), desc(signal.id)),
+                    partition_by=revisions.c.code, order_by=(revisions.c.created_at.desc(), revisions.c.id.desc()),
                 ).label("rank"),
-            ).join(by_report, by_report.c.id == signal.id).where(by_report.c.report_rank == 1).subquery()
+            ).where(revisions.c.revision == 1).subquery()
             rows = session.execute(
-                select(signal, AnalysisHistory.code, AnalysisHistory.report_type, AnalysisHistory.created_at)
-                .join(ranked, ranked.c.id == signal.id)
-                .outerjoin(AnalysisHistory, AnalysisHistory.id == signal.source_report_id)
-                .where(ranked.c.rank <= 2)
+                select(history, saved_phase).join(ranked, ranked.c.id == history.id)
+                .options(load_only(history.id, history.code, history.name, history.query_id, history.created_at, history.raw_result))
+                .where(ranked.c.rank <= _SIGNAL_REPORTS_PER_SYMBOL)
             )
+            for row, phase in rows:
+                stamp = DecisionSignalService._coerce_history_created_at_to_utc_naive(row.created_at)
+                if cutoff - _SIGNAL_BASELINE_MAX_AGE <= stamp <= cutoff:
+                    reports[_us_code(row.code)].append((stamp, row, phase))
+
+        for code in universe.codes:
+            ordered = sorted(reports.get(code, []), key=lambda item: (item[0], item[1].id), reverse=True)
+            distinct = {}
+            for stamp, report, phase in ordered:
+                distinct.setdefault(report.query_id or report.id, (stamp, report, phase))
+            reports[code] = list(distinct.values())[:_SIGNAL_REPORTS_PER_SYMBOL]
+        report_ids = [report.id for rows in reports.values() for _, report, _ in rows]
+        linked = defaultdict(list)
+        for offset in range(0, len(report_ids), 400):
+            ranked_signals = select(
+                signal.id.label("id"), func.row_number().over(
+                    partition_by=signal.source_report_id,
+                    order_by=(signal.created_at.desc(), signal.id.desc()),
+                ).label("rank"),
+            ).where(
+                signal.source_report_id.in_(report_ids[offset:offset + 400]),
+                signal.market == "us", signal.source_type.in_(("analysis", "agent")), signal.created_at <= cutoff,
+                func.coalesce(signal.source_agent, "") != "decision_profile_reassess",
+            ).subquery()
+            rows = session.scalars(select(signal).join(ranked_signals, ranked_signals.c.id == signal.id)
+                .where(ranked_signals.c.rank <= _SIGNAL_ROWS_PER_REPORT).options(load_only(
+                signal.source_report_id, signal.stock_code, signal.market, signal.source_type, signal.source_agent,
+                signal.decision_profile, signal.horizon, signal.action, signal.status, signal.created_at, signal.metadata_json,
+            )).order_by(signal.created_at.desc(), signal.id.desc()))
             for row in rows:
-                observation = row[0]
-                key = (_us_code(observation.stock_code), observation.decision_profile, observation.horizon)
-                groups[key].append(row)
+                linked[row.source_report_id].append(row)
 
-    events: dict[tuple[str, date], dict[str, Any]] = {}
-    comparable = set()
-    for (code, profile, _), rows in groups.items():
-        rows.sort(key=lambda item: (item[0].created_at, item[0].id), reverse=True)
-        pair = _report_signal_pair(rows)
-        if not pair:
-            continue
-        current, previous = pair
-        comparable.add(code)
-        stamp = current.created_at.replace(tzinfo=timezone.utc)
-        if now - stamp > _SIGNAL_MAX_AGE or current.action == previous.action:
-            continue
-        day = get_market_now("us", current_time=stamp).date()
-        event = _event(
-            universe, code, kind="signal_changed", event_id=f"signal:{code}:{current.source_report_id}",
-            event_date=day, occurred_at=stamp,
-            source=current.source_type, name=current.stock_name, report_id=current.source_report_id,
-            previous_action=previous.action, action=current.action, decision_profile=profile,
-        )
-        previous_event = events.get((code, day))
-        if previous_event is None or (stamp, event["id"]) > (previous_event["occurred_at"], previous_event["id"]):
-            events[code, day] = event
-    return list(events.values()), _coverage(
-        "signals", checked=len(comparable), requested=len(universe.codes),
-        reason="no_history" if not comparable else "partial_history" if len(comparable) < len(universe.codes) else None,
-    )
+        for code in universe.codes:
+            rows = reports[code]
+            if not rows:
+                counts["no_reports"] += 1
+                continue
+            (stamp, latest, phase), *older = rows
+            if cutoff - stamp > _SIGNAL_MAX_AGE:
+                counts["no_recent_reports"] += 1
+                continue
+            current = _report_recommendations(latest, code, stamp, linked[latest.id], phase=phase)
+            if not any(candidate.action for candidate in current.values()):
+                counts["no_recommendations"] += 1
+                continue
 
+            previous_by_key = {}
+            for previous_stamp, previous_report, previous_phase in older:
+                previous = _report_recommendations(
+                    previous_report, code, previous_stamp, linked[previous_report.id], phase=previous_phase,
+                )
+                for key, candidate in previous.items():
+                    previous_by_key.setdefault(key, candidate)
+            pairs = [(candidate, previous_by_key[key]) for key, candidate in current.items()
+                     if candidate.action and candidate.profile and candidate.horizon and candidate.position_state != "unknown"
+                     and key in previous_by_key and previous_by_key[key].action]
+            if not pairs:
+                counts["no_comparable_history"] += 1
+                continue
+            change = next(((candidate, previous) for candidate, previous in pairs if candidate.action != previous.action), None)
+            counts["changed" if change else "unchanged"] += 1
+            if change:
+                candidate, previous = change
+                stamp = stamp.replace(tzinfo=timezone.utc)
+                events.append(_event(
+                    universe, code, kind="signal_changed", event_id=f"signal:{code}:{latest.id}",
+                    event_date=get_market_now("us", current_time=stamp).date(), occurred_at=stamp,
+                    source=candidate.source, name=latest.name, report_id=latest.id,
+                    previous_action=previous.action, action=candidate.action, decision_profile=candidate.profile,
+                ))
 
-def _positive(value: object) -> float | None:
-    return float(value) if isinstance(value, (int, float)) and isfinite(value) and value > 0 else None
+    comparable = counts["changed"] + counts["unchanged"]
+    requested = len(universe.codes)
+    reason = None if comparable == requested else "partial_history" if comparable else "no_history"
+    coverage = _coverage("signals", "partial" if reason else "checked", checked=comparable, requested=requested, reason=reason)
+    return events, {**coverage, "reason_counts": counts}
 
 
 def _daily_events(
-    db: DatabaseManager, universe: _Universe, now: datetime,
+    db: DatabaseManager, universe: _Universe, now: datetime, *, allow_backfill: bool = False,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-    today = get_market_now("us", current_time=now).date()
-    calendar = get_trading_dates("us", today - timedelta(days=60), today)
-    if calendar is None or len(calendar) <= _MA_SESSIONS:
-        return [], _coverage("daily_prices", "unavailable", requested=len(universe.codes), reason="calendar_unavailable")
-    dates = [label.date() for label in calendar]
-    close_at = get_trading_session_close("us", dates[-1])
-    if close_at is None:
-        return [], _coverage("daily_prices", "unavailable", requested=len(universe.codes), reason="calendar_unavailable")
-    if close_at > now:
-        dates.pop()
-        close_at = get_trading_session_close("us", dates[-1])
-    if close_at is None:
-        return [], _coverage("daily_prices", "unavailable", requested=len(universe.codes), reason="calendar_unavailable")
-    dates = dates[-(_MA_SESSIONS + 1):]
-    as_of = dates[-1]
-    if len(dates) <= _MA_SESSIONS:
-        return [], _coverage("daily_prices", "unavailable", requested=len(universe.codes), reason="calendar_unavailable")
-    groups = defaultdict(dict)
-    aliases = _aliases(universe.codes)
-    with db.get_session() as session:
-        for offset in range(0, len(aliases), 400):
-            rows = session.execute(select(
-                StockDaily.code, StockDaily.date, StockDaily.close, StockDaily.volume,
-                StockDaily.data_source, StockDaily.updated_at,
-            ).where(StockDaily.code.in_(aliases[offset:offset + 400]), StockDaily.date.in_(dates)))
-            for code, day, price, volume, source, revision in rows:
-                if source and revision is not None and close_at <= revision.astimezone(timezone.utc) <= now:
-                    # A provider's later backfill can rescale adjusted prices. Use one saved batch.
-                    groups[code, source, revision][day] = (_positive(price), _positive(volume))
-
-    editions = defaultdict(list)
-    for (raw_code, source, revision), by_day in groups.items():
-        if len(by_day) == len(dates):
-            editions[_us_code(raw_code)].append((revision.astimezone(timezone.utc), source, raw_code, by_day))
+    codes = universe.codes
+    result = read_home_daily_evidence(db, codes, now=now, allow_backfill=allow_backfill)
+    if not result.sessions or result.closed_at is None:
+        return [], _coverage("daily_prices", "unavailable", requested=len(codes), reason="calendar_unavailable")
+    as_of, close_at = result.sessions[-1], result.closed_at
     events = []
-    checked = 0
-    partly_checked = 0
-    for code, windows in editions.items():
-        _, source, _, by_day = max(windows, key=lambda window: (
-            sum(all(point[index] is not None for point in window[3].values()) for index in (0, 1)),
-            *window[:3],
-        ))
-        prices, volumes = zip(*(by_day[day] for day in dates), strict=True)
-        has_prices = all(price is not None for price in prices)
-        has_volumes = all(volume is not None for volume in volumes)
-        checked += int(has_prices and has_volumes)
-        partly_checked += int(has_prices != has_volumes)
-        if has_volumes:
+    checked = latest_checked = close_checked = volume_checked = 0
+    reason_counts: Counter[str] = Counter()
+    for code, evidence in result.by_symbol.items():
+        latest_checked += int(evidence.latest_close)
+        close_checked += int(evidence.prices is not None)
+        volume_checked += int(evidence.volumes is not None)
+        checked += int(evidence.prices is not None and evidence.volumes is not None)
+        reason_counts.update(evidence.reasons)
+        if evidence.volumes is not None:
+            volumes = evidence.volumes.values
             ratio = volumes[-1] / mean(volumes[:-1])
             if ratio >= _VOLUME_MULTIPLE and isfinite(ratio):
                 events.append(_event(
                     universe, code, kind="volume_spike", event_id=f"volume:{code}:{as_of}",
-                    event_date=as_of, occurred_at=close_at, source=source,
+                    event_date=as_of, occurred_at=close_at, source=evidence.volumes.source,
                     ratio=round(ratio, 3), baseline_sessions=_MA_SESSIONS,
                 ))
-        if has_prices:
+        if evidence.prices is not None:
+            prices = evidence.prices.values
             prior_ma = mean(prices[:-1])
             latest_ma = mean(prices[1:])
             prior_gap, latest_gap = prices[-2] - prior_ma, prices[-1] - latest_ma
@@ -291,65 +383,61 @@ def _daily_events(
             if direction:
                 events.append(_event(
                     universe, code, kind="ma_cross", event_id=f"sma20:{code}:{as_of}",
-                    event_date=as_of, occurred_at=close_at, source=source, direction=direction,
+                    event_date=as_of, occurred_at=close_at, source=evidence.prices.source, direction=direction,
                     moving_average_period=_MA_SESSIONS, current_close=prices[-1], moving_average=latest_ma,
                 ))
-    total = len(universe.codes)
-    return events, _coverage(
-        "daily_prices", "checked" if checked == total else "partial" if checked or partly_checked else "unavailable",
-        checked=checked, requested=total, reason=None if checked == total else "incomplete_completed_bars",
+    total = len(codes)
+    status = "checked" if checked == total else "partial" if latest_checked or volume_checked else "unavailable"
+    coverage = _coverage(
+        "daily_prices", status, checked=checked, requested=total,
+        reason=None if status == "checked" else "incomplete_completed_bars",
+    )
+    return events, {
+        **coverage, "as_of_session": as_of, "latest_close_checked_count": latest_checked,
+        "close_checked_count": close_checked, "volume_checked_count": volume_checked,
+        "reason_counts": dict(reason_counts), "refresh_pending": result.refresh_pending,
+    }
+
+
+def refresh_home_daily_coverage(db_manager: DatabaseManager, watchlist: Iterable[str], *, now: datetime) -> bool:
+    """Let the scheduler bound refill to real holdings and configured watchlist gaps."""
+    market_now = get_market_now("us", current_time=now)
+    try:
+        holdings = _read_holdings(db_manager, account_id=None, as_of=market_now.date())
+    except Exception as exc:
+        _source_error("holdings", exc)
+        holdings = {}
+    codes = _Universe(holdings, {code for raw in watchlist if (code := _us_code(raw))}).codes
+    return bool(codes) and read_home_daily_evidence(db_manager, codes, now=market_now, allow_backfill=True).refresh_pending
+
+
+def _earnings_event(universe: _Universe, row: dict) -> dict[str, Any]:
+    code, report_date = row["symbol"], date.fromisoformat(row["report_date"])
+    end_date = date.fromisoformat(row["report_date_end"]) if row["report_date_end"] else None
+    return _event(
+        universe, code, kind="earnings", event_id=f"earnings:{code}:{report_date}",
+        event_date=report_date, date_end=end_date, source=row["source"],
+        name=row.get("name"), time_of_day=row.get("time_of_day", "unknown"),
+        date_certainty=row.get("date_certainty", "estimated"), source_url=row.get("source_url"),
+        stale=bool(row.get("stale")),
     )
 
 
-def _earnings_events(
-    universe: _Universe, now: datetime, config: Config,
-) -> tuple[list[dict[str, Any]], set[str], set[str], set[str]]:
-    ordered_codes = universe.codes
-    codes = set(ordered_codes)
-    public = get_public_us_earnings(ordered_codes, now=now)
-    pending = set(public.get("pending_codes", []))
-    missing = set(public["unresolved_codes"]) - pending
-    checked = codes - set(public["unresolved_codes"])
-    events = {}
-    stale = set()
-    for row in public["events"]:
-        code = _us_code(row["symbol"])
-        if code not in codes:
-            continue
-        report_date = date.fromisoformat(row["report_date"])
-        end_date = date.fromisoformat(row["report_date_end"]) if row["report_date_end"] else None
-        events[code] = _event(
-            universe, code, kind="earnings", event_id=f"earnings:{code}:{report_date}",
-            event_date=report_date, date_end=end_date, source=row["source"],
-            name=row["name"], time_of_day=row["time_of_day"],
-        )
-
-    if missing:
-        calendar = get_us_earnings_calendar(config=config, now=now, cache_only=True)
-        if calendar.status in {"ready", "stale"}:
-            today = now.date()
-            for row in sorted(calendar.events, key=lambda event: event.report_date):
-                code = _us_code(row.symbol)
-                if code not in missing or row.report_date < today or code in events:
-                    continue
-                events[code] = _event(
-                    universe, code, kind="earnings", event_id=f"earnings:{code}:{row.report_date}",
-                    event_date=row.report_date, source="alpha_vantage", name=row.name, time_of_day=row.time_of_day,
-                )
-                (checked if calendar.status == "ready" else stale).add(code)
-    return list(events.values()), checked, pending, stale
-
-
-def _earnings_coverage(
-    codes: set[str], checked: set[str], pending: set[str], stale: set[str],
-) -> dict[str, Any]:
-    seen = len(codes & checked)
-    if seen == len(codes):
-        return _coverage("earnings", checked=seen, requested=len(codes))
-    return _coverage(
-        "earnings", "partial" if seen or codes & stale else "unavailable", checked=seen, requested=len(codes),
-        reason="public_pending" if codes & pending else "cached_earnings_stale" if codes & stale else "earnings_unverified",
+def _earnings_coverage(counts: dict[str, int], requested: int, *, pending: bool) -> dict[str, Any]:
+    verified = counts.get("confirmed_date", 0) + counts.get("confirmed_no_event", 0)
+    accounted = verified + counts.get("not_applicable", 0)
+    reason = "public_pending" if pending else next((reason for key, reason in (
+        ("stale", "cached_earnings_stale"),
+        ("provider_unavailable", "provider_unavailable"), ("unverified", "earnings_unverified"),
+        ("estimated_date", "unverified_earnings_date"),
+    ) if counts.get(key)), None)
+    status = "checked" if accounted == requested else (
+        "partial" if accounted or counts.get("estimated_date") or counts.get("stale") else "unavailable"
     )
+    return {
+        **_coverage("earnings", status, checked=verified, requested=requested, reason=reason),
+        "reason_counts": counts, "refresh_pending": pending,
+    }
 
 
 def _importance(event: dict[str, Any], today: date) -> tuple:
@@ -422,7 +510,8 @@ def build_home_attention(
     attention = []
     week = []
     if codes:
-        for source, build in (("signals", _signal_events), ("daily_prices", _daily_events)):
+        daily_events = partial(_daily_events, allow_backfill=now is None)
+        for source, build in (("signals", _signal_events), ("daily_prices", daily_events)):
             try:
                 items, coverage = build(db_manager, universe, market_now)
                 attention.extend(items)
@@ -430,16 +519,17 @@ def build_home_attention(
                 coverage = _source_error(source, exc, requested=len(codes))
             attention_coverage.append(coverage)
         try:
-            earnings, checked, pending, stale = _earnings_events(universe, market_now, config)
-            attention_coverage.append(_earnings_coverage(codes, checked, pending, stale))
+            near_end = today + _EARNINGS_NEARBY
+            evidence = get_tracked_us_earnings(universe.codes, config=config, now=market_now, end=max(friday, near_end))
+            earnings, counts = summarize_tracked_earnings(evidence, codes, start=today, end=near_end)
+            attention_coverage.append(_earnings_coverage(counts, len(codes), pending=bool(codes & evidence.pending)))
+            attention.extend(_earnings_event(universe, row) for row in earnings)
             if holdings:
-                weekly_coverage.append(_earnings_coverage(set(holdings), checked, pending, stale))
-            for item in earnings:
-                start, end = item["date"], item["date_end"] or item["date"]
-                if end >= today and start <= today + _EARNINGS_NEARBY:
-                    attention.append(item)
-                if item["scope"] == "holding" and end >= max(today, monday) and start <= friday:
-                    week.append(item)
+                earnings, counts = summarize_tracked_earnings(evidence, set(holdings), start=max(today, monday), end=friday)
+                weekly_coverage.append(_earnings_coverage(
+                    counts, len(holdings), pending=bool(holdings.keys() & evidence.pending),
+                ))
+                week.extend(_earnings_event(universe, row) for row in earnings)
         except Exception as exc:
             attention_coverage.append(_source_error("earnings", exc, requested=len(codes)))
             if holdings:

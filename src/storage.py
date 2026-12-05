@@ -2508,7 +2508,9 @@ class DatabaseManager(metaclass=_DatabaseManagerMeta):
         finally:
             session.close()
     
-    def has_today_data(self, code: str, target_date: Optional[date] = None) -> bool:
+    def has_today_data(
+        self, code: str, target_date: Optional[date] = None, *, session_close: Optional[datetime] = None,
+    ) -> bool:
         """
         检查是否已有指定日期的数据
         
@@ -2537,7 +2539,16 @@ class DatabaseManager(metaclass=_DatabaseManagerMeta):
                 )
             ).scalar_one_or_none()
             
-            return result is not None
+            if result is None:
+                return False
+            if session_close is None:
+                return True
+            # StockDaily.updated_at is written by datetime.now() in the service timezone.
+            return (
+                result.updated_at is not None
+                and result.updated_at.astimezone(timezone.utc) >= session_close
+                and result.close is not None and 0 < result.close < float("inf")
+            )
     
     def get_latest_data(
         self, 

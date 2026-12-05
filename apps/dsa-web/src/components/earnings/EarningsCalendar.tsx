@@ -7,16 +7,17 @@ import { Button } from '../common';
 
 const MAX_STOCK_CODES = 250;
 const MAX_STOCK_CODE_LENGTH = 24;
-const PUBLIC_RETRY_DELAY_MS = 2500;
+const PUBLIC_RETRY_DELAYS_MS = [2500, 5000, 9000];
 const RELEASE_TIME_LABELS: Partial<Record<EarningsReleaseTime, UiTextKey>> = {
   before_open: 'earnings.beforeOpen',
   after_close: 'earnings.afterClose',
   during_session: 'earnings.duringSession',
 };
-const PROVIDERS: Record<EarningsSource, { name: string; link: string }> = {
-  yfinance: { name: 'Yahoo Finance', link: 'https://finance.yahoo.com/calendar/earnings/' },
-  nasdaq: { name: 'Nasdaq', link: 'https://www.nasdaq.com/market-activity/earnings' },
-  alpha_vantage: { name: 'Alpha Vantage', link: 'https://www.alphavantage.co/documentation/#earnings-calendar' },
+const PROVIDERS: Record<EarningsSource, string> = {
+  yfinance: 'Yahoo Finance',
+  nasdaq: 'Nasdaq',
+  finnhub: 'Finnhub',
+  alpha_vantage: 'Alpha Vantage',
 };
 
 interface EarningsCalendarProps {
@@ -53,21 +54,21 @@ function EarningsCalendarContent({ codeKey, compact, limited }: { codeKey: strin
   useEffect(() => {
     const controller = new AbortController();
     let retryTimer: number | undefined;
-    const load = async (canRetryPublic: boolean) => {
+    const load = async (attempt: number) => {
       try {
         const snapshot = await earningsCalendarApi.getSnapshot(JSON.parse(codeKey) as string[], controller.signal);
         if (controller.signal.aborted) return;
         setCalendar(snapshot);
-        if (canRetryPublic && snapshot.reason === 'public_pending') {
-          retryTimer = window.setTimeout(() => void load(false), PUBLIC_RETRY_DELAY_MS);
+        if (attempt < PUBLIC_RETRY_DELAYS_MS.length && (snapshot.refreshPending ?? snapshot.reason === 'public_pending')) {
+          retryTimer = window.setTimeout(() => void load(attempt + 1), PUBLIC_RETRY_DELAYS_MS[attempt]);
         }
       } catch {
         if (!controller.signal.aborted) {
-          setCalendar((previous) => !canRetryPublic && previous.status === 'partial' ? previous : { status: 'error' });
+          setCalendar((previous) => attempt > 0 && 'events' in previous ? previous : { status: 'error' });
         }
       }
     };
-    void load(true);
+    void load(0);
     return () => {
       controller.abort();
       window.clearTimeout(retryTimer);
@@ -78,6 +79,7 @@ function EarningsCalendarContent({ codeKey, compact, limited }: { codeKey: strin
   const hasCalendar = status === 'ready' || status === 'partial' || status === 'stale';
   const events = hasCalendar ? calendar.events ?? [] : [];
   const reason = 'reason' in calendar ? calendar.reason : null;
+  const pending = 'refreshPending' in calendar ? calendar.refreshPending ?? reason === 'public_pending' : reason === 'public_pending';
   const fetchTime = 'fetchedAt' in calendar && calendar.fetchedAt ? Date.parse(calendar.fetchedAt) : NaN;
   const source = 'source' in calendar ? calendar.source : null;
   const provider = source && source !== 'mixed' ? PROVIDERS[source] : null;
@@ -96,11 +98,11 @@ function EarningsCalendarContent({ codeKey, compact, limited }: { codeKey: strin
   if (status === 'stale') summary = t('earnings.stale');
   if (status === 'partial') summary = t('earnings.partial');
   if (status === 'ready') summary = events.length ? t('earnings.count', { count: events.length }) : t('earnings.empty');
-  if (status === 'unavailable' && reason === 'public_pending') summary = t('earnings.pending');
+  if (status === 'unavailable' && pending) summary = t('earnings.pending');
 
   const providerReason = reason === 'quota' ? t('earnings.quota')
     : reason === 'authorization' ? t('earnings.authorization')
-    : reason === 'public_pending' ? t('earnings.publicPending') : null;
+    : pending ? t('earnings.publicPending') : null;
 
   return (
     <section aria-label={t('earnings.title')} className="home-subpanel min-w-0 text-left">
@@ -130,7 +132,10 @@ function EarningsCalendarContent({ codeKey, compact, limited }: { codeKey: strin
                     const releaseDateEnd = event.reportDateEnd ? Date.parse(event.reportDateEnd) : NaN;
                     const hasDateRange = Number.isFinite(releaseDateEnd) && releaseDateEnd > releaseDate;
                     const releaseTimeLabel = RELEASE_TIME_LABELS[event.timeOfDay];
-                    const eventProvider = event.source && event.source !== source ? PROVIDERS[event.source] : null;
+                    const eventProvider = PROVIDERS[event.source];
+                    const exactSource = event.source === 'nasdaq' &&
+                      event.sourceUrl === `https://www.nasdaq.com/market-activity/earnings?date=${event.reportDate}`
+                      ? event.sourceUrl : null;
                     const estimate = typeof event.estimate === 'number' && Number.isFinite(event.estimate)
                       ? new Intl.NumberFormat(locale, {
                         maximumFractionDigits: 4,
@@ -143,7 +148,10 @@ function EarningsCalendarContent({ codeKey, compact, limited }: { codeKey: strin
                       <li key={`${event.symbol}-${event.reportDate}`} className="home-divider grid grid-cols-[minmax(0,1fr)_minmax(0,58%)] gap-x-2 border-b py-1.5">
                         <div className="flex flex-wrap items-baseline gap-x-2">
                           <span className="break-words font-semibold text-foreground">{event.symbol}</span>
-                          {eventProvider && <a className="home-accent-link" href={eventProvider.link} target="_blank" rel="noreferrer">{eventProvider.name}</a>}
+                          {exactSource ? <a className="home-accent-link" href={exactSource} target="_blank" rel="noreferrer">{eventProvider}</a>
+                            : eventProvider && event.source !== source ? <span>{eventProvider}</span> : null}
+                          {event.dateCertainty && <span>{t(event.dateCertainty === 'confirmed' ? 'earnings.dateConfirmed' : 'earnings.dateEstimated')}</span>}
+                          {event.stale && <span>{t('earnings.stale')}</span>}
                         </div>
                         <div className="min-w-0 text-right tabular-nums">
                           <time dateTime={event.reportDate} className="whitespace-nowrap">
@@ -194,7 +202,7 @@ function EarningsCalendarContent({ codeKey, compact, limited }: { codeKey: strin
           {limited && <p>{t('earnings.limited', { count: MAX_STOCK_CODES })}</p>}
           {hasCalendar && (
             <p>
-              {provider && <><a className="home-accent-link" href={provider.link} target="_blank" rel="noreferrer">{provider.name}</a>{' · '}</>}
+              {provider && <>{provider}{' · '}</>}
               {source === 'mixed' && <>{t('earnings.multiSource')}{' · '}</>}
               {t('earnings.providerHint')}
             </p>
