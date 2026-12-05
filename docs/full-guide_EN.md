@@ -1565,6 +1565,14 @@ The US homepage compares the 11 S&P 500 Select Sector SPDR ETFs using the two mo
 
 The portfolio shows sector P&L in the selected account scope’s reporting currency. It reconciles the change in positions between closes with recorded trades, fees and cash dividends, including positions sold in full. Missing prices, FX or unsupported events reduce coverage and the page labels the known subtotal. Securities with an available contribution and a missing sector remain in the unclassified row. Valuations use regular-session closes. Manual and imported trades follow the execution date and price entered in the ledger, so after-hours trades dated that day count toward that day. Historical attribution uses unadjusted Alpaca SIP closing prices with a split check for the requested session. Positions without comparable inputs appear in the coverage gap.
 
+Open **Candlestick chart** beside the symbol in a saved stock report to inspect daily OHLC, volume, and signals for that report. Only completed sessions through the report cutoff are eligible. The panel labels historical reconstructions and their source, restarts indicators across missing sessions, and shows when more observations are required.
+
+- **Volume SuperTrend AI (Expo)** uses Zeiierman’s volume-weighted price baseline, a 10-session ATR and a 2.5 multiplier. Its weighted nearest-neighbor classifier uses three neighbors and ten samples. The chart distinguishes band-direction changes, classifier states and confirmed turns. The classifier needs at least 118 consecutive valid candles.
+- **Squeeze and momentum** compares 20-session Bollinger Bands (2 standard deviations) and Keltner Channels (1.5 times the mean true range) alongside 20-session linear regression momentum. A release can be followed by a move in either direction.
+- **TSI and RSI** uses double smoothing over 25 and 5 sessions, a 14-session TSI signal line, and 14-session Wilder RSI. TSI is centered on zero and RSI runs from 0 to 100.
+
+US reports attribute each regular-session minute’s volume to its closing price to estimate volume by price level. The report identifies the provider, observation window and whether the estimate was supplied to the model. Ownership, holders’ cost basis and the fraction of holders in profit require separate evidence. Archived reports preserve their original inputs and attachments.
+
 ### Product behavior notes
 
 For this feature, the product behavior is:
@@ -1586,6 +1594,7 @@ For this feature, the product behavior is:
 | `/api/v1/screening/screen/tasks` | POST | Submit a screening task (`SCREENING_ENABLED` must be enabled first); an optional anonymous `variant_seed` samples a bounded near-score combination per run while preserving materially superior candidates, filters, risk controls, and scores |
 | `/api/v1/screening/screen/tasks/{task_id}` | GET | Query screening task status and completed result |
 | `/api/v1/history` | GET | Query analysis history |
+| `/api/v1/history/{record_id}/technical-chart` | GET | Read candles, indicators and their source through this report’s last completed session (60 candles by default) |
 | `/api/v1/history/{record_id}/share-image` | GET | Generate a historical-report PNG for browsers; requires an available `MD2IMG_ENGINE` |
 | `/api/v1/history/{record_id}/share-image-html` | GET | Generate restricted poster HTML for capture by the Electron desktop Chromium runtime |
 | `/api/v1/history/{record_id}/diagnostics` | GET | Query a historical report run diagnostic summary and sanitized copy text |

@@ -100,6 +100,7 @@ from src.services.analysis_context_builder import (
     AnalysisContextBuilder,
     PipelineAnalysisArtifacts,
 )
+from src.services.us_volume_profile_evidence import format_us_volume_profile_evidence, is_valid_us_volume_profile
 from src.services.market_structure_service import MarketStructureService
 from src.services.run_diagnostics import (
     activate_run_diagnostic_context,
@@ -576,6 +577,12 @@ class StockAnalysisPipeline:
                 except Exception as e:
                     logger.warning(f"{stock_name}({code}) 获取筹码分布失败: {e}")
 
+            use_volume_profile = bool(getattr(self.config, "enable_chip_distribution", True))
+            us_volume_profile = None
+            if market == "us" and (use_volume_profile or getattr(self, "save_context_snapshot", False)):
+                us_volume_profile = self._collect_us_volume_profile(code, market_phase_context_dict)
+            model_volume_profile = us_volume_profile if use_volume_profile else None
+
             # If agent mode is explicitly enabled, or specific agent skills are configured, use the Agent analysis pipeline.
             # NOTE: use config.agent_mode (explicit opt-in) instead of
             # config.is_agent_available() so that users who only configured an
@@ -735,6 +742,8 @@ class StockAnalysisPipeline:
                     analysis_target=analysis_target,
                     technical_daily_sources=technical_daily_sources,
                     technical_overlay_source=technical_overlay_source,
+                    us_volume_profile=us_volume_profile,
+                    use_volume_profile=use_volume_profile,
                 )
 
             # Step 4: 多维度情报搜索（最新消息+风险排查+业绩预期）
@@ -865,6 +874,7 @@ class StockAnalysisPipeline:
                     query_id=query_id,
                     portfolio_context=portfolio_context,
                     technical_daily_sources=technical_daily_sources,
+                    us_volume_profile=model_volume_profile,
                 ),
                 report_language=report_language,
                 code=code,
@@ -1008,8 +1018,10 @@ class StockAnalysisPipeline:
                         chip_data=chip_data,
                         analysis_context_pack_overview=analysis_context_pack_overview,
                         market_phase_summary=market_phase_summary,
-                        volume_profile_code=code,
-                        market_phase_context=market_phase_context_dict,
+                        report_stock_code=code,
+                        us_volume_profile=us_volume_profile,
+                        us_volume_profile_used_in_analysis=bool(analysis_context_pack_summary)
+                        and is_valid_us_volume_profile(model_volume_profile, code),
                     )
                     result.diagnostic_context_snapshot = context_snapshot
                     saved_history_id = self.db.save_analysis_history(
@@ -1558,6 +1570,8 @@ class StockAnalysisPipeline:
         analysis_target: Optional[AnalysisTarget] = None,
         technical_daily_sources: Optional[List[str]] = None,
         technical_overlay_source: Optional[str] = None,
+        us_volume_profile: Optional[Dict[str, Any]] = None,
+        use_volume_profile: bool = True,
     ) -> Optional[AnalysisResult]:
         """
         使用 Agent 模式分析单只股票。
@@ -1565,6 +1579,7 @@ class StockAnalysisPipeline:
         try:
             from src.agent.factory import build_agent_executor
             report_language = normalize_report_language(getattr(self.config, "report_language", "zh"))
+            model_volume_profile = us_volume_profile if use_volume_profile else None
 
             is_index = (
                 analysis_target is not None
@@ -1675,6 +1690,7 @@ class StockAnalysisPipeline:
                     technical_daily_sources=technical_daily_sources,
                     technical_overlay_source=technical_overlay_source,
                     news_sources=news_sources,
+                    us_volume_profile=model_volume_profile,
                 ),
                 report_language=report_language,
                 code=code,
@@ -1930,6 +1946,8 @@ class StockAnalysisPipeline:
             # 保存分析历史记录
             if result and result.success:
                 try:
+                    agent_metrics = getattr(agent_result, "metrics", {}) or {}
+                    agent_used_model = bool(getattr(agent_result, "model", None) or agent_metrics.get("model_call_count", 0))
                     agent_context_snapshot = self._build_context_snapshot(
                         enhanced_context={
                             **self._without_runtime_prompt_context(initial_context),
@@ -1942,8 +1960,11 @@ class StockAnalysisPipeline:
                         chip_data=chip_data,
                         analysis_context_pack_overview=analysis_context_pack_overview,
                         market_phase_summary=market_phase_summary,
-                        volume_profile_code=code,
-                        market_phase_context=market_phase_context,
+                        report_stock_code=code,
+                        us_volume_profile=us_volume_profile,
+                        us_volume_profile_used_in_analysis=bool(analysis_context_pack_summary)
+                        and agent_used_model
+                        and is_valid_us_volume_profile(model_volume_profile, code),
                     )
                     result.diagnostic_context_snapshot = agent_context_snapshot
                     agent_context_snapshot["stock_name"] = resolved_stock_name
@@ -2997,8 +3018,9 @@ class StockAnalysisPipeline:
         news_search_status: Optional[NewsSearchStatus] = None,
         analysis_context_pack_overview: Optional[Dict[str, Any]] = None,
         market_phase_summary: Optional[Dict[str, Any]] = None,
-        volume_profile_code: Optional[str] = None,
-        market_phase_context: Optional[Dict[str, Any]] = None,
+        report_stock_code: Optional[str] = None,
+        us_volume_profile: Optional[Dict[str, Any]] = None,
+        us_volume_profile_used_in_analysis: bool = False,
     ) -> Dict[str, Any]:
         """
         构建分析上下文快照
@@ -3022,10 +3044,23 @@ class StockAnalysisPipeline:
             snapshot["analysis_context_pack_overview"] = analysis_context_pack_overview
         if market_phase_summary is not None:
             snapshot[MARKET_PHASE_SUMMARY_KEY] = market_phase_summary
-        if volume_profile_code:
-            volume_profile = self._collect_us_volume_profile(volume_profile_code, market_phase_context)
-            if volume_profile is not None:
-                snapshot["us_volume_profile"] = volume_profile
+        if us_volume_profile is not None:
+            snapshot["us_volume_profile"] = us_volume_profile
+            snapshot["us_volume_profile_used_in_analysis"] = bool(
+                us_volume_profile_used_in_analysis and is_valid_us_volume_profile(us_volume_profile, report_stock_code)
+            )
+        if report_stock_code:
+            if market_phase_summary and self.save_context_snapshot:
+                try:
+                    from src.services.report_technical_chart import capture_report_technical_chart
+
+                    chart_snapshot = capture_report_technical_chart(
+                        stock_code=report_stock_code, market_phase_summary=market_phase_summary, db_manager=self.db,
+                    )
+                    if chart_snapshot is not None:
+                        snapshot["technical_chart_snapshot"] = chart_snapshot
+                except Exception:
+                    logger.warning("Could not save the technical chart for %s", report_stock_code, exc_info=True)
         diagnostic_snapshot = current_diagnostic_snapshot()
         if diagnostic_snapshot is not None:
             snapshot["diagnostics"] = diagnostic_snapshot
@@ -3047,7 +3082,11 @@ class StockAnalysisPipeline:
 
             observed_at = phase.get("market_local_time")
             as_of = datetime.fromisoformat(observed_at) if isinstance(observed_at, str) else None
-            return get_us_volume_profile(code, as_of=as_of)
+            profile = get_us_volume_profile(code, as_of=as_of)
+            if profile.get("status") == "unavailable" or is_valid_us_volume_profile(profile, code, as_of=as_of):
+                return profile
+            logger.info("Discarded an incomplete or inconsistent U.S. volume profile for %s", code)
+            return None
         except Exception:
             logger.warning("US volume profile could not be attached to the report", exc_info=True)
             return None
@@ -3370,6 +3409,7 @@ class StockAnalysisPipeline:
         portfolio_context: Optional[Dict[str, Any]] = None,
         technical_daily_sources: Optional[List[str]] = None,
         news_sources: Optional[List[str]] = None,
+        us_volume_profile: Optional[Dict[str, Any]] = None,
     ) -> PipelineAnalysisArtifacts:
         return PipelineAnalysisArtifacts(
             code=code,
@@ -3391,6 +3431,7 @@ class StockAnalysisPipeline:
                 **({"news_sources": news_sources} if news_sources else {}),
             },
             portfolio_context=dict(portfolio_context) if isinstance(portfolio_context, dict) else None,
+            us_volume_profile=us_volume_profile,
         )
 
     def _build_agent_analysis_artifacts(
@@ -3408,6 +3449,7 @@ class StockAnalysisPipeline:
         technical_daily_sources: Optional[List[str]] = None,
         technical_overlay_source: Optional[str] = None,
         news_sources: Optional[List[str]] = None,
+        us_volume_profile: Optional[Dict[str, Any]] = None,
     ) -> PipelineAnalysisArtifacts:
         context_candidate = base_context
         if not isinstance(context_candidate, dict):
@@ -3450,6 +3492,7 @@ class StockAnalysisPipeline:
                 **({"news_sources": news_sources} if news_sources else {}),
             },
             portfolio_context=dict(portfolio_context) if isinstance(portfolio_context, dict) else None,
+            us_volume_profile=us_volume_profile,
         )
 
     def _build_analysis_context_pack_outputs(
@@ -3460,6 +3503,9 @@ class StockAnalysisPipeline:
         code: str,
         query_id: str,
     ) -> Tuple[str, Optional[Dict[str, Any]]]:
+        volume_prompt = format_us_volume_profile_evidence(
+            getattr(artifacts, "us_volume_profile", None), stock_code=code, report_language=report_language,
+        )
         try:
             pack = AnalysisContextBuilder.build(artifacts)
             summary = format_analysis_context_pack_prompt_section(
@@ -3470,7 +3516,7 @@ class StockAnalysisPipeline:
                 pack,
                 report_language=report_language,
             )
-            return summary, overview
+            return summary + volume_prompt, overview
         except Exception as exc:
             logger.warning(
                 "AnalysisContextPack output generation failed for %s query_id=%s: %s",
@@ -3478,7 +3524,7 @@ class StockAnalysisPipeline:
                 query_id,
                 exc,
             )
-            return "", None
+            return volume_prompt, None
 
     @staticmethod
     def _without_runtime_prompt_context(context: Dict[str, Any]) -> Dict[str, Any]:

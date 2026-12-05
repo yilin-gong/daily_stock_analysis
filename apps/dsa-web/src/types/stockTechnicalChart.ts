@@ -1,0 +1,58 @@
+export type StockTechnicalChartLoadPhase = 'loading' | 'error' | 'ready';
+
+type TrendDirection = 'bullish' | 'bearish';
+
+export interface StockTechnicalBar {
+  date: string;
+  open: number;
+  high: number;
+  low: number;
+  close: number;
+  volume: number | null;
+  supertrend: number | null;
+  direction: TrendDirection | null;
+  directionChange: TrendDirection | null;
+  aiScore: number | null;
+  aiLabel: TrendDirection | 'neutral' | null;
+  aiTrendStart: TrendDirection | null;
+  aiSignal: TrendDirection | null;
+}
+
+export interface StockTechnicalMomentumPoint {
+  date: string;
+  squeezeState: 'on' | 'off' | 'neutral' | null;
+  squeezeReleased: boolean | null;
+  momentum: number | null;
+  momentumHistogram: 'rising_above_zero' | 'falling_above_zero' | 'falling_below_zero' | 'rising_below_zero' | 'neutral' | null;
+  tsi: number | null;
+  tsiSignal: number | null;
+  rsi: number | null;
+}
+
+export interface StockTechnicalMomentumIndicators {
+  parameters: {
+    squeeze: { bbLength: number; bbStddevMultiplier: number; kcLength: number; kcTrueRangeMultiplier: number; kcAverage: string };
+    momentum: { length: number; baseline: string; regression: string };
+    tsi: { longPeriod: number; shortPeriod: number; signalPeriod: number; average: string };
+    rsi: { period: number; average: string };
+  };
+  points: StockTechnicalMomentumPoint[];
+}
+
+export interface StockTechnicalChartData {
+  reportId: number;
+  stockCode: string;
+  market: string | null;
+  reportAt: string | null;
+  asOfSession: string | null;
+  status: 'available' | 'partial' | 'unavailable';
+  reason: string | null;
+  source: string | null;
+  priceBasis: 'unadjusted' | 'provider_adjusted' | 'unknown' | null;
+  dataMode: 'report_snapshot' | 'local_reconstruction' | 'provider_reconstruction' | null;
+  bars: StockTechnicalBar[];
+  indicators: {
+    supertrend: { length: number; factor: number; neighbors: number; dataPoints: number; priceLength: number; predictionLength: number; movingAverage: 'WMA' };
+  };
+  momentumIndicators?: StockTechnicalMomentumIndicators | null;
+}

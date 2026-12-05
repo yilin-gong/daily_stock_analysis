@@ -37,6 +37,7 @@ vi.mock('../../api/history', () => ({
   historyApi: {
     getList: vi.fn(),
     getDetail: vi.fn(),
+    getTechnicalChart: vi.fn(),
     getNews: vi.fn().mockResolvedValue({ total: 0, items: [] }),
     getMarkdown: vi.fn().mockResolvedValue('# report'),
     getDiagnostics: vi.fn(),
@@ -427,6 +428,20 @@ describe('HomePage', () => {
     const report = await screen.findByRole('region', { name: '分析报告' });
     expect(await within(report).findByText('趋势维持强势')).toBeVisible();
     expect(historyApi.getDetail).toHaveBeenCalledWith(1);
+    expect(historyApi.getTechnicalChart).not.toHaveBeenCalled();
+
+    vi.mocked(historyApi.getTechnicalChart).mockImplementationOnce(() => new Promise(() => {}));
+    const chartButton = within(report).getByRole('button', { name: 'K线图' });
+    chartButton.focus();
+    fireEvent.click(chartButton);
+    expect(await screen.findByRole('dialog', { name: 'K线图 · 600519' })).toBeVisible();
+    const signal = vi.mocked(historyApi.getTechnicalChart).mock.calls[0][1]?.signal;
+    expect(historyApi.getTechnicalChart).toHaveBeenCalledWith(1, { signal: expect.any(AbortSignal) });
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(screen.queryByRole('dialog', { name: 'K线图 · 600519' })).not.toBeInTheDocument();
+    expect(signal?.aborted).toBe(true);
+    expect(chartButton).toHaveFocus();
+
     fireEvent.click(within(report).getByRole('button', { name: '返回看板' }));
 
     const heading = await screen.findByRole('heading', { name: '研究看板', level: 1 });
@@ -2349,7 +2364,20 @@ describe('HomePage', () => {
       });
     });
 
-    expect(await today.findByRole('button', { name: /NVIDIA/ })).toBeInTheDocument();
+    const completedReport = await today.findByRole('button', { name: /NVIDIA/ });
+    expect(historyApi.getTechnicalChart).not.toHaveBeenCalled();
+    vi.mocked(historyApi.getDetail).mockResolvedValueOnce({
+      ...historyReport,
+      meta: { ...historyReport.meta, id: 12, stockCode: 'NVDA', stockName: 'NVIDIA' },
+    });
+    fireEvent.click(completedReport);
+    const report = await screen.findByRole('region', { name: '分析报告' });
+    expect(historyApi.getDetail).toHaveBeenCalledWith(12);
+    expect(historyApi.getTechnicalChart).not.toHaveBeenCalled();
+    vi.mocked(historyApi.getTechnicalChart).mockImplementationOnce(() => new Promise(() => {}));
+    fireEvent.click(await within(report).findByRole('button', { name: 'K线图' }));
+    expect(await screen.findByRole('dialog', { name: 'K线图 · NVDA' })).toBeVisible();
+    expect(historyApi.getTechnicalChart).toHaveBeenCalledWith(12, { signal: expect.any(AbortSignal) });
     expect(today.queryByRole('button', { name: /Apple/ })).not.toBeInTheDocument();
   });
 

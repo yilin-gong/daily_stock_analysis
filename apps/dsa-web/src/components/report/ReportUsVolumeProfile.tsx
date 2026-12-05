@@ -1,13 +1,12 @@
 import { useId } from 'react';
 import type { ReportLanguage, UsVolumeProfile } from '../../types/analysis';
-import { normalizeReportLanguage } from '../../utils/reportLanguage';
+import { getReportText, normalizeReportLanguage } from '../../utils/reportLanguage';
 import { Badge, Card } from '../common';
 
 const TEXT = {
   zh: {
-    title: '成交量分布（估算）',
     description: '仅统计常规交易时段。每根 1 分钟 K 线的成交量计入其收盘价所在区间，反映样本内的成交活动。',
-    supplement: '报告生成后补充',
+    saved: '已保存样本',
     partial: '含未收盘时段',
     unavailable: '暂不可用',
     source: '数据来源',
@@ -23,7 +22,7 @@ const TEXT = {
     priceRange: '价格区间（USD）',
     volume: '成交股数',
     share: '占样本成交量',
-    unknown: '暂无足够的分钟线样本。',
+    unknown: '本报告未记录不可用的具体原因。',
     reasons: {
       unsupported_symbol: '当前数据源未覆盖该标的的美股分钟线。',
       provider_unavailable: '本次未能从数据源取得美股分钟线。',
@@ -32,9 +31,8 @@ const TEXT = {
     },
   },
   en: {
-    title: 'Volume by Price (Estimated)',
     description: 'Regular session only. Each one-minute bar contributes its volume to the price range containing its close. The result describes trading activity in the sample.',
-    supplement: 'Added after report generation',
+    saved: 'Saved sample',
     partial: 'Includes an open session',
     unavailable: 'Unavailable',
     source: 'Data source',
@@ -50,7 +48,7 @@ const TEXT = {
     priceRange: 'Price range (USD)',
     volume: 'Shares traded',
     share: 'Share of sampled volume',
-    unknown: 'There are too few minute bars to show a distribution.',
+    unknown: 'This report does not record a specific reason.',
     reasons: {
       unsupported_symbol: 'The data source does not cover US minute bars for this symbol.',
       provider_unavailable: 'US minute bars could not be retrieved from the data source for this report.',
@@ -59,9 +57,8 @@ const TEXT = {
     },
   },
   ko: {
-    title: '가격대별 거래량 (추정)',
     description: '정규장만 집계합니다. 각 1분봉의 거래량을 해당 봉의 종가가 속한 가격 구간에 합산해 표본의 거래 활동을 보여줍니다.',
-    supplement: '리포트 생성 후 추가됨',
+    saved: '저장된 표본',
     partial: '미종료 거래일 포함',
     unavailable: '사용 불가',
     source: '데이터 출처',
@@ -77,7 +74,7 @@ const TEXT = {
     priceRange: '가격 구간 (USD)',
     volume: '거래 주식 수',
     share: '표본 거래량 비율',
-    unknown: '분포를 표시하기에 1분봉 표본이 부족합니다.',
+    unknown: '이 보고서에는 사용할 수 없는 구체적인 이유가 기록되지 않았습니다.',
     reasons: {
       unsupported_symbol: '데이터 제공처가 이 종목의 미국 주식 1분봉을 지원하지 않습니다.',
       provider_unavailable: '리포트 생성 시 데이터 제공처에서 미국 주식 1분봉을 가져오지 못했습니다.',
@@ -90,18 +87,37 @@ const TEXT = {
 const NUMBER_LOCALES = { zh: 'zh-CN', en: 'en-US', ko: 'ko-KR' } as const;
 
 interface ReportUsVolumeProfileProps {
-  profile: UsVolumeProfile;
+  profile?: UsVolumeProfile | null;
+  usedInAnalysis?: boolean | null;
+  saved?: boolean;
   language?: ReportLanguage;
 }
 
-export function ReportUsVolumeProfile({ profile, language }: ReportUsVolumeProfileProps) {
+export function ReportUsVolumeProfile({ profile, usedInAnalysis, saved = false, language }: ReportUsVolumeProfileProps) {
   const id = useId();
   const reportLanguage = normalizeReportLanguage(language);
   const text = TEXT[reportLanguage];
+  const reportText = getReportText(reportLanguage);
+  const title = reportText.usVolumeProfile;
+
+  if (!profile) {
+    return (
+      <section aria-labelledby={`${id}-title`}>
+        <Card variant="bordered" padding="sm" className="home-panel-card text-left">
+          <h3 id={`${id}-title`} className="text-base font-semibold text-foreground">{title}</h3>
+          <p className="mt-2 text-sm leading-6 text-secondary-text">{reportText.usVolumeProfileUnrecorded}</p>
+        </Card>
+      </section>
+    );
+  }
+
   const locale = NUMBER_LOCALES[reportLanguage];
   const bins = [...profile.bins].sort((left, right) => right.priceLow - left.priceLow);
   const maxVolume = Math.max(0, ...bins.map((bin) => bin.volume));
   const available = profile.status === 'available' && maxVolume > 0;
+  const inputStatus = usedInAnalysis ?? profile.usedInAnalysis;
+  const inputLabel = inputStatus === true ? reportText.usVolumeProfileProvided
+    : inputStatus === false ? reportText.usVolumeProfileReportOnly : reportText.usVolumeProfileInputUnrecorded;
   const volumeFormat = new Intl.NumberFormat(locale, { maximumFractionDigits: 2 });
   const priceFormat = new Intl.NumberFormat(locale, { minimumFractionDigits: 2, maximumFractionDigits: 6 });
   const percentFormat = new Intl.NumberFormat(locale, { style: 'percent', maximumFractionDigits: 2 });
@@ -118,8 +134,9 @@ export function ReportUsVolumeProfile({ profile, language }: ReportUsVolumeProfi
     <section aria-labelledby={`${id}-title`}>
       <Card variant="bordered" padding="sm" className="home-panel-card text-left">
         <header className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
-          <h3 id={`${id}-title`} className="text-base font-semibold text-foreground">{text.title}</h3>
-          <Badge>{text.supplement}</Badge>
+          <h3 id={`${id}-title`} className="text-base font-semibold text-foreground">{title}</h3>
+          {available && saved && <Badge>{text.saved}</Badge>}
+          {available && <Badge variant={inputStatus === true ? 'info' : 'default'}>{inputLabel}</Badge>}
           {!available && <Badge>{text.unavailable}</Badge>}
           {available && profile.includesCurrentPartialSession && <Badge variant="warning">{text.partial}</Badge>}
         </header>

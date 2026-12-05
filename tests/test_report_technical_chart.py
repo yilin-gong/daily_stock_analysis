@@ -1,0 +1,242 @@
+"""Report-anchored chart and indicator regressions with real exchange sessions."""
+
+import json
+from concurrent.futures import Future
+from datetime import date, datetime, timedelta, timezone
+from types import SimpleNamespace
+
+import pandas as pd
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+from sqlalchemy import update
+
+from api.deps import get_database_manager
+from api.v1.endpoints.history import router
+from api.v1.schemas.history import ReportTechnicalChart
+from src.config import Config
+from src.core.trading_calendar import get_trading_dates
+from src.services import report_technical_chart as charts
+from src.storage import AnalysisHistory, DatabaseManager, StockDaily
+
+
+EARLY_CLOSE = date(2026, 11, 27)
+PREVIOUS_CLOSE = date(2026, 11, 25)
+BEFORE_CLOSE = "2026-11-27T12:59:00-05:00"
+AFTER_CLOSE = "2026-11-27T13:01:00-05:00"
+
+
+@pytest.fixture
+def db(tmp_path, monkeypatch):
+    env_file = tmp_path / ".env"
+    env_file.touch()
+    monkeypatch.setenv("ENV_FILE", str(env_file))
+    monkeypatch.setenv("DATABASE_PATH", str(tmp_path / "report.sqlite"))
+    Config.reset_instance()
+    DatabaseManager.reset_instance()
+    try:
+        yield DatabaseManager.get_instance()
+    finally:
+        DatabaseManager.reset_instance()
+        Config.reset_instance()
+
+
+def _price_rows(market="us", through=EARLY_CLOSE):
+    dates = get_trading_dates(market, through - timedelta(days=395), through)
+    return pd.DataFrame([
+        {
+            "date": label.date(), "open": 100 + i / 20, "high": 102 + i / 20,
+            "low": 99 + i / 20, "close": 101 + i / 20, "volume": 1000 + (i % 10) * 10,
+        }
+        for i, label in enumerate(dates)
+    ])
+
+
+def _report(db, *, code="AAPL", phase_time=BEFORE_CLOSE, market="us", report_type="detailed", frozen=None):
+    summary = {
+        "phase": "intraday", "market": market,
+        "market_local_time": phase_time, "effective_daily_bar_date": EARLY_CLOSE.isoformat(),
+    }
+    context = {"market_phase_summary": summary}
+    if frozen is not None:
+        context["technical_chart_snapshot"] = frozen
+    with db.get_session() as session:
+        record = AnalysisHistory(
+            code=code, query_id="shared-running-task", report_type=report_type, context_snapshot=json.dumps(context),
+            created_at=datetime(2026, 11, 27, 18, 5),
+        )
+        session.add(record)
+        session.commit()
+        return record.id
+
+
+def test_freezes_regular_bars_and_all_indicator_groups_to_report(db, monkeypatch):
+    rows = _price_rows()
+    db.save_daily_data(rows, "AAPL", "YfinanceFetcher")
+    summary = {
+        "market": "us", "market_local_time": BEFORE_CLOSE, "effective_daily_bar_date": EARLY_CLOSE.isoformat(),
+    }
+    snapshot = charts.capture_report_technical_chart(stock_code="AAPL", market_phase_summary=summary, db_manager=db)
+    assert snapshot["as_of_session"] == PREVIOUS_CLOSE.isoformat()
+    original_close = snapshot["bars"][-1][4]
+    record_id = _report(db, frozen=snapshot)
+    second_id = _report(db, code="MSFT", phase_time=AFTER_CLOSE)
+    assert second_id != record_id
+    db.save_daily_data(rows.assign(close=1000, high=1010), "AAPL", "YfinanceFetcher")
+
+    def unavailable_provider(*_):
+        pytest.fail("An adequate frozen report must not query a provider")
+
+    monkeypatch.setattr(charts, "_provider_window", unavailable_provider)
+    loaded = ReportTechnicalChart.model_validate(charts.load_report_technical_chart(db, record_id))
+    assert loaded.report_id == record_id
+    assert loaded.stock_code == "AAPL"
+    assert loaded.report_at.utcoffset() == timedelta(hours=-5)
+    assert loaded.as_of_session == PREVIOUS_CLOSE
+    assert loaded.data_mode == "report_snapshot"
+    assert loaded.price_basis == "provider_adjusted"
+    assert loaded.status == "available"
+    assert len(loaded.bars) == len(loaded.momentum_indicators.points) == 60
+    assert loaded.bars[-1].date == PREVIOUS_CLOSE
+    assert loaded.bars[-1].close == original_close
+    assert loaded.bars[-1].supertrend is not None
+    assert loaded.bars[-1].ai_score is not None
+    point = loaded.momentum_indicators.points[-1]
+    assert point.date == PREVIOUS_CLOSE
+    assert point.squeeze_state in {"on", "off", "neutral"}
+    assert all(value is not None for value in (point.momentum, point.tsi, point.rsi))
+
+
+def test_provider_reconstruction_keeps_only_chosen_report_sessions(db, monkeypatch):
+    record_id = _report(db, phase_time=AFTER_CLOSE)
+    rows = _price_rows()
+
+    async def no_alpaca(*_):
+        return []
+
+    def history(**options):
+        assert options["end"] == "2026-11-28"
+        assert options["auto_adjust"] is True
+        frame = rows.rename(columns={key: key.capitalize() for key in ("open", "high", "low", "close", "volume")})
+        frame = frame.set_index("date")
+        frame.loc[date(2026, 11, 30)] = [500.0, 505.0, 499.0, 504.0, 1000.0]
+        return frame
+
+    monkeypatch.setattr(charts, "_alpaca_rows", no_alpaca)
+    monkeypatch.setattr("yfinance.Ticker", lambda code: type("Ticker", (), {"history": staticmethod(history)})())
+    monkeypatch.setattr(charts, "_provider_window", lambda identity, anchor: (charts._download_window(identity, anchor), False))
+    result = charts.load_report_technical_chart(db, record_id)
+    assert result["as_of_session"] == EARLY_CLOSE.isoformat()
+    assert result["bars"][-1]["date"] == EARLY_CLOSE.isoformat()
+    assert result["data_mode"] == "provider_reconstruction"
+    assert result["source"] == "Yahoo Finance"
+    assert result["price_basis"] == "provider_adjusted"
+    assert result["bars"][-1]["ai_score"] is not None
+
+
+def test_legacy_database_does_not_use_post_report_revisions_or_partials(db, monkeypatch):
+    record_id = _report(db, phase_time=AFTER_CLOSE)
+    rows = _price_rows()
+    db.save_daily_data(rows, "AAPL", "YfinanceFetcher")
+    with db.get_session() as session:
+        session.execute(update(StockDaily).where(StockDaily.code == "AAPL").values(
+            updated_at=datetime(2026, 11, 27, 16, 0, tzinfo=timezone.utc).astimezone().replace(tzinfo=None),
+        ))
+        session.execute(update(StockDaily).where(StockDaily.date == PREVIOUS_CLOSE).values(
+            updated_at=datetime(2026, 12, 1, 12, 0),
+        ))
+        session.commit()
+    monkeypatch.setattr(charts, "_provider_window", lambda *_: (None, False))
+    result = charts.load_report_technical_chart(db, record_id)
+    assert result["as_of_session"] == EARLY_CLOSE.isoformat()
+    assert result["data_mode"] == "local_reconstruction"
+    assert result["status"] == "partial"
+    assert result["reason"] == "missing_sessions"
+    assert all(bar["date"] not in {EARLY_CLOSE.isoformat(), PREVIOUS_CLOSE.isoformat()} for bar in result["bars"])
+
+
+def test_endpoint_uses_only_numeric_saved_report_ids_and_rejects_wrong_scope(db, monkeypatch):
+    review_id = _report(db, code="MARKET", report_type="market_review")
+    mismatch_id = _report(db, code="7203.T", market="us")
+    no_clock_id = _report(db, phase_time=None)
+    failed_id = _report(db)
+    with db.get_session() as session:
+        session.get(AnalysisHistory, failed_id).raw_result = '{"success": false}'
+        session.commit()
+    app = FastAPI()
+    app.include_router(router, prefix="/api/v1/history")
+    app.dependency_overrides[get_database_manager] = lambda: db
+
+    def unexpected(*_):
+        pytest.fail("An unknown report, missing time, or wrong market must not fetch data")
+
+    monkeypatch.setattr(charts, "_provider_window", unexpected)
+    with TestClient(app) as client:
+        assert client.get("/api/v1/history/9999/technical-chart").status_code == 404
+        assert client.get("/api/v1/history/shared-running-task/technical-chart").status_code == 422
+        assert client.get(f"/api/v1/history/{review_id}/technical-chart?limit=500").status_code == 422
+        for report_id, reason in [
+            (review_id, "unsupported_asset"), (mismatch_id, "invalid_report_identity"), (no_clock_id, "missing_report_time"),
+            (failed_id, "report_failed"),
+        ]:
+            response = client.get(f"/api/v1/history/{report_id}/technical-chart")
+            assert response.status_code == 200
+            body = response.json()
+            assert body["report_id"] == report_id
+            assert body["status"] == "unavailable"
+            assert body["reason"] == reason
+            assert body["bars"] == []
+
+
+def test_detail_keeps_compact_candles_in_storage_and_off_general_api(db, monkeypatch):
+    db.save_daily_data(_price_rows(), "AAPL", "YfinanceFetcher")
+    snapshot = charts.capture_report_technical_chart(
+        stock_code="AAPL", db_manager=db,
+        market_phase_summary={"market": "us", "market_local_time": BEFORE_CLOSE},
+    )
+    assert isinstance(snapshot["bars"][-1], list)
+    assert len(snapshot["bars"][-1]) == 6
+    record_id = _report(db, frozen=snapshot)
+    app = FastAPI()
+    app.include_router(router, prefix="/api/v1/history")
+    app.dependency_overrides[get_database_manager] = lambda: db
+    with TestClient(app) as client:
+        raw = client.get(f"/api/v1/history/{record_id}")
+        assert raw.status_code == 200, raw.text
+        assert "technical_chart_snapshot" not in raw.json()["details"]["context_snapshot"]
+        chart = client.get(f"/api/v1/history/{record_id}/technical-chart")
+        assert chart.status_code == 200
+        assert chart.json()["data_mode"] == "report_snapshot"
+    assert json.loads(db.get_analysis_history_by_id(record_id).context_snapshot)[charts.SNAPSHOT_KEY] == snapshot
+
+
+def test_provider_failure_cooldown_allows_retry_and_coalesces_active_fetch(monkeypatch):
+    scheduled = []
+
+    def submit(*_):
+        job = Future()
+        scheduled.append(job)
+        return job
+
+    monkeypatch.setattr(charts, "_FETCHES", {})
+    monkeypatch.setattr(charts, "_FETCH_POOL", SimpleNamespace(submit=submit))
+    monkeypatch.setattr(charts, "_FETCH_TIMEOUT_SECONDS", 0)
+    now = [10.0]
+    monkeypatch.setattr(charts, "monotonic", lambda: now[0])
+    anchor = charts._anchor("us", datetime.fromisoformat(AFTER_CLOSE), None)
+    identity = charts._identity("AAPL", "us")
+    assert charts._provider_window(identity, anchor) == (None, True)
+    assert charts._provider_window(identity, anchor) == (None, True)
+    assert len(scheduled) == 1
+    scheduled[0].set_result(None)
+    now[0] += 4
+    assert charts._provider_window(identity, anchor) == (None, False)
+    assert len(scheduled) == 1
+    now[0] += 2
+    assert charts._provider_window(identity, anchor) == (None, True)
+    assert len(scheduled) == 2
+    confirmed = charts._Window([], "fixture", "unadjusted", "provider_reconstruction")
+    scheduled[1].set_result(confirmed)
+    now[0] += 20
+    assert charts._provider_window(identity, anchor) == (confirmed, False)
+    assert len(scheduled) == 2

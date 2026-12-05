@@ -9,15 +9,70 @@
 2. 定义分析报告完整模型
 """
 
-from datetime import datetime
+from datetime import date, datetime
 from typing import Optional, List, Any, Dict, Literal
 
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, ValidationError, field_serializer, model_validator
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StrictBool, ValidationError, field_serializer, model_validator
 
 from api.v1.schemas.market_phase import MarketPhaseSummary
 from api.v1.schemas.research_artifact import ResearchArtifact
+from src.analysis_context_pack_overview import US_VOLUME_PROFILE_USED_KEY
 from src.schemas.decision_action import DecisionAction
 from src.services.empty_news import NewsSearchStatus
+from src.services.us_volume_profile_evidence import is_valid_us_volume_profile
+
+
+ChartDirection = Literal["bullish", "bearish"]
+
+
+class ReportTechnicalChartBar(BaseModel):
+    date: date
+    open: float
+    high: float
+    low: float
+    close: float
+    volume: Optional[float] = None
+    supertrend: Optional[float] = None
+    direction: Optional[ChartDirection] = None
+    direction_change: Optional[ChartDirection] = None
+    ai_score: Optional[float] = None
+    ai_label: Optional[Literal["bullish", "bearish", "neutral"]] = None
+    ai_trend_start: Optional[ChartDirection] = None
+    ai_signal: Optional[ChartDirection] = None
+
+
+class ReportTechnicalChartMomentumPoint(BaseModel):
+    date: date
+    squeeze_state: Optional[Literal["on", "off", "neutral"]] = None
+    squeeze_released: Optional[bool] = None
+    momentum: Optional[float] = None
+    momentum_histogram: Optional[Literal[
+        "rising_above_zero", "falling_above_zero", "rising_below_zero", "falling_below_zero", "neutral",
+    ]] = None
+    tsi: Optional[float] = None
+    tsi_signal: Optional[float] = None
+    rsi: Optional[float] = None
+
+
+class ReportTechnicalChartMomentum(BaseModel):
+    parameters: Dict[str, Dict[str, Any]]
+    points: List[ReportTechnicalChartMomentumPoint]
+
+
+class ReportTechnicalChart(BaseModel):
+    report_id: int
+    stock_code: str
+    market: Optional[str] = None
+    report_at: Optional[AwareDatetime] = None
+    as_of_session: Optional[date] = None
+    status: Literal["available", "partial", "unavailable"]
+    reason: Optional[str] = None
+    source: Optional[str] = None
+    price_basis: Optional[Literal["unadjusted", "provider_adjusted", "unknown"]] = None
+    data_mode: Optional[Literal["report_snapshot", "local_reconstruction", "provider_reconstruction"]] = None
+    bars: List[ReportTechnicalChartBar] = Field(default_factory=list)
+    indicators: Dict[str, Dict[str, Any]] = Field(default_factory=dict)
+    momentum_indicators: Optional[ReportTechnicalChartMomentum] = None
 
 
 class HistoryItem(BaseModel):
@@ -301,6 +356,7 @@ class UsVolumeProfile(BaseModel):
     bar_count: int = Field(ge=0, le=2000)
     total_volume: float = Field(ge=0, allow_inf_nan=False)
     bins: List[VolumeProfileBin] = Field(default_factory=list, max_length=16)
+    used_in_analysis: Optional[StrictBool] = Field(None, description="有记录时，估算是否实际进入生成该报告的分析输入")
 
     @field_serializer("window_start", "window_end", "retrieved_at")
     def serialize_sample_time(self, stamp: Optional[datetime]) -> Optional[str]:
@@ -314,6 +370,8 @@ class UsVolumeProfile(BaseModel):
             or any(bucket.price_high < bucket.price_low for bucket in self.bins)
         ):
             raise ValueError("available profile requires a valid minute sample and price intervals")
+        if self.status != "available" and self.used_in_analysis is True:
+            self.used_in_analysis = None
         return self
 
 
@@ -342,12 +400,23 @@ class ReportDetails(BaseModel):
 
     @model_validator(mode="after")
     def populate_context_derived_details(self) -> "ReportDetails":
-        if isinstance(self.context_snapshot, dict) and "us_volume_profile" in self.context_snapshot:
+        if isinstance(self.context_snapshot, dict) and (
+            "us_volume_profile" in self.context_snapshot or US_VOLUME_PROFILE_USED_KEY in self.context_snapshot
+        ):
             self.context_snapshot = dict(self.context_snapshot)
-            profile = self.context_snapshot.pop("us_volume_profile")
-            if self.us_volume_profile is None and isinstance(profile, dict):
+            profile = self.context_snapshot.pop("us_volume_profile", None)
+            recorded = self.context_snapshot.pop(US_VOLUME_PROFILE_USED_KEY, None)
+            subject = self.analysis_context_pack_overview.subject if self.analysis_context_pack_overview else None
+            subject_market = (subject.market or "").casefold() if subject else ""
+            if (
+                self.us_volume_profile is None and isinstance(profile, dict)
+                and subject_market in {"", "us"}
+                and (profile.get("status") != "available" or is_valid_us_volume_profile(profile, subject.code if subject else None))
+            ):
                 try:
-                    self.us_volume_profile = UsVolumeProfile.model_validate(profile)
+                    self.us_volume_profile = UsVolumeProfile.model_validate({
+                        **profile, "used_in_analysis": recorded if isinstance(recorded, bool) else None,
+                    })
                 except ValidationError:
                     pass
         if self.concept_rankings is None and self.context_snapshot is not None:

@@ -12,7 +12,7 @@
 import logging
 from typing import Any, Mapping, Optional
 
-from fastapi import APIRouter, HTTPException, Query, Depends, Body
+from fastapi import APIRouter, HTTPException, Query, Depends, Body, Path
 from fastapi.responses import HTMLResponse, Response
 
 from api.deps import get_database_manager
@@ -28,6 +28,7 @@ from api.v1.schemas.history import (
     ReportSummary,
     ReportStrategy,
     ReportDetails,
+    ReportTechnicalChart,
     MarkdownReportResponse,
     RunDiagnosticSummaryResponse,
     StockBarItem,
@@ -44,6 +45,9 @@ from src.report_language import (
     normalize_report_language,
 )
 from src.services.history_service import HistoryService, MarkdownReportGenerationError
+from src.services.report_technical_chart import (
+    DEFAULT_VISIBLE_BARS, MAX_VISIBLE_BARS, MIN_VISIBLE_BARS, load_report_technical_chart,
+)
 from src.services.analysis_service import asset_type_from_canonical_code
 from src.schemas.decision_action import build_action_fields
 from src.utils.data_processing import (
@@ -695,6 +699,23 @@ def get_history_detail(
                 "message": f"查询历史详情失败: {str(e)}"
             }
         )
+
+
+@router.get(
+    "/{record_id}/technical-chart",
+    response_model=ReportTechnicalChart,
+    responses={404: {"description": "报告不存在", "model": ErrorResponse}},
+    summary="获取报告生成时点的日线与技术指标",
+)
+def get_history_technical_chart(
+    record_id: int = Path(..., gt=0, description="已保存报告的数值主键"),
+    limit: int = Query(DEFAULT_VISIBLE_BARS, ge=MIN_VISIBLE_BARS, le=MAX_VISIBLE_BARS),
+    db_manager: DatabaseManager = Depends(get_database_manager),
+) -> ReportTechnicalChart:
+    payload = load_report_technical_chart(db_manager, record_id, limit=limit)
+    if payload is None:
+        raise HTTPException(status_code=404, detail={"error": "not_found", "message": "未找到该分析报告"})
+    return ReportTechnicalChart.model_validate(payload)
 
 
 @router.get(

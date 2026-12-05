@@ -1,4 +1,4 @@
-import { render, screen, within } from '@testing-library/react';
+import { fireEvent, render, screen, within } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
 import { toCamelCase } from '../../../api/utils';
 import type { AnalysisReport } from '../../../types/analysis';
@@ -46,8 +46,9 @@ describe('US volume profile in a stock report', () => {
     const data = toCamelCase<AnalysisReport>({ ...stockReport, details: { us_volume_profile: profile } });
     render(<ReportSummary data={data} isHistory />);
 
-    const title = '成交量分布（估算）';
+    const title = '美股成交量按价分布（估算）';
     const panel = within(screen.getByRole('region', { name: title }));
+    expect(panel.getByText('报告附图，未记录为模型输入')).toBeInTheDocument();
     expect(panel.getByText('含未收盘时段')).toBeInTheDocument();
     expect(panel.getByText('东方财富（经 AKShare）')).toBeInTheDocument();
     expect(panel.getByText('样本区间（纽约时间）')).toBeInTheDocument();
@@ -82,7 +83,7 @@ describe('US volume profile in a stock report', () => {
     });
 
     render(<ReportSummary data={data} />);
-    const panel = within(screen.getByRole('region', { name: '成交量分布（估算）' }));
+    const panel = within(screen.getByRole('region', { name: '美股成交量按价分布（估算）' }));
     expect(panel.getByText('暂不可用')).toBeInTheDocument();
     expect(panel.getByText('本次未能从数据源取得美股分钟线。')).toBeInTheDocument();
     expect(panel.getByText('数据渠道')).toBeInTheDocument();
@@ -90,8 +91,8 @@ describe('US volume profile in a stock report', () => {
   });
 
   it.each([
-    ['zh', '成交量分布（估算）', 'Alpaca SIP（15 分钟延迟）'],
-    ['en', 'Volume by Price (Estimated)', 'Alpaca SIP (15-minute delay)'],
+    ['zh', '美股成交量按价分布（估算）', 'Alpaca SIP（15 分钟延迟）'],
+    ['en', 'US Volume by Price (Estimated)', 'Alpaca SIP (15-minute delay)'],
   ])('shows recorded Alpaca SIP provenance and delay for %s reports', (language, title, sourceLabel) => {
     const data = toCamelCase<AnalysisReport>({
       ...stockReport,
@@ -116,9 +117,45 @@ describe('US volume profile in a stock report', () => {
     expect(screen.getByText('服务端返回的模型').nextElementSibling).toHaveTextContent('reported-snapshot');
   });
 
-  it('preserves legacy reports that have no profile snapshot', () => {
+  it('discloses an unsaved historical estimate without guessing availability', () => {
     const data = toCamelCase<AnalysisReport>(stockReport);
     render(<ReportSummary data={data} isHistory />);
-    expect(screen.queryByRole('region', { name: '成交量分布（估算）' })).not.toBeInTheDocument();
+    const panel = within(screen.getByRole('region', { name: '美股成交量按价分布（估算）' }));
+    expect(panel.getByText('本报告未保存美股成交量按价分布。')).toBeInTheDocument();
+    expect(panel.queryByRole('table')).not.toBeInTheDocument();
+    expect(panel.queryByText(/数据来源|不支持|已提供给本次分析/)).not.toBeInTheDocument();
+  });
+
+  it('keeps the actual input provenance separate from a chart-only estimate', () => {
+    const details = {
+      us_volume_profile: { ...profile, source: 'alpaca_sip', used_in_analysis: false },
+      analysis_context_pack_overview: {
+        pack_version: '1.0', subject: { code: 'AAPL', market: 'us' }, warnings: [], metadata: {},
+        blocks: [
+          { key: 'daily_bars', label: '日线', status: 'available', source: 'yfinance', warnings: [], missing_reasons: [] },
+          { key: 'chip', label: '筹码', status: 'not_supported', source: null, warnings: [], missing_reasons: ['chip_not_supported'] },
+        ],
+        counts: { available: 1, not_supported: 1 },
+      },
+    };
+    const { rerender } = render(<ReportSummary data={toCamelCase<AnalysisReport>({ ...stockReport, details })} />);
+    const title = '美股成交量按价分布（估算）';
+    const panel = within(screen.getByRole('region', { name: title }));
+    expect(panel.getByText('仅作为报告附图')).toBeInTheDocument();
+    const context = within(screen.getByTestId('analysis-context-summary'));
+    fireEvent.click(context.getAllByText('输入数据块')[0]);
+    expect(context.getByText('来源: Yahoo Finance')).toBeVisible();
+    expect(context.queryByText(/筹码|当前数据源不提供|不支持 1|已提供给本次分析/)).not.toBeInTheDocument();
+
+    const recorded = {
+      ...details,
+      us_volume_profile: { ...details.us_volume_profile, used_in_analysis: null },
+      context_snapshot: { us_volume_profile_used_in_analysis: true },
+    };
+    rerender(<ReportSummary data={toCamelCase<AnalysisReport>({ ...stockReport, details: recorded })} />);
+    expect(panel.getByText('已提供给本次分析')).toBeInTheDocument();
+    expect(context.getByText(title)).toBeVisible();
+    expect(context.getByText('来源: Alpaca SIP')).toBeVisible();
+    expect(context.getByText('说明: 已提供给本次分析')).toBeVisible();
   });
 });

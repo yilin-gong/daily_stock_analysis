@@ -11,6 +11,7 @@ import type {
   StockBarResponse,
 } from '../types/analysis';
 import type { RunFlowSnapshot } from '../types/runFlow';
+import type { StockTechnicalChartData } from '../types/stockTechnicalChart';
 
 // ============ API 接口 ============
 
@@ -61,6 +62,14 @@ export const historyApi = {
   getDetail: async (recordId: number): Promise<AnalysisReport> => {
     const response = await apiClient.get<Record<string, unknown>>(`/api/v1/history/${recordId}`);
     return toCamelCase<AnalysisReport>(response.data);
+  },
+
+  getTechnicalChart: async (recordId: number, { signal }: GetHistoryListOptions = {}): Promise<StockTechnicalChartData> => {
+    const response = await apiClient.get<Record<string, unknown>>(`/api/v1/history/${recordId}/technical-chart`, {
+      params: { limit: 60 },
+      signal,
+    });
+    return toCamelCase<StockTechnicalChartData>(response.data);
   },
 
   /**

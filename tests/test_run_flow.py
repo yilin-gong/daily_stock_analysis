@@ -704,17 +704,14 @@ class RunFlowTestCase(unittest.TestCase):
         self.assertIn("history_run", {event.type for event in snapshot.events})
         self.assertIn("notification_run", {event.type for event in snapshot.events})
 
-    def test_us_chip_is_skipped_in_active_flow_without_a_fake_attempt(self) -> None:
+    def test_unobserved_us_volume_profile_is_not_preemptively_skipped_in_active_flow(self) -> None:
         snapshot = build_task_run_flow_snapshot(TaskInfo(
             task_id="task-aapl",
             stock_code="AAPL",
             status=TaskStatus.PROCESSING,
         ))
-        chip = next(node for node in snapshot.nodes if node.id == "context_block_chip")
-        self.assertEqual(chip.status, "skipped")
-        self.assertEqual(chip.attempts, 0)
-        self.assertIsNone(chip.provider)
-        self.assertTrue(any(edge.to_node == chip.id and edge.status == "skipped" for edge in snapshot.edges))
+        self.assertNotIn("context_block_chip", {node.id for node in snapshot.nodes})
+        self.assertNotIn("us_volume_profile_attachment", {node.id for node in snapshot.nodes})
 
     def test_archived_unsupported_us_chip_probe_is_not_reported_as_failed(self) -> None:
         diagnostics = _diagnostics()

@@ -42,6 +42,11 @@ export const ReportSummary: React.FC<ReportSummaryProps> = ({
   const { meta, summary, strategy, details } = report;
   const reportLanguage = normalizeReportLanguage(meta.reportLanguage);
   const text = getReportText(reportLanguage);
+  const volumeProfile = details?.usVolumeProfile;
+  const reportMarket = (meta.marketPhaseSummary?.market || details?.analysisContextPackOverview?.subject.market)?.trim().toLowerCase();
+  const isUsStockReport = meta.assetType !== 'index' && (Boolean(volumeProfile)
+    || (reportMarket && reportMarket !== 'unknown' ? reportMarket === 'us' : /^[A-Z]{1,5}(?:[.-][A-Z])?(?:\.US)?$/i.test(meta.stockCode)));
+  const volumeProfileInput = volumeProfile?.usedInAnalysis ?? details?.contextSnapshot?.usVolumeProfileUsedInAnalysis;
   const modelLabels = [
     [text.requestedModel, meta.requestedModel],
     [text.responseModel, meta.responseModel],
@@ -78,8 +83,8 @@ export const ReportSummary: React.FC<ReportSummaryProps> = ({
       {/* 资讯区 */}
       <ReportNews recordId={recordId} limit={8} language={reportLanguage} searchStatus={details?.newsSearchStatus} />
 
-      {details?.usVolumeProfile ? (
-        <ReportUsVolumeProfile profile={details.usVolumeProfile} language={reportLanguage} />
+      {isUsStockReport ? (
+        <ReportUsVolumeProfile profile={volumeProfile} usedInAnalysis={volumeProfileInput} saved={Boolean(recordId)} language={reportLanguage} />
       ) : null}
 
       {/* 输入数据块低敏摘要 */}
@@ -87,6 +92,8 @@ export const ReportSummary: React.FC<ReportSummaryProps> = ({
         overview={details?.analysisContextPackOverview}
         language={reportLanguage}
         historical={isHistory && Boolean(recordId)}
+        isUsStockReport={isUsStockReport}
+        usVolumeProfileInput={volumeProfile?.status === 'available' && volumeProfileInput === true ? volumeProfile : null}
       />
 
       {/* 运行诊断摘要 */}

@@ -449,7 +449,8 @@ def test_report_view_recovers_only_provenance_from_its_own_historical_snapshot()
     assert blocks["quote"]["warnings"] == ["historical_quote_origin_incomplete"]
     assert blocks["daily_bars"]["source"] == "YfinanceFetcher"
     assert blocks["technical"]["source"] == "realtime:yfinance"
-    assert blocks["chip"]["status"] == "not_supported"
+    assert blocks["chip"]["status"] == "missing"
+    assert blocks["chip"]["missing_reasons"] == ["chip_distribution_missing"]
     assert blocks["news"]["source"] == "Codex Web + Local intelligence"
     assert shown["counts"]["fallback"] == 0
     assert shown["counts"]["partial"] == 2

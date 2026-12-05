@@ -33,6 +33,7 @@ WATCHLIST_SOURCES = {
     "watchlist_quotes.py": "src/services/watchlist_quotes.py",
 }
 REPAIR_SOURCES = (
+    "THIRD_PARTY_NOTICES.md",
     "api/v1/endpoints/agent.py",
     "api/v1/endpoints/alerts.py",
     "api/v1/endpoints/analysis.py",
@@ -118,7 +119,9 @@ REPAIR_SOURCES = (
     "src/services/portfolio_sectors.py",
     "src/services/portfolio_service.py",
     "src/services/portfolio_signal_service.py",
+    "src/services/report_momentum_indicators.py",
     "src/services/report_news_evidence.py",
+    "src/services/report_technical_chart.py",
     "src/services/run_diagnostics.py",
     "src/services/run_flow.py",
     "src/services/runtime_scheduler.py",
@@ -131,6 +134,8 @@ REPAIR_SOURCES = (
     "src/services/us_sector_news.py",
     "src/services/us_sector_snapshot.py",
     "src/services/us_volume_profile.py",
+    "src/services/us_volume_profile_evidence.py",
+    "src/services/volume_supertrend.py",
     "src/storage.py",
 )
 

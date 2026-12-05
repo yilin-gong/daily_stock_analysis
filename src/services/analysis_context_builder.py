@@ -16,6 +16,7 @@ from src.schemas.analysis_context_pack import (
     ContextFieldStatus,
     DataQuality,
 )
+from src.services.us_volume_profile_evidence import is_valid_us_volume_profile
 
 
 _REALTIME_OVERLAY_WARNING = "intraday_realtime_overlay"
@@ -72,6 +73,7 @@ class PipelineAnalysisArtifacts:
     news_result_count: Optional[int]
     metadata: Dict[str, Any]
     portfolio_context: Optional[Dict[str, Any]] = None
+    us_volume_profile: Optional[Dict[str, Any]] = None
 
 
 class AnalysisContextBuilder:
@@ -326,8 +328,19 @@ def _build_technical_block(
 
 def _build_chip_block(artifacts: PipelineAnalysisArtifacts) -> AnalysisContextBlock:
     chip = _to_dict(artifacts.chip_data)
+    us_market = (artifacts.market or "").strip().lower() == "us"
+    profile = artifacts.us_volume_profile if us_market else None
+    estimate = None
+    if is_valid_us_volume_profile(profile, artifacts.code):
+        estimate = AnalysisContextItem(
+            status=ContextFieldStatus.ESTIMATED,
+            value=profile,
+            source=profile["source"],
+            timestamp=profile["window_end"],
+            metadata={"method": "minute_close", "native_chip_distribution": False},
+        )
     if not chip:
-        not_supported = (artifacts.market or "").strip().lower() == "us" or bool(
+        not_supported = us_market or bool(
             (artifacts.metadata or {}).get("chip_not_supported")
         )
         status = (
@@ -335,32 +348,42 @@ def _build_chip_block(artifacts: PipelineAnalysisArtifacts) -> AnalysisContextBl
             if not_supported
             else ContextFieldStatus.MISSING
         )
+        items = {
+            "chip_distribution": AnalysisContextItem(
+                status=status,
+                missing_reason="chip_not_supported" if not_supported else "chip_distribution_missing",
+            )
+        }
+        if estimate is not None:
+            items["us_volume_profile"] = estimate
+            return AnalysisContextBlock(
+                status=ContextFieldStatus.ESTIMATED,
+                source=estimate.source,
+                timestamp=estimate.timestamp,
+                items=items,
+                metadata={"native_chip_status": status.value},
+            )
+        if isinstance(profile, Mapping) and profile.get("status") == "unavailable":
+            items["us_volume_profile"] = AnalysisContextItem(
+                status=ContextFieldStatus.MISSING,
+                missing_reason=profile.get("reason") or "us_volume_profile_missing",
+            )
         return AnalysisContextBlock(
             status=status,
-            items={
-                "chip_distribution": AnalysisContextItem(
-                    status=status,
-                    missing_reason=(
-                        "chip_not_supported"
-                        if not_supported
-                        else "chip_distribution_missing"
-                    ),
-                )
-            },
+            items=items,
         )
 
     source = _source_text(chip.get("source"))
+    items = {
+        key: AnalysisContextItem(status=ContextFieldStatus.AVAILABLE, value=value, source=source)
+        for key, value in chip.items()
+        if value is not None
+    }
+    if estimate is not None:
+        items["us_volume_profile"] = estimate
     return AnalysisContextBlock(
         status=ContextFieldStatus.AVAILABLE,
-        items={
-            key: AnalysisContextItem(
-                status=ContextFieldStatus.AVAILABLE,
-                value=value,
-                source=source,
-            )
-            for key, value in chip.items()
-            if value is not None
-        },
+        items=items,
         source=source,
         metadata={"date": chip.get("date")} if chip.get("date") else {},
     )

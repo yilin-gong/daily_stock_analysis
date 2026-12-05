@@ -4,8 +4,9 @@ import type {
   AnalysisContextPackBlockStatus,
   AnalysisContextPackOverview,
   ReportLanguage,
+  UsVolumeProfile,
 } from '../../types/analysis';
-import { normalizeReportLanguage } from '../../utils/reportLanguage';
+import { getReportText, normalizeReportLanguage } from '../../utils/reportLanguage';
 import { Badge, Card, StatusDot } from '../common';
 import { DashboardPanelHeader } from '../dashboard';
 
@@ -13,6 +14,8 @@ interface AnalysisContextSummaryProps {
   overview?: AnalysisContextPackOverview | null;
   language?: ReportLanguage;
   historical?: boolean;
+  isUsStockReport?: boolean;
+  usVolumeProfileInput?: UsVolumeProfile | null;
 }
 
 type BadgeVariant = NonNullable<React.ComponentProps<typeof Badge>['variant']>;
@@ -71,6 +74,7 @@ const TEXT = {
     source: '来源',
     sourceUnavailable: '未记录输入来源',
     sourceNotApplicable: '当前数据源不提供',
+    eastmoney: '东方财富（经 AKShare）',
     dailySource: '日线',
     overlaySource: '盘中报价',
     warnings: '告警',
@@ -111,6 +115,7 @@ const TEXT = {
     source: 'Source',
     sourceUnavailable: 'Input source not recorded',
     sourceNotApplicable: 'Not offered by current providers',
+    eastmoney: 'Eastmoney via AKShare',
     dailySource: 'Daily bars',
     overlaySource: 'Intraday quote',
     warnings: 'Warnings',
@@ -151,6 +156,7 @@ const TEXT = {
     source: '출처',
     sourceUnavailable: '입력 출처 기록 없음',
     sourceNotApplicable: '현재 데이터 제공처에서 지원하지 않음',
+    eastmoney: 'Eastmoney (AKShare 경유)',
     dailySource: '일봉',
     overlaySource: '장중 시세',
     warnings: '경고',
@@ -210,6 +216,7 @@ const WARNING_DETAILS: Record<ReportLanguage, Record<string, string>> = {
 const CODEX_WEB_SOURCE_NAMES = new Set(['codex_web', 'codex web', 'codex web search']);
 
 const PROVIDER_NAMES: Record<string, string> = {
+  alpaca_sip: 'Alpaca SIP',
   alphavantage: 'Alpha Vantage',
   alphavantagefetcher: 'Alpha Vantage',
   finnhub: 'Finnhub',
@@ -239,6 +246,7 @@ const formatSource = (value: string, text: (typeof TEXT)[ReportLanguage]): strin
     if (name === 'realtime_quote') return text.quoteDerivedFundamentals;
     if (name === 'Local intelligence') return text.localIntelligence;
     if (name === 'Social sentiment') return text.socialSentiment;
+    if (name.toLowerCase() === 'akshare_eastmoney') return text.eastmoney;
     if (CODEX_WEB_SOURCE_NAMES.has(name.toLowerCase())) return 'Codex Web Search';
     return PROVIDER_NAMES[name.toLowerCase()] || name;
   };
@@ -396,21 +404,41 @@ export const AnalysisContextSummary: React.FC<AnalysisContextSummaryProps> = ({
   overview,
   language = 'zh',
   historical = false,
+  isUsStockReport = false,
+  usVolumeProfileInput,
 }) => {
   const reportLanguage = normalizeReportLanguage(language);
   const text = TEXT[reportLanguage];
+  const reportText = getReportText(reportLanguage);
+  const isUs = isUsStockReport || overview?.subject.market?.trim().toLowerCase() === 'us';
+  const blocks = (overview?.blocks ?? []).flatMap((block) => {
+    if (!isUs || block.key !== 'chip') return [block];
+    if (!usVolumeProfileInput) return [];
+    return [{
+      ...block,
+      label: reportText.usVolumeProfile,
+      status: 'estimated' as const,
+      source: usVolumeProfileInput.source,
+      warnings: [],
+      missingReasons: [],
+    }];
+  });
 
   if (!overview || !overview.blocks?.length) {
     return historical ? (
       <p className="home-subpanel px-4 py-3 text-xs leading-5 text-muted-text">{text.missingSnapshot}</p>
     ) : null;
   }
+  if (blocks.length === 0) return null;
 
+  const blockCount = (status: AnalysisContextPackBlockStatus) => isUs
+    ? blocks.filter((block) => block.status === status).length
+    : getCount(overview, status);
   const visibleCounts = STATUS_ORDER
-    .map((status) => ({ status, value: getCount(overview, status) }))
+    .map((status) => ({ status, value: blockCount(status) }))
     .filter((item) => item.value > 0);
   const summaryCounts = STATUS_ORDER
-    .map((status) => ({ status, value: getCount(overview, status) }))
+    .map((status) => ({ status, value: blockCount(status) }))
     .filter((item) => item.status === 'available' || item.status === 'missing' || item.value > 0);
   const newsResultCount = overview.metadata?.newsResultCount;
   // Older report snapshots counted the independent search results separately from Codex evidence.
@@ -424,7 +452,9 @@ export const AnalysisContextSummary: React.FC<AnalysisContextSummaryProps> = ({
   const qualityLevel = quality?.level || undefined;
   const qualityStyle = qualityLevel ? QUALITY_STYLE[qualityLevel] : undefined;
   const qualityLabel = qualityLevel ? text.qualityLevel[qualityLevel] : undefined;
-  const limitations = quality?.limitations?.map((item) => formatLimitation(item, reportLanguage, text)) || [];
+  const limitations = (quality?.limitations || [])
+    .filter((item) => !isUs || !/^chip\s*:/.test(item))
+    .map((item) => formatLimitation(item, reportLanguage, text));
   const warningDetails = WARNING_DETAILS[reportLanguage];
   const historicalProvenance = (overview.warnings || []).includes('historical_provenance_incomplete');
   const blockWarningCodes = new Set(overview.blocks.flatMap((block) => block.warnings || []));
@@ -536,12 +566,12 @@ export const AnalysisContextSummary: React.FC<AnalysisContextSummaryProps> = ({
           ) : null}
 
           <div className="grid grid-cols-1 gap-2 md:grid-cols-2">
-            {overview.blocks.map((block) => {
+            {blocks.map((block) => {
               const style = STATUS_STYLE[block.status] || STATUS_STYLE.missing;
               const hasMissingReasons = Boolean(block.missingReasons?.length);
               const warnings = [...new Set(block.warnings || [])];
               const estimateOnly = warnings.length === 1 && warnings[0] === 'intraday_realtime_overlay';
-              const detail = hasMissingReasons
+              const detail = isUs && block.key === 'chip' ? reportText.usVolumeProfileProvided : hasMissingReasons
                 ? block.missingReasons
                   ?.map((reason) => formatMissingReason(
                     reason,

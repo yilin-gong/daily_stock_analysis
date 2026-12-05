@@ -1,0 +1,245 @@
+import { useId, useState } from 'react';
+import { ChartCandlestick, RefreshCw } from 'lucide-react';
+import type { ReportLanguage } from '../../types/analysis';
+import type { StockTechnicalBar, StockTechnicalChartData, StockTechnicalChartLoadPhase } from '../../types/stockTechnicalChart';
+import { normalizeReportLanguage } from '../../utils/reportLanguage';
+import { StockTechnicalChart, type TechnicalChartGroup } from './StockTechnicalChart';
+import { STOCK_TECHNICAL_TEXT } from './stockTechnicalText';
+import styles from './StockTechnicalPanel.module.css';
+
+export interface StockTechnicalPanelProps {
+  stockCode: string;
+  data: StockTechnicalChartData | null;
+  phase: StockTechnicalChartLoadPhase;
+  onRetry: () => void;
+  language?: ReportLanguage;
+}
+
+const NUMBER_LOCALES = { zh: 'zh-CN', en: 'en-US', ko: 'ko-KR' } as const;
+const GROUPS = ['trend', 'squeeze', 'strength'] as const;
+type Text = (typeof STOCK_TECHNICAL_TEXT)[ReportLanguage];
+
+function dayTimestamp(date: string | null | undefined) {
+  if (!date || !/^\d{4}-\d{2}-\d{2}$/.test(date)) return NaN;
+  const stamp = Date.parse(`${date}T12:00:00Z`);
+  return Number.isFinite(stamp) && new Date(stamp).toISOString().slice(0, 10) === date ? stamp : NaN;
+}
+
+function observedBars(bars: StockTechnicalBar[], cutoff: string | null) {
+  const distinct = new Map<string, StockTechnicalBar>();
+  for (const bar of bars) {
+    if (Number.isFinite(dayTimestamp(bar.date)) && (!cutoff || bar.date <= cutoff)
+      && [bar.open, bar.high, bar.low, bar.close].every((value) => Number.isFinite(value) && value > 0)
+      && bar.high >= Math.max(bar.open, bar.close) && bar.low <= Math.min(bar.open, bar.close)) {
+      distinct.set(bar.date, bar);
+    }
+  }
+  return [...distinct.values()].sort((left, right) => left.date.localeCompare(right.date));
+}
+
+function sourceLabel(source: string) {
+  const token = source.trim().toLowerCase();
+  if (token.includes('yfinance') || token.includes('yahoo')) return 'Yahoo Finance';
+  if (token.includes('alpaca')) return 'Alpaca';
+  if (token.includes('akshare')) return 'AKShare';
+  if (token.includes('tushare')) return 'Tushare';
+  return source;
+}
+
+function signalEvents(bar: StockTechnicalBar) {
+  const events: { type: 'flip' | 'confirmed' | 'knnStart'; direction: 'bullish' | 'bearish' }[] = [];
+  if (bar.aiSignal) events.push({ type: 'confirmed', direction: bar.aiSignal });
+  else if (bar.directionChange) events.push({ type: 'flip', direction: bar.directionChange });
+  if (bar.aiTrendStart) events.push({ type: 'knnStart', direction: bar.aiTrendStart });
+  return events;
+}
+
+function indicatorLegend(group: TechnicalChartGroup, text: Text) {
+  if (group === 'trend') return [
+    { icon: 'band-up', label: `${text.band} · ${text.bullish}` }, { icon: 'band-down', label: text.bearish }, { icon: 'flip', label: text.flip },
+    { icon: 'confirmed', label: text.confirmed }, { icon: 'knn', label: text.knnStart },
+  ];
+  if (group === 'squeeze') return [
+    { icon: 'above', label: text.aboveZero }, { icon: 'below', label: text.belowZero },
+    { icon: 'squeeze', label: text.squeezeOn }, { icon: 'off', label: text.squeezeOff }, { icon: 'release', label: text.release },
+  ];
+  return [{ icon: 'band', label: text.tsi }, { icon: 'signal', label: text.tsiSignal }, { icon: 'guide', label: text.reference }];
+}
+
+export function StockTechnicalPanel({ stockCode, data, phase, onRetry, language }: StockTechnicalPanelProps) {
+  const id = useId();
+  const [group, setGroup] = useState<TechnicalChartGroup>('trend');
+  const [showVolume, setShowVolume] = useState(true);
+  const [chosenDate, setChosenDate] = useState<string | null>(null);
+  const reportLanguage = normalizeReportLanguage(language);
+  const text = STOCK_TECHNICAL_TEXT[reportLanguage];
+  const locale = NUMBER_LOCALES[reportLanguage];
+  const asOfSession = Number.isFinite(dayTimestamp(data?.asOfSession)) ? data?.asOfSession ?? null : null;
+  const bars = data && data.status !== 'unavailable' ? observedBars(data.bars, asOfSession) : [];
+  const last = bars.at(-1);
+  const pickedIndex = chosenDate ? bars.findIndex((bar) => bar.date === chosenDate) : -1;
+  const selectedIndex = pickedIndex >= 0 ? pickedIndex : bars.length - 1;
+  const selected = bars[selectedIndex];
+  const dateFormatter = new Intl.DateTimeFormat(locale, { year: 'numeric', month: 'short', day: 'numeric', timeZone: 'UTC' });
+  const axisDateFormatter = new Intl.DateTimeFormat(locale, { month: 'short', day: 'numeric', timeZone: 'UTC' });
+  const priceFormatter = new Intl.NumberFormat(locale, { minimumFractionDigits: 2, maximumFractionDigits: 4 });
+  const compactFormatter = new Intl.NumberFormat(locale, { notation: 'compact', maximumFractionDigits: 1 });
+  const volumeFormatter = new Intl.NumberFormat(locale, { maximumFractionDigits: 0 });
+  const formatPrice = (value: number) => priceFormatter.format(value);
+  const formatPoint = (value: number | null | undefined) => typeof value === 'number' && Number.isFinite(value) ? formatPrice(value) : '—';
+  const labelDate = (date: string) => dateFormatter.format(dayTimestamp(date));
+  const market = data?.market?.trim().toUpperCase();
+  const currency = market === 'US' ? 'USD' : null;
+  const priceBasis = data?.priceBasis === 'provider_adjusted' ? text.adjusted : data?.priceBasis === 'unadjusted' ? text.raw : text.unknownBasis;
+  const provenanceByMode = { report_snapshot: text.snapshot, local_reconstruction: text.local, provider_reconstruction: text.provider };
+  const provenance = data?.dataMode ? provenanceByMode[data.dataMode] : undefined;
+  const reason = data?.reason && Object.hasOwn(text.reasons, data.reason) ? text.reasons[data.reason as keyof Text['reasons']] : null;
+  const hasVolume = bars.some(({ volume }) => volume !== null && Number.isFinite(volume) && volume >= 0);
+  const pointsByDate = new Map((data?.momentumIndicators?.points ?? []).map((point) => [point.date, point]));
+  const momentum = bars.map(({ date }) => pointsByDate.get(date));
+  const activePoint = selected ? pointsByDate.get(selected.date) : undefined;
+  const recentEvents = group === 'trend'
+    ? bars.flatMap((bar) => signalEvents(bar).map((event) => ({ ...event, date: bar.date }))).slice(-4).reverse()
+    : [];
+  const params = data?.indicators?.supertrend;
+  const groupParams = data?.momentumIndicators?.parameters;
+  const selectBar = (index: number) => {
+    if (bars[index]) setChosenDate(bars[index].date);
+  };
+
+  const knnLabel = selected?.aiLabel === 'bullish' ? text.knnBullish : selected?.aiLabel === 'bearish' ? text.knnBearish
+    : selected?.aiLabel === 'neutral' ? text.knnNeutral : '—';
+  const squeezeState = activePoint?.squeezeState === 'on' ? text.squeezeOn : activePoint?.squeezeState === 'off' ? text.squeezeOff
+    : activePoint?.squeezeState === 'neutral' ? text.squeezeNeutral : '—';
+  const trendReady = Boolean(selected && (selected.supertrend != null || selected.aiLabel));
+  const squeezeReady = Boolean(activePoint && (activePoint.momentum != null || activePoint.squeezeState));
+  const strengthReady = Boolean(activePoint && (activePoint.tsi != null || activePoint.tsiSignal != null || activePoint.rsi != null));
+  const hasSelectedIndicator = group === 'trend' ? trendReady : group === 'squeeze' ? squeezeReady : strengthReady;
+  const providerPending = data?.reason === 'provider_pending';
+  const retry = <button type="button" className={styles.retry} onClick={onRetry}><RefreshCw size={14} aria-hidden="true" />{text.retry}</button>;
+
+  return (
+    <section className={styles.panel} data-testid="stock-technical-panel" aria-labelledby={`${id}-title`} aria-busy={phase === 'loading'}>
+      <header className={styles.header}>
+        <div className={styles.title}>
+          <ChartCandlestick size={19} aria-hidden="true" />
+          <h3 id={`${id}-title`}>{text.title}</h3>
+          <strong data-testid="stock-technical-ticker">{stockCode}</strong>
+          {market && <span className={styles.market} data-testid="stock-technical-market">{market}</span>}
+        </div>
+        {last && <span className={styles.coverage}>{text.sample(bars.length)}</span>}
+      </header>
+
+      {phase === 'loading' && <p className={styles.notice} role="status">{text.loading}</p>}
+      {phase === 'error' && <div className={styles.notice} role="alert"><p>{text.error}</p>{retry}</div>}
+      {phase === 'ready' && !last && (
+        <div className={styles.notice} role="status">
+          <p>{reason ?? text.empty}</p>
+          {(providerPending || data?.reason === 'no_daily_bars') && retry}
+        </div>
+      )}
+      {last && selected && (
+        <>
+          <div className={styles.provenance}>
+            {asOfSession && <span>{text.through} <time dateTime={asOfSession}>{labelDate(asOfSession)}</time></span>}
+            {asOfSession !== last.date && <span>{text.lastBar} <time dateTime={last.date}>{labelDate(last.date)}</time></span>}
+            {provenance && <span>{provenance}</span>}
+            {data?.source && <span>{text.source} {sourceLabel(data.source)}</span>}
+            <span>{priceBasis}{currency && ` · ${currency}`}</span>
+          </div>
+          {data?.status === 'partial' && (
+            <div className={styles.partial}>
+              <p role="status">{reason ?? text.partial}</p>
+              {phase === 'ready' && providerPending && retry}
+            </div>
+          )}
+
+          <div className={styles.controls}>
+            <div className={styles.groups} role="group" aria-label={text.indicators}>
+              {GROUPS.map((item) => (
+                <button key={item} type="button" onClick={() => setGroup(item)} aria-pressed={group === item}>{text[item]}</button>
+              ))}
+            </div>
+            {hasVolume && <label className={styles.volumeControl}><input type="checkbox" checked={showVolume} onChange={(event) => setShowVolume(event.target.checked)} />{text.volume}</label>}
+          </div>
+          <ul className={styles.legend} aria-label={text.indicators}>
+            {indicatorLegend(group, text).map(({ icon, label }) => (
+              <li key={icon}><span data-legend={icon} aria-hidden="true" />{label}</li>
+            ))}
+          </ul>
+          <StockTechnicalChart
+            bars={bars} index={selectedIndex} chooseBar={selectBar} group={group} showVolume={showVolume && hasVolume} momentum={momentum}
+            priceAxis={(value) => value >= 1000 ? compactFormatter.format(value) : formatPrice(value)}
+            dateAxis={(date) => axisDateFormatter.format(dayTimestamp(date))}
+            labels={{ price: `${stockCode} ${text.chart}`, volume: text.volume, squeeze: text.squeeze, tsi: text.tsi, rsi: text.rsi }}
+          />
+
+          {bars.length > 1 && <div className={styles.dateControl}>
+            <label htmlFor={`${id}-date`}>{text.selectDate}</label>
+            <input id={`${id}-date`} type="range" min={0} max={bars.length - 1} value={selectedIndex}
+              aria-valuetext={`${labelDate(selected.date)}, ${text.close} ${formatPrice(selected.close)}`}
+              onChange={(event) => selectBar(event.target.valueAsNumber)} />
+          </div>}
+          <div className={styles.readout} role="group" aria-label={text.values}>
+            <time dateTime={selected.date} className={styles.activeDate}>{labelDate(selected.date)}</time>
+            <dl className={styles.prices}>
+              {[
+                { label: text.open, value: formatPrice(selected.open) }, { label: text.high, value: formatPrice(selected.high) },
+                { label: text.low, value: formatPrice(selected.low) }, { label: text.close, value: formatPrice(selected.close) },
+                ...(showVolume && hasVolume ? [{ label: text.volume, value: selected.volume !== null ? volumeFormatter.format(selected.volume) : '—' }] : []),
+              ].map(({ label, value }) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}
+            </dl>
+            {hasSelectedIndicator ? (
+              <dl className={styles.indicatorValues} aria-label={text[group]}>
+                {group === 'trend' && (
+                  <>
+                    <div><dt>{text.band}</dt><dd>{formatPoint(selected.supertrend)}</dd></div>
+                    <div><dt>{text.direction}</dt><dd data-direction={selected.direction ?? undefined}>{selected.direction ? text[selected.direction] : '—'}</dd></div>
+                    <div><dt>{text.knn}</dt><dd data-direction={selected.aiLabel ?? undefined}>{knnLabel}</dd></div>
+                    {signalEvents(selected).map((event) => <div key={event.type}><dt>{text[event.type]}</dt><dd data-direction={event.direction}>{text[event.direction]}</dd></div>)}
+                  </>
+                )}
+                {group === 'squeeze' && (
+                  <>
+                    <div><dt>{text.momentum}</dt><dd>{formatPoint(activePoint?.momentum)}</dd></div>
+                    <div><dt>{text.squeezeState}</dt><dd>{activePoint?.squeezeReleased ? text.release : squeezeState}</dd></div>
+                  </>
+                )}
+                {group === 'strength' && (
+                  <>
+                    <div><dt>{text.tsi}</dt><dd>{formatPoint(activePoint?.tsi)}</dd></div>
+                    <div><dt>{text.tsiSignal}</dt><dd>{formatPoint(activePoint?.tsiSignal)}</dd></div>
+                    <div><dt>{text.rsi}</dt><dd>{formatPoint(activePoint?.rsi)}</dd></div>
+                  </>
+                )}
+              </dl>
+            ) : <p className={styles.warmup}>{text.warmup}</p>}
+          </div>
+
+          {recentEvents.length > 0 && <div className={styles.events}>
+            <h4>{text.recent}</h4>
+            <ul>
+              {recentEvents.map((event) => <li key={`${event.date}-${event.type}`}>
+                <button type="button" onClick={() => setChosenDate(event.date)}>
+                  <time dateTime={event.date}>{axisDateFormatter.format(dayTimestamp(event.date))}</time>
+                  <span>{text[event.type]}</span><strong data-direction={event.direction}>{text[event.direction]}</strong>
+                </button>
+              </li>)}
+            </ul>
+          </div>}
+          <details className={styles.settings}>
+            <summary>{text.settings}</summary>
+            {params && <p><strong>{text.band}</strong> · {text.length} {params.length} · {text.factor} {params.factor} · {text.average} {params.movingAverage} · {text.neighbors} {params.neighbors} · {text.dataPoints} {params.dataPoints} · {text.priceLength} {params.priceLength} · {text.predictionLength} {params.predictionLength}</p>}
+            {groupParams && (
+              <>
+                <p><strong>{text.squeeze}</strong> · BB {groupParams.squeeze.bbLength} × {groupParams.squeeze.bbStddevMultiplier} · KC {groupParams.squeeze.kcLength} × {groupParams.squeeze.kcTrueRangeMultiplier} · {text.momentum} {groupParams.momentum.length}</p>
+                <p><strong>{text.strength}</strong> · TSI ({groupParams.tsi.longPeriod}, {groupParams.tsi.shortPeriod}, {groupParams.tsi.signalPeriod}) · RSI ({groupParams.rsi.period})</p>
+              </>
+            )}
+          </details>
+          <p className={styles.method}>{text.methodology}</p>
+        </>
+      )}
+    </section>
+  );
+}

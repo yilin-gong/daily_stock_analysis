@@ -19,12 +19,15 @@ from src.analysis_context_pack_prompt import (
 )
 from src.market_phase_summary import MARKET_PHASE_SUMMARY_KEY
 from src.schemas.analysis_context_pack import ContextFieldStatus
+from src.services.us_volume_profile_evidence import is_valid_us_volume_profile
 
 
 ANALYSIS_CONTEXT_PACK_OVERVIEW_KEY = "analysis_context_pack_overview"
 _ALL_STATUSES = tuple(status.value for status in ContextFieldStatus)
 _DATA_QUALITY_BLOCK_KEYS = {"quote", "daily_bars", "technical", "news", "fundamentals", "chip"}
 HISTORICAL_PROVENANCE_WARNING = "historical_provenance_incomplete"
+US_VOLUME_PROFILE_USED_KEY = "us_volume_profile_used_in_analysis"
+_US_VOLUME_PROFILE_REASONS = {"unsupported_symbol", "provider_unavailable", "no_regular_session_data", "temporarily_busy"}
 _LEGACY_SOURCE_NAMES = {"fallback", "unknown", "storage.get_analysis_context"}
 _LEGACY_US_QUOTE_PROVIDERS = {
     "yfinancefetcher": "yfinance",
@@ -184,6 +187,60 @@ def _snapshot_news_sources(snapshot: Mapping[str, Any], enhanced: Mapping[str, A
     return list(sources)
 
 
+def recorded_us_volume_profile(snapshot: Mapping[str, Any], stock_code: str) -> dict[str, Any]:
+    """Read persisted minute-volume provenance without turning an appendix into model input."""
+    profile = _as_mapping(snapshot.get("us_volume_profile")) or {}
+    if is_valid_us_volume_profile(profile, stock_code):
+        used = snapshot.get(US_VOLUME_PROFILE_USED_KEY)
+        return {
+            "source": profile["source"],
+            "timestamp": profile["window_end"],
+            "retrieved_at": _public_timestamps({"fetched_at": profile.get("retrieved_at")}).get("fetched_at"),
+            "bar_count": profile["bar_count"],
+            "used_in_analysis": used if isinstance(used, bool) else None,
+        }
+    reason = profile.get("reason")
+    if profile.get("status") == "unavailable" and isinstance(reason, str) and reason in _US_VOLUME_PROFILE_REASONS:
+        saved_code = str(profile.get("stock_code") or "").upper().removesuffix(".US").replace("-", ".").replace("_", ".")
+        report_code = stock_code.upper().removesuffix(".US").replace("-", ".").replace("_", ".")
+        if saved_code and saved_code == report_code:
+            return {"reason": reason, "used_in_analysis": False if snapshot.get(US_VOLUME_PROFILE_USED_KEY) is False else None}
+    return {}
+
+
+def reconcile_us_volume_profile_overview(overview: Dict[str, Any], profile: Mapping[str, Any]) -> None:
+    """Use proven input for the input summary and preserve legacy block status otherwise."""
+    chip = next((block for block in overview["blocks"] if block["key"] == "chip"), None)
+    if profile.get("used_in_analysis") is True:
+        if chip is None:
+            chip = {"key": "chip", "label": "chip", "warnings": [], "missing_reasons": []}
+            overview["blocks"].append(chip)
+        changed_status = chip.get("status") != "estimated"
+        chip.update(status="estimated", source=profile["source"], timestamp=profile["timestamp"], missing_reasons=[])
+        chip.setdefault("provider_timestamp", profile["timestamp"])
+        if profile.get("retrieved_at"):
+            chip.setdefault("fetched_at", profile["retrieved_at"])
+        chip["warnings"] = [warning for warning in chip["warnings"]
+                            if warning not in {"chip_not_supported", "us_volume_profile_saved_only"}]
+        if changed_status:
+            _recount_overview(overview)
+    elif chip and chip["status"] in {"missing", "not_supported", "fetch_failed"}:
+        if profile.get("source") and "us_volume_profile_saved_only" not in chip["warnings"]:
+            chip["warnings"].append("us_volume_profile_saved_only")
+        reason = profile.get("reason")
+        if reason:
+            code = f"us_volume_profile_{reason}"
+            if code not in chip["missing_reasons"] and reason not in chip["missing_reasons"]:
+                chip["missing_reasons"] = [code, *chip["missing_reasons"]][:3]
+
+
+def _recount_overview(overview: Dict[str, Any]) -> None:
+    for status in overview["counts"]:
+        overview["counts"][status] = sum(block["status"] == status for block in overview["blocks"])
+    # A stored score cannot describe a changed set of block statuses.
+    overview.pop("data_quality", None)
+
+
 def _restore_recorded_provenance(overview: Dict[str, Any], snapshot: Mapping[str, Any]) -> None:
     """Fill public sources from the report's own evidence, without fetching current data."""
     blocks = {block["key"]: block for block in overview["blocks"]}
@@ -248,15 +305,8 @@ def _restore_recorded_provenance(overview: Dict[str, Any], snapshot: Mapping[str
                 technical["source"] = f"realtime:{quote_provider}"
                 historical = True
 
-    chip = blocks.get("chip")
-    if (
-        chip and is_us and chip["status"] == "missing"
-        and "chip_distribution_missing" in chip["missing_reasons"]
-        and not snapshot.get("chip_distribution_raw") and not enhanced.get("chip_distribution") and not enhanced.get("chip")
-    ):
-        chip["status"] = "not_supported"
-        chip["missing_reasons"] = ["chip_not_supported"]
-        historical = corrected_status = True
+    if is_us:
+        reconcile_us_volume_profile_overview(overview, recorded_us_volume_profile(snapshot, subject["code"]))
 
     news = blocks.get("news")
     if news and news["status"] == "available" and not news["source"]:
@@ -266,10 +316,7 @@ def _restore_recorded_provenance(overview: Dict[str, Any], snapshot: Mapping[str
             historical = True
 
     if corrected_status:
-        for status in overview["counts"]:
-            overview["counts"][status] = sum(block["status"] == status for block in overview["blocks"])
-        # The stored score was computed with the old block statuses.
-        overview.pop("data_quality", None)
+        _recount_overview(overview)
     if historical and HISTORICAL_PROVENANCE_WARNING not in overview["warnings"]:
         overview["warnings"].append(HISTORICAL_PROVENANCE_WARNING)
 
@@ -282,6 +329,7 @@ def sanitize_context_snapshot_for_api(context_snapshot: Any) -> Any:
         sanitized.pop(ANALYSIS_CONTEXT_PACK_OVERVIEW_KEY, None)
         sanitized.pop(MARKET_PHASE_SUMMARY_KEY, None)
         sanitized.pop("daily_market_context_summary", None)
+        sanitized.pop("technical_chart_snapshot", None)
         sanitized.pop("portfolio_context", None)
         enhanced_context = sanitized.get("enhanced_context")
         if isinstance(enhanced_context, Mapping):

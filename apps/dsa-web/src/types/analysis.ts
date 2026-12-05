@@ -380,6 +380,7 @@ export interface UsVolumeProfile {
   status: 'available' | 'unavailable';
   reason: UsVolumeProfileUnavailableReason | null;
   source: 'akshare_eastmoney' | 'alpaca_sip';
+  usedInAnalysis?: boolean | null;
   method: 'minute_close';
   barIntervalMinutes: 1;
   sessionTimezone: 'America/New_York';
@@ -399,7 +400,7 @@ export interface ReportDetails {
   emptyNewsDisclosure?: string;
   newsSearchStatus?: NewsSearchStatus | null;
   rawResult?: Record<string, unknown>;
-  contextSnapshot?: Record<string, unknown> & { marketReviewPayload?: MarketReviewPayload };
+  contextSnapshot?: Record<string, unknown> & { marketReviewPayload?: MarketReviewPayload; usVolumeProfileUsedInAnalysis?: boolean };
   analysisContextPackOverview?: AnalysisContextPackOverview | null;
   usVolumeProfile?: UsVolumeProfile | null;
   financialReport?: Record<string, unknown>;
