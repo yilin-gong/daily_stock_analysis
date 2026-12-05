@@ -9,6 +9,7 @@ import { getParsedApiError } from '../api/error';
 import { ApiErrorAlert, Card, Badge, ConfirmDialog, EmptyState, InlineAlert, StatusDot } from '../components/common';
 import { PortfolioSignalSummary } from '../components/decision-signals/DecisionSignalDisplay';
 import { EarningsCalendar } from '../components/earnings/EarningsCalendar';
+import { ReportMarkdownDrawer } from '../components/report/ReportMarkdownDrawer';
 import { useUiLanguage } from '../contexts/UiLanguageContext';
 import { formatUiText } from '../i18n/uiText';
 import { PORTFOLIO_TEXT } from '../locales/featureText';
@@ -76,13 +77,20 @@ type FlatPosition = PortfolioPositionItem & {
 };
 
 type PortfolioSignalLookup = {
+  key: string;
   stockCode: string;
   market?: DecisionSignalMarket;
 };
 
 type PortfolioSignalLookupResult = {
-  items: DecisionSignalItem[];
+  item?: DecisionSignalItem;
   error: string | null;
+};
+
+type PortfolioSignalBatch = {
+  lookups: PortfolioSignalLookup[];
+  refreshKey: number;
+  results: ReadonlyMap<string, PortfolioSignalLookupResult>;
 };
 
 type PortfolioPageLanguage = 'zh' | 'en';
@@ -312,7 +320,8 @@ function getSignalTime(item: DecisionSignalItem): number {
 
 function isNewerSignal(left: DecisionSignalItem | undefined, right: DecisionSignalItem): boolean {
   if (!left) return true;
-  return getSignalTime(right) > getSignalTime(left);
+  const difference = getSignalTime(right) - getSignalTime(left);
+  return difference > 0 || (difference === 0 && right.id > left.id);
 }
 
 function formatPortfolioLimitation(limitation: string, language: PortfolioPageLanguage): string {
@@ -768,9 +777,15 @@ async function loadPortfolioSignalLookup(lookup: PortfolioSignalLookup): Promise
       market: lookup.market,
       limit: 1,
     });
-    return { items: response.items, error: null };
+    let item: DecisionSignalItem | undefined;
+    for (const candidate of response.items) {
+      if (candidate.status !== 'active' || (lookup.market && candidate.market !== lookup.market)
+        || !areStockCodesEquivalent(lookup.stockCode, candidate.stockCode)) continue;
+      if (isNewerSignal(item, candidate)) item = candidate;
+    }
+    return { item, error: null };
   } catch (err) {
-    return { items: [], error: getParsedApiError(err).message };
+    return { error: getParsedApiError(err).message };
   }
 }
 
@@ -810,9 +825,8 @@ const PortfolioPage: React.FC = () => {
   const [error, setError] = useState<ParsedApiError | null>(null);
   const [riskWarning, setRiskWarning] = useState<string | null>(null);
   const [writeWarning, setWriteWarning] = useState<string | null>(null);
-  const [portfolioSignals, setPortfolioSignals] = useState<DecisionSignalItem[]>([]);
-  const [portfolioSignalsLoading, setPortfolioSignalsLoading] = useState(false);
-  const [portfolioSignalsWarning, setPortfolioSignalsWarning] = useState<string | null>(null);
+  const [portfolioSignalBatch, setPortfolioSignalBatch] = useState<PortfolioSignalBatch | null>(null);
+  const [holdingSignalReport, setHoldingSignalReport] = useState<{ recordId: number; stockCode: string } | null>(null);
   const [portfolioSignalsRefreshKey, setPortfolioSignalsRefreshKey] = useState(0);
   const portfolioSignalsRequestRef = useRef(0);
   const [showPositionDetails, setShowPositionDetails] = useState(false);
@@ -963,7 +977,7 @@ const PortfolioPage: React.FC = () => {
       let riskData: PortfolioRiskResponse | null = null;
       let warning: string | null = null;
       try {
-        riskData = await portfolioApi.getRisk({ ...query, asOf: snapshotData.asOf });
+        riskData = await portfolioApi.getRisk(query);
       } catch (riskErr) {
         warning = getParsedApiError(riskErr).message;
       }
@@ -1166,12 +1180,13 @@ const PortfolioPage: React.FC = () => {
   const positionSignalLookups = useMemo(() => {
     const lookups = new Map<string, PortfolioSignalLookup>();
     for (const row of positionRows) {
+      if (row.decisionSignalState) continue;
       const stockCode = String(row.symbol || '').trim();
       if (!stockCode) continue;
       const market = toDecisionSignalMarket(row.market);
       const key = toPositionSignalLookupKey(stockCode, market);
       if (!lookups.has(key)) {
-        lookups.set(key, { stockCode, market });
+        lookups.set(key, { key, stockCode, market });
       }
     }
     return Array.from(lookups.values());
@@ -1181,39 +1196,22 @@ const PortfolioPage: React.FC = () => {
     const requestId = portfolioSignalsRequestRef.current + 1;
     portfolioSignalsRequestRef.current = requestId;
 
-    if (positionSignalLookups.length === 0 || !snapshotMatchesAccountScope) {
-      setPortfolioSignals([]);
-      setPortfolioSignalsWarning(null);
-      setPortfolioSignalsLoading(false);
-      return;
-    }
+    if (positionSignalLookups.length === 0 || !snapshotMatchesAccountScope) return;
 
     const isActiveRequest = () => portfolioSignalsRequestRef.current === requestId;
 
     const loadPortfolioSignals = async () => {
-      setPortfolioSignalsLoading(true);
-      setPortfolioSignalsWarning(null);
       const results = await mapWithConcurrency(
         positionSignalLookups,
         PORTFOLIO_SIGNAL_LOOKUP_CONCURRENCY,
         loadPortfolioSignalLookup,
       );
       if (!isActiveRequest()) return;
-      const collected = results.flatMap((result) => result.items);
-      const failures = results.flatMap((result) => (result.error ? [result.error] : []));
-      setPortfolioSignals(collected);
-      setPortfolioSignalsWarning(
-        failures.length > 0
-          ? (
-              collected.length > 0
-                ? formatUiText(t('decisionSignals.portfolioPartialWarning'), { message: failures[0] })
-                : failures[0]
-            )
-          : null,
-      );
-      if (isActiveRequest()) {
-        setPortfolioSignalsLoading(false);
-      }
+      setPortfolioSignalBatch({
+        lookups: positionSignalLookups,
+        refreshKey: portfolioSignalsRefreshKey,
+        results: new Map(positionSignalLookups.map(({ key }, index) => [key, results[index]])),
+      });
     };
 
     void loadPortfolioSignals();
@@ -1221,29 +1219,16 @@ const PortfolioPage: React.FC = () => {
     return () => {
       portfolioSignalsRequestRef.current += 1;
     };
-  }, [portfolioSignalsRefreshKey, positionSignalLookups, snapshotMatchesAccountScope, t]);
+  }, [portfolioSignalsRefreshKey, positionSignalLookups, snapshotMatchesAccountScope]);
 
-  const signalByPositionKey = useMemo(() => {
-    const mapped = new Map<string, DecisionSignalItem>();
-    for (const row of positionRows) {
-      const rowMarket = String(row.market || '').toLowerCase();
-      for (const signal of portfolioSignals) {
-        const signalMarket = String(signal.market || '').toLowerCase();
-        if (rowMarket && signalMarket && rowMarket !== signalMarket) {
-          continue;
-        }
-        if (!areStockCodesEquivalent(row.symbol, signal.stockCode)) {
-          continue;
-        }
-        const key = `${row.accountId}-${row.symbol}-${row.market}`;
-        const existing = mapped.get(key);
-        if (isNewerSignal(existing, signal)) {
-          mapped.set(key, signal);
-        }
-      }
-    }
-    return mapped;
-  }, [portfolioSignals, positionRows]);
+  const signalResults = snapshotMatchesAccountScope && portfolioSignalBatch?.lookups === positionSignalLookups
+    && portfolioSignalBatch.refreshKey === portfolioSignalsRefreshKey ? portfolioSignalBatch.results : null;
+  const portfolioSignalsLoading = snapshotMatchesAccountScope && positionSignalLookups.length > 0 && !signalResults;
+  const settledSignalResults = signalResults ? Array.from(signalResults.values()) : [];
+  const firstSignalFailure = settledSignalResults.find((result) => result.error)?.error;
+  const portfolioSignalsWarning = firstSignalFailure && settledSignalResults.some((result) => !result.error)
+    ? formatUiText(t('decisionSignals.portfolioPartialWarning'), { message: firstSignalFailure })
+    : firstSignalFailure;
 
   const handleAnalyzePosition = async (row: FlatPosition) => {
     const key = `${row.accountId}-${row.symbol}-${row.market}`;
@@ -1943,7 +1928,7 @@ const PortfolioPage: React.FC = () => {
                     <th scope="col" className={`text-right py-2 pr-2 ${financialColumn}`}>{text.marketValue}</th>
                     <th scope="col" className={`text-right py-2 pr-3 ${financialColumn}`}>{text.unrealizedPnl}</th>
                     <th scope="col" className={`text-right py-2 pr-3 ${financialColumn}`}>{text.returnPct}</th>
-                    <th scope="col" className={`min-w-[9rem] text-right py-2 pr-3 ${financialColumn}`}>{t('decisionSignals.portfolioColumn')}</th>
+                    <th scope="col" className="min-w-[5.25rem] py-2 pr-2 text-right md:min-w-[11rem]">{t('decisionSignals.portfolioColumn')}</th>
                     <th className="w-20 text-right py-2">{text.action}</th>
                   </tr>
                 </thead>
@@ -1951,7 +1936,15 @@ const PortfolioPage: React.FC = () => {
                   {positionRows.map((row) => {
                     const rowKey = `${row.accountId}-${row.symbol}-${row.market}`;
                     const analyzing = positionAnalysisLoadingKey === rowKey;
-                    const signal = signalByPositionKey.get(rowKey);
+                    const usingSnapshotSignal = Boolean(row.decisionSignalState);
+                    const legacySignal = usingSnapshotSignal ? undefined
+                      : signalResults?.get(toPositionSignalLookupKey(row.symbol, toDecisionSignalMarket(row.market)));
+                    const signalState = row.decisionSignalState ?? (!snapshotMatchesAccountScope || legacySignal?.error
+                      ? 'unavailable' : legacySignal?.item ? 'active' : 'none');
+                    const item = signalState === 'active' || signalState === 'historical'
+                      ? (usingSnapshotSignal ? row.decisionSignal ?? undefined : legacySignal?.item) : undefined;
+                    const sourceReportId = item?.sourceType === 'analysis' || item?.sourceType === 'agent'
+                      ? item.sourceReportId ?? undefined : undefined;
                     return (
                     <tr key={rowKey} className="border-b border-white/5">
                       <td className={`py-2 pr-2 text-secondary ${financialColumn}`}>{row.accountName}</td>
@@ -1993,8 +1986,15 @@ const PortfolioPage: React.FC = () => {
                       >
                         {hasPositionPrice(row) && row.fxAvailable !== false ? formatSignedPct(row.unrealizedPnlPct) : '--'}
                       </td>
-                      <td className={`py-2 pr-3 text-right align-top ${financialColumn}`}>
-                        <PortfolioSignalSummary item={signal} loading={portfolioSignalsLoading} />
+                      <td className="py-2 pr-2 text-right align-top">
+                        <PortfolioSignalSummary
+                          item={item}
+                          state={signalState}
+                          loading={!usingSnapshotSignal && portfolioSignalsLoading}
+                          holdingAdvice={usingSnapshotSignal && sourceReportId ? row.holdingAdvice : undefined}
+                          onOpenReport={sourceReportId ? () => setHoldingSignalReport({ recordId: sourceReportId, stockCode: row.symbol }) : undefined}
+                          compactOnMobile={!showPositionDetails}
+                        />
                       </td>
                       <td className="py-2 text-right">
                         <button
@@ -2464,6 +2464,16 @@ const PortfolioPage: React.FC = () => {
           }
         }}
       />
+      {holdingSignalReport ? (
+        <ReportMarkdownDrawer
+          key={holdingSignalReport.recordId}
+          recordId={holdingSignalReport.recordId}
+          stockCode={holdingSignalReport.stockCode}
+          stockName=""
+          reportLanguage={language}
+          onClose={() => setHoldingSignalReport(null)}
+        />
+      ) : null}
     </div>
   );
 };

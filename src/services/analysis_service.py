@@ -214,6 +214,7 @@ class AnalysisService:
             sentiment_score=getattr(result, "sentiment_score", None),
             guardrail_reason=getattr(result, "guardrail_reason", None),
             align_with_score=True,
+            decision_action_source=getattr(result, "decision_action_source", None),
         )
         diagnostic_context = get_current_diagnostic_context()
         trace_id = diagnostic_context.trace_id if diagnostic_context is not None else query_id

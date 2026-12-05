@@ -38,6 +38,7 @@ from api.v1.schemas.portfolio import (
 from src.services.task_queue import get_task_queue
 from src.services.portfolio_import_service import PortfolioImportService
 from src.services.portfolio_risk_service import PortfolioRiskService
+from src.services.portfolio_signal_service import PortfolioSignalService
 from src.services.portfolio_service import (
     PortfolioBusyError,
     PortfolioConflictError,
@@ -435,6 +436,7 @@ def get_snapshot(
             include_realtime=include_realtime,
             read_only=as_of is not None and as_of != date.today(),
         )
+        PortfolioSignalService().attach(data, as_of=as_of)
         return PortfolioSnapshotResponse(**data)
     except ValueError as exc:
         raise _bad_request(exc)

@@ -8,7 +8,7 @@ function isDecisionProfile(value: unknown): value is Exclude<DecisionProfileDisp
   return value === 'conservative' || value === 'balanced' || value === 'aggressive';
 }
 
-export function getDecisionProfile(item: DecisionSignalItem): DecisionProfileDisplay {
+export function getDecisionProfile(item: Pick<DecisionSignalItem, 'decisionProfile' | 'metadata'>): DecisionProfileDisplay {
   if (Object.prototype.hasOwnProperty.call(item, 'decisionProfile')) {
     return isDecisionProfile(item.decisionProfile) ? item.decisionProfile : 'unknown';
   }

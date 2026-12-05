@@ -63,6 +63,9 @@ class AgentResult:
     # Single-agent callers continue to receive the historical empty list.
     stage_trajectories: List[Dict[str, Any]] = field(default_factory=list)
     metrics: Dict[str, int] = field(default_factory=dict)
+    decision_action_source: Optional[str] = None
+    decision_initial_action: Optional[str] = None
+    decision_position_advice_sources: Optional[Dict[str, str]] = None
 
 
 # ============================================================

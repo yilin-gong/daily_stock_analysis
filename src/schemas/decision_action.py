@@ -19,6 +19,7 @@ from src.schemas.decision_scale import (
 )
 
 DecisionAction = Literal["buy", "add", "hold", "reduce", "sell", "watch", "avoid", "alert"]
+DecisionActionSource = Literal["model_action", "model_advice", "position_advice", "missing", "failed"]
 
 
 class DecisionActionFields(TypedDict):
@@ -27,6 +28,7 @@ class DecisionActionFields(TypedDict):
 
 
 _ACTION_VALUES = set(get_args(DecisionAction))
+_ACTION_SOURCES = frozenset(get_args(DecisionActionSource))
 _NON_STOCK_REPORT_TYPES = {"market_review"}
 
 _ACTION_LABELS: Dict[str, Dict[str, str]] = {
@@ -44,8 +46,12 @@ _EXPLICIT_ALIASES: Dict[str, DecisionAction] = {
     "strong buy": "buy",
     "accumulate": "add",
     "trim": "reduce",
+    "减持": "reduce",
+    "建议减持": "reduce",
     "strong sell": "sell",
     "wait": "watch",
+    "stay on the sidelines": "watch",
+    "stand aside": "watch",
 }
 
 _ACTION_PHRASES: Dict[DecisionAction, tuple[str, ...]] = {
@@ -85,6 +91,8 @@ _ACTION_PHRASES: Dict[DecisionAction, tuple[str, ...]] = {
         "持有观察",
         "洗盘观察",
         "持有",
+        "维持仓位",
+        "维持现有仓位",
         "hold",
     ),
     "watch": (
@@ -110,6 +118,7 @@ _ACTION_PHRASES: Dict[DecisionAction, tuple[str, ...]] = {
 
 _NEGATED_ACTION_PHRASES: Dict[DecisionAction, tuple[str, ...]] = {
     "avoid": (
+        "不追高买入",
         "暂不买入",
         "不要买入",
         "不宜买入",
@@ -142,6 +151,12 @@ _NEGATED_ACTION_PHRASES: Dict[DecisionAction, tuple[str, ...]] = {
         "cant buy",
     ),
     "hold": (
+        "不建议减持",
+        "无需减持",
+        "不要减持",
+        "不宜减持",
+        "暂不减持",
+        "无须减持",
         "不建议加仓",
         "无需加仓",
         "不要加仓",
@@ -233,10 +248,16 @@ _ENGLISH_NEGATED_ACTION_TERMS: Dict[DecisionAction, tuple[str, ...]] = {
 _ENGLISH_AVOIDED_HOLD_ACTION_TERMS = ("adding", "accumulating", "selling", "reducing", "trimming")
 _ENGLISH_DEFERRED_ACTION_TERMS = ("buy", "add", "accumulate", "sell", "reduce", "trim")
 _FINANCIAL_COMPOUND_SENTINEL = "financialcompound"
+_ENGLISH_APOSTROPHES = str.maketrans({"’": "'", "‘": "'", "ʼ": "'"})
+_CHINESE_TRADE_PROHIBITION = re.compile(
+    r"(?:不建议|不必|避免|不得|禁止|切勿|不要|不宜|先别|别|勿)"
+    r"(?:现在|立即|立刻|直接|轻易|盲目|贸然|追高|再)*"
+    r"(?P<trade>买入|建仓|布局|加仓|增持|卖出|减仓|减持|清仓)",
+)
 
 
 def _normalize_key(value: Any) -> str:
-    return str(value or "").strip().lower().replace("_", " ").replace("-", " ")
+    return str(value or "").strip().lower().translate(_ENGLISH_APOSTROPHES).replace("_", " ").replace("-", " ")
 
 
 def _mask_english_financial_compounds(text: str) -> str:
@@ -267,7 +288,7 @@ def _english_negated_action_matches(text: str) -> set[DecisionAction]:
         r"(?:not\s+(?:a\s+|an\s+|to\s+)?|"
         r"no\s+(?:need\s+to\s+)?|"
         r"need\s+not\s+|"
-        r"cannot\s+|can't\s+|cant\s+|"
+        r"cannot\s+|can't\s+|cant\s+|shouldn't\s+|mustn't\s+|"
         r"do\s+not\s+|don't\s+|dont\s+)"
     )
     for action, terms in _ENGLISH_NEGATED_ACTION_TERMS.items():
@@ -280,6 +301,19 @@ def _english_negated_action_matches(text: str) -> set[DecisionAction]:
 def _has_english_avoided_hold_action(text: str) -> bool:
     terms = "|".join(re.escape(term) for term in _ENGLISH_AVOIDED_HOLD_ACTION_TERMS)
     return bool(re.search(rf"(?<![a-z0-9_])avoid\s+(?:{terms})(?![a-z0-9_])", text))
+
+
+def _negated_action_matches(text: str) -> set[DecisionAction]:
+    matches = _english_negated_action_matches(text)
+    if _has_english_avoided_hold_action(text):
+        matches.add("hold")
+    for match in _CHINESE_TRADE_PROHIBITION.finditer(text):
+        action: DecisionAction = "avoid" if match["trade"] in {"买入", "建仓", "布局"} else "hold"
+        matches.add(action)
+    for action, phrases in _NEGATED_ACTION_PHRASES.items():
+        if any(_word_or_substring_match(text, phrase) for phrase in phrases):
+            matches.add(action)
+    return matches
 
 
 def _has_english_deferred_action(text: str) -> bool:
@@ -321,26 +355,19 @@ def normalize_decision_action(value: Any) -> Optional[DecisionAction]:
     if _has_english_deferred_action(text):
         return None
 
-    negated_matches: set[DecisionAction] = set()
-    if _has_english_avoided_hold_action(text):
-        negated_matches.add("hold")
-    negated_matches.update(_english_negated_action_matches(text))
-    for action, phrases in _NEGATED_ACTION_PHRASES.items():
-        if any(_word_or_substring_match(text, phrase) for phrase in phrases):
-            negated_matches.add(action)
+    negated_matches = _negated_action_matches(text)
+    guard_matches = {
+        action for action in _GUARD_ACTIONS
+        if any(_word_or_substring_match(text, phrase) for phrase in _ACTION_PHRASES[action])
+    }
+    if len(guard_matches | (negated_matches & set(_GUARD_ACTIONS))) > 1:
+        return None
     if len(negated_matches) == 1:
         return next(iter(negated_matches))
     if len(negated_matches) > 1:
         return None
-
-    guard_matches: set[DecisionAction] = set()
-    for action in _GUARD_ACTIONS:
-        if any(_word_or_substring_match(text, phrase) for phrase in _ACTION_PHRASES[action]):
-            guard_matches.add(action)
     if len(guard_matches) == 1:
         return next(iter(guard_matches))
-    if len(guard_matches) > 1:
-        return None
 
     matches: set[DecisionAction] = set()
     for action, phrases in _ACTION_PHRASES.items():
@@ -365,6 +392,12 @@ def localize_action_label(action: Any, language: Optional[str] = "zh") -> Option
     return _ACTION_LABELS[normalized][normalize_report_language(language)]
 
 
+def normalize_decision_action_source(value: Any) -> Optional[DecisionActionSource]:
+    if isinstance(value, str) and value in _ACTION_SOURCES:
+        return value  # type: ignore[return-value]
+    return None
+
+
 def build_action_fields(
     *,
     operation_advice: Any = None,
@@ -374,10 +407,14 @@ def build_action_fields(
     sentiment_score: Any = None,
     guardrail_reason: Any = None,
     align_with_score: bool = False,
+    decision_action_source: Any = None,
 ) -> DecisionActionFields:
     """Build optional public action fields without mutating legacy contracts."""
 
-    if str(report_type or "").strip().lower() in _NON_STOCK_REPORT_TYPES:
+    if (
+        str(report_type or "").strip().lower() in _NON_STOCK_REPORT_TYPES
+        or normalize_decision_action_source(decision_action_source) in {"missing", "failed"}
+    ):
         return {"action": None, "action_label": None}
 
     action = normalize_decision_action(explicit_action)
@@ -386,10 +423,10 @@ def build_action_fields(
         if advice_text:
             action = normalize_decision_action(advice_text)
 
-    if align_with_score and score_action_conflicts_without_guardrail(
-        score=sentiment_score,
-        action=action,
-        guardrail_reason=guardrail_reason,
+    if (
+        align_with_score
+        and score_action_conflicts_without_guardrail(score=sentiment_score, action=action, guardrail_reason=guardrail_reason)
+        and not _negated_action_matches(_mask_english_financial_compounds(_normalize_key(operation_advice)))
     ):
         score_action = action_for_score(sentiment_score)
         if score_action in _ACTION_VALUES:
@@ -421,6 +458,7 @@ def display_action_fields(
     report_language: Optional[str] = "zh",
     sentiment_score: Any = None,
     guardrail_reason: Any = None,
+    decision_action_source: Any = None,
 ) -> DecisionActionFields:
     """Resolve one canonical action for every public display surface."""
 
@@ -435,6 +473,7 @@ def display_action_fields(
         sentiment_score=sentiment_score,
         guardrail_reason=guardrail_reason,
         align_with_score=True,
+        decision_action_source=decision_action_source,
     )
 
 
@@ -448,6 +487,7 @@ def _display_result_kwargs(
         "operation_advice": getattr(result, "operation_advice", None),
         "explicit_action": getattr(result, "action", None),
         "action_label": getattr(result, "action_label", None),
+        "decision_action_source": getattr(result, "decision_action_source", None),
         "report_type": report_type or getattr(result, "report_type", None),
         "report_language": report_language or getattr(result, "report_language", "zh"),
         "sentiment_score": getattr(result, "sentiment_score", None),

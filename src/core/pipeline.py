@@ -36,12 +36,15 @@ from src.analyzer import (
     GeminiAnalyzer,
     AnalysisResult,
     fill_price_position_if_needed,
+    known_report_position,
+    model_position_advice_sources,
     normalize_chip_structure_availability,
     populate_decision_action_fields,
+    read_model_decision,
     stabilize_decision_with_structure,
 )
 from src.notification import NotificationService, NotificationChannel
-from src.schemas.decision_action import normalize_decision_action
+from src.schemas.decision_action import normalize_decision_action, normalize_decision_action_source
 from src.report_language import (
     get_placeholder_text,
     get_unknown_text,
@@ -1716,6 +1719,7 @@ class StockAnalysisPipeline:
                 report_type,
                 query_id,
                 trend_result=trend_result,
+                portfolio_context=portfolio_context,
             )
 
             # 三态计数取自 Agent 实际消费的搜索工具结果：渠道不可用为 None（未执行
@@ -2205,6 +2209,7 @@ class StockAnalysisPipeline:
         report_type: ReportType,
         query_id: str,
         trend_result: Optional[TrendAnalysisResult] = None,
+        portfolio_context: Optional[Dict[str, Any]] = None,
     ) -> AnalysisResult:
         """
         将 AgentResult 转换为 AnalysisResult。
@@ -2223,7 +2228,9 @@ class StockAnalysisPipeline:
             error_message=agent_result.error or None,
             data_sources=f"agent:{agent_result.provider}",
             model_used=agent_result.model or None,
+            decision_action_source="missing" if agent_result.success else "failed",
         )
+        explicit_action = None
 
         if agent_result.success and agent_result.dashboard:
             dash = agent_result.dashboard
@@ -2273,8 +2280,41 @@ class StockAnalysisPipeline:
                 allow_dict=True,
                 expect_text=True,
             )
+            action_candidate = dash.get("action")
+            if (not isinstance(action_candidate, str) or normalize_decision_action(action_candidate) is None) and isinstance(nested_dashboard, dict):
+                action_candidate = nested_dashboard.get("action")
+            facts = getattr(agent_result, "runtime_facts", None)
+            risk_application = getattr(facts, "risk_override_application", None)
+            upstream_source = normalize_decision_action_source(getattr(agent_result, "decision_action_source", None))
+            graph_risk_applied = (
+                upstream_source in {"model_action", "model_advice", "position_advice"}
+                and getattr(risk_application, "applied", False) is True
+            )
+            if graph_risk_applied:
+                # Use the validated transition. The old explicit action is
+                # stale and the final prose can say "reduce/sell" ambiguously.
+                action_candidate = {"hold": "watch", "sell": "sell"}.get(risk_application.post_risk_signal.value)
+            raw_dashboard = nested_dashboard if isinstance(nested_dashboard, dict) else dash
+            explicit_action, selected_advice, action_source = read_model_decision(
+                action_candidate,
+                raw_advice,
+                raw_dashboard,
+                has_position=known_report_position(portfolio_context, code),
+            )
+            result.decision_action_source = upstream_source or action_source
+            result.decision_initial_action = (
+                getattr(agent_result, "decision_initial_action", None) if upstream_source else explicit_action
+            )
+            upstream_position_sources = getattr(agent_result, "decision_position_advice_sources", None)
+            result.decision_position_advice_sources = (
+                upstream_position_sources if isinstance(upstream_position_sources, dict)
+                else model_position_advice_sources(raw_advice, raw_dashboard)
+            )
             extracted_advice = ""
-            if isinstance(raw_advice, dict):
+            if result.decision_action_source == "position_advice":
+                extracted_advice = selected_advice
+                result.operation_advice = localize_operation_advice(selected_advice, report_language)
+            elif isinstance(raw_advice, dict):
                 # LLM may return {"no_position": "...", "has_position": "..."}
                 extracted_advice = self._extract_advice_text_from_dict(raw_advice)
                 if extracted_advice:
@@ -2311,7 +2351,9 @@ class StockAnalysisPipeline:
                 scalar=True,
                 expect_text=True,
             )
-            if self._is_agent_field_missing(raw_decision, scalar=True, expect_text=True):
+            if result.decision_action_source == "position_advice":
+                result.decision_type = infer_decision_type_from_advice(result.operation_advice, default="hold")
+            elif self._is_agent_field_missing(raw_decision, scalar=True, expect_text=True):
                 trend_decision = self._trend_decision_fallback(trend_result)
                 decision_from_advice = infer_decision_type_from_advice(
                     result.operation_advice,
@@ -2362,6 +2404,12 @@ class StockAnalysisPipeline:
             # methods (get_sniper_points, get_core_conclusion, etc.) expect that inner
             # structure, so we unwrap it here.
             result.dashboard = nested_dashboard or dash
+            if graph_risk_applied:
+                calibration = result.dashboard.get("decision_score_calibration")
+                if not isinstance(calibration, dict):
+                    calibration = {}
+                    result.dashboard["decision_score_calibration"] = calibration
+                calibration["guardrail_reason"] = risk_application.reason.value
             self._backfill_agent_dashboard_fields(result, trend_result, report_language)
         else:
             self._apply_trend_fallback(result, trend_result, report_language)
@@ -2378,9 +2426,6 @@ class StockAnalysisPipeline:
                     else "Agent 未能生成有效的决策仪表盘"
                 )
 
-        explicit_action = dash.get("action") if isinstance(dash, dict) else None
-        if explicit_action is None and isinstance(getattr(result, "dashboard", None), dict):
-            explicit_action = result.dashboard.get("action")
         return populate_decision_action_fields(result, explicit_action=explicit_action)
 
     @staticmethod
@@ -2393,6 +2438,10 @@ class StockAnalysisPipeline:
         # A guardrail may rewrite the advice after the Agent action was parsed;
         # discard that stale action before using the same resolver as the
         # downstream DecisionSignal builder.
+        if getattr(result, "decision_action_source", None) in {"missing", "failed"}:
+            result.action = None
+            result.action_label = None
+            return result
         previous_advice = str(previous_operation_advice or "").strip()
         current_advice = str(getattr(result, "operation_advice", None) or "").strip()
         if previous_advice != current_advice:
@@ -3057,6 +3106,8 @@ class StockAnalysisPipeline:
             and not isinstance(source_report_id, bool)
             and source_report_id > 0
         )
+        if getattr(result, "decision_action_source", None) in {"missing", "failed"}:
+            return
 
         try:
             diagnostic_context = get_current_diagnostic_context()

@@ -34,8 +34,11 @@ from src.schemas.decision_scale import action_for_score, decision_type_for_score
         ("观望", "watch"),
         ("等待", "watch"),
         ("wait", "watch"),
+        ("Stay on the sidelines", "watch"),
+        ("维持现有仓位", "hold"),
         ("reduce", "reduce"),
         ("减仓", "reduce"),
+        ("建议减持", "reduce"),
         ("trim", "reduce"),
         ("sell", "sell"),
         ("卖出", "sell"),
@@ -72,6 +75,7 @@ def test_normalize_decision_action_matrix(value: str, expected: str) -> None:
         "买盘增强，继续观察",
         "卖压缓解，继续观察",
         "卖方评级分歧",
+        "股东减持风险",
         "no buyback announced",
         "cannot buyback shares now",
         "share buy-back announced",
@@ -151,6 +155,12 @@ def test_normalize_decision_action_unknown_or_ambiguous_returns_none(value: str 
         ("avoid trimming before earnings", "hold"),
         ("avoid reducing exposure before earnings", "hold"),
         ("不建议清仓", "hold"),
+        ("Don’t sell AAPL yet", "hold"),
+        ("Shouldn’t trim before earnings", "hold"),
+        ("禁止买入", "avoid"),
+        ("切勿卖出", "hold"),
+        ("不必立即卖出", "hold"),
+        ("避免追高买入", "avoid"),
     ],
 )
 def test_normalize_decision_action_handles_negated_trade_actions(value: str, expected: str) -> None:
@@ -294,6 +304,19 @@ def test_financial_compound_mask_preserves_separate_action_terms(
 def test_localize_action_label_uses_report_language() -> None:
     assert localize_action_label("avoid", "zh") == "回避"
     assert localize_action_label("avoid", "en") == "Avoid"
+
+
+@pytest.mark.parametrize("advice,score", [("Don’t sell AAPL", 15), ("不要减仓", 35), ("不要加仓", 78)])
+def test_score_alignment_does_not_reverse_explicit_trade_prohibitions(advice, score) -> None:
+    assert build_action_fields(operation_advice=advice, sentiment_score=score, align_with_score=True)["action"] == "hold"
+
+
+@pytest.mark.parametrize("source", ["missing", "failed"])
+def test_missing_model_action_never_uses_placeholder_or_score(source) -> None:
+    assert build_action_fields(
+        operation_advice="Watch", explicit_action="watch", sentiment_score=80,
+        align_with_score=True, decision_action_source=source,
+    ) == {"action": None, "action_label": None}
 
 
 @pytest.mark.parametrize(

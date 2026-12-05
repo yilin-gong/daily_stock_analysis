@@ -23,6 +23,7 @@ from src.services.stock_code_utils import resolve_daily_stock_identity
 from src.report_language import (
     get_bias_status_emoji,
     get_localized_stock_name,
+    get_no_data_text,
     get_report_labels,
     get_signal_level,
     get_chip_unavailable_reason,
@@ -820,6 +821,7 @@ class HistoryService:
             report_language=normalize_report_language(raw.get("report_language")),
             sentiment_score=getattr(record, "sentiment_score", None),
             guardrail_reason=extract_decision_guardrail_reason(raw),
+            decision_action_source=raw.get("decision_action_source"),
         )
 
     def delete_history_records(self, record_ids: List[int]) -> int:
@@ -1080,6 +1082,8 @@ class HistoryService:
                 report_language=normalize_report_language(raw_result.get("report_language")),
                 action=raw_result.get("action"),
                 action_label=raw_result.get("action_label"),
+                decision_action_source=raw_result.get("decision_action_source"),
+                decision_initial_action=raw_result.get("decision_initial_action"),
                 dashboard=dashboard,
                 trend_analysis=raw_result.get("trend_analysis", ""),
                 short_term_outlook=raw_result.get("short_term_outlook", ""),
@@ -1236,8 +1240,8 @@ class HistoryService:
             report_lines.extend([
                 f"| {labels['position_status_label']} | {labels['action_advice_label']} |",
                 "|---------|---------|",
-                f"| 🆕 **{labels['no_position_label']}** | {pos_advice.get('no_position', self._get_display_operation_advice(result, report_language))} |",
-                f"| 💼 **{labels['has_position_label']}** | {pos_advice.get('has_position', labels['continue_holding'])} |",
+                f"| 🆕 **{labels['no_position_label']}** | {pos_advice.get('no_position') or get_no_data_text(report_language)} |",
+                f"| 💼 **{labels['has_position_label']}** | {pos_advice.get('has_position') or get_no_data_text(report_language)} |",
                 "",
             ])
 

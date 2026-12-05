@@ -1057,6 +1057,7 @@ def _ensure_report_action_fields(report_data: Dict[str, Any]) -> Dict[str, Any]:
         ),
         guardrail_reason=_extract_guardrail_reason(raw_result),
         align_with_score=True,
+        decision_action_source=raw_result.get("decision_action_source"),
     )
     summary["action"] = action_fields["action"]
     summary["action_label"] = action_fields["action_label"]
@@ -1353,6 +1354,7 @@ def get_analysis_status(task_id: str) -> TaskStatus:
                 sentiment_score=record.sentiment_score if record.sentiment_score is not None else raw_dict.get("sentiment_score"),
                 guardrail_reason=_extract_guardrail_reason(raw_dict),
                 align_with_score=True,
+                decision_action_source=raw_dict.get("decision_action_source"),
             )
 
             # Build report from DB record so completed tasks return real data
@@ -1580,6 +1582,7 @@ def _build_analysis_report(
         ),
         guardrail_reason=_extract_guardrail_reason(raw_result_data),
         align_with_score=True,
+        decision_action_source=raw_result_data.get("decision_action_source"),
     )
 
     summary = ReportSummary(

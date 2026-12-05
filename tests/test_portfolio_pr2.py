@@ -7,13 +7,14 @@ import os
 import sys
 import tempfile
 import unittest
-from datetime import date
+from datetime import date, datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pandas as pd
 from fastapi.testclient import TestClient
+from sqlalchemy import event
 
 try:
     import litellm  # noqa: F401
@@ -28,6 +29,7 @@ from src.services.portfolio_import_service import PortfolioImportService
 from src.services.portfolio_risk_service import PortfolioRiskService
 from src.services.portfolio_sectors import UsSector, get_us_portfolio_sectors
 from src.services.portfolio_service import PortfolioBusyError, PortfolioService
+from src.services.portfolio_signal_service import PortfolioSignalService
 from src.storage import DatabaseManager
 
 
@@ -128,6 +130,7 @@ class PortfolioPr2TestCase(unittest.TestCase):
             "action": action,
             "reason": f"{symbol} {action} reason",
             "status": "active",
+            "_created_at_override": "2026-01-01T01:00:00Z",
         }
         payload.update(overrides)
         return DecisionSignalService().create_signal(payload)["item"]
@@ -619,7 +622,8 @@ class PortfolioPr2TestCase(unittest.TestCase):
         self._create_signal("000002", "buy")
         self._create_signal("000003", "watch")
         self._create_signal("002000", "sell")
-        self._create_signal("600519", "alert", status="expired", trace_id="expired-alert-600519")
+        self._create_signal("600519", "alert", status="expired", trace_id="expired-alert-600519",
+                            _created_at_override="2026-01-02T01:00:00Z")
 
         report = self.risk_service.get_risk_report(account_id=aid, as_of=date(2026, 1, 1), cost_method="fifo")
 
@@ -672,10 +676,10 @@ class PortfolioPr2TestCase(unittest.TestCase):
         self._save_close("000001", date(2026, 1, 2), 20.0)
         self._create_signal("000001", "sell")
 
-        original = self.risk_service.decision_signal_service.list_signals
+        original = self.risk_service.portfolio_signal_service.latest
         with patch.object(
-            self.risk_service.decision_signal_service,
-            "list_signals",
+            self.risk_service.portfolio_signal_service,
+            "latest",
             wraps=original,
         ) as spy:
             report = self.risk_service.get_risk_report(
@@ -689,20 +693,7 @@ class PortfolioPr2TestCase(unittest.TestCase):
         self.assertEqual(block["total"], 1)
         self.assertEqual(block["items"][0]["symbol"], "000001")
         self.assertEqual(block["items"][0]["signal"]["action"], "sell")
-        for call in spy.mock_calls:
-            self.assertIsNot(call.kwargs.get("holding_only"), True)
-        identity_calls = [
-            call.kwargs.get("stock_identities")
-            for call in spy.mock_calls
-            if call.kwargs.get("stock_identities") is not None
-        ]
-        observed_identities = {
-            identity
-            for ids in identity_calls
-            for identity in ids
-        }
-        self.assertIn(("cn", "000001"), observed_identities)
-        self.assertIn(("cn", "600519"), observed_identities)
+        spy.assert_called_once_with({("cn", "000001"), ("cn", "600519")}, as_of=date(2026, 1, 2))
 
     def test_risk_report_decision_signal_fail_open(self) -> None:
         account = self.service.create_account(name="Main", broker="Demo", market="cn", base_currency="CNY")
@@ -716,19 +707,83 @@ class PortfolioPr2TestCase(unittest.TestCase):
         )
         self._create_position(aid, "600519")
 
-        class BrokenSignalService:
-            def list_signals(self, **_kwargs):
-                raise RuntimeError("decision signal unavailable")
-
-        risk_service = PortfolioRiskService(
-            portfolio_service=self.service,
-            decision_signal_service=BrokenSignalService(),
-        )
-        report = risk_service.get_risk_report(account_id=aid, as_of=date(2026, 1, 1), cost_method="fifo")
+        with patch.object(PortfolioSignalService, "latest", side_effect=RuntimeError("decision signal unavailable")):
+            report = self.risk_service.get_risk_report(account_id=aid, as_of=date(2026, 1, 1), cost_method="fifo")
 
         self.assertFalse(report["decision_signal_risk"]["available"])
         self.assertEqual(report["decision_signal_risk"]["total"], 0)
         self.assertEqual(report["decision_signal_risk"]["items"], [])
+
+    def test_latest_watch_replaces_old_sell_only_for_valuations_after_watch(self) -> None:
+        aid = self.service.create_account(name="Main", broker=None, market="cn", base_currency="CNY")["id"]
+        self._create_position(aid, "600519")
+        sell = self._create_signal("600519", "sell")
+        self._create_signal("600519", "watch", _created_at_override="2026-01-02T07:00:00Z")
+
+        past = self.client.get("/api/v1/portfolio/risk", params={"account_id": aid, "as_of": "2026-01-01"})
+        after_watch = self.client.get("/api/v1/portfolio/risk", params={"account_id": aid, "as_of": "2026-01-02"})
+
+        self.assertEqual(past.status_code, 200)
+        self.assertEqual(after_watch.status_code, 200)
+        self.assertEqual(past.json()["decision_signal_risk"]["items"][0]["signal"]["id"], sell["id"])
+        self.assertEqual(after_watch.json()["decision_signal_risk"]["total"], 0)
+
+    def test_unknown_legacy_action_unavailable_instead_of_reusing_older_sell(self) -> None:
+        aid = self.service.create_account(name="Main", broker=None, market="cn", base_currency="CNY")["id"]
+        self._create_position(aid, "600519")
+        self._create_signal("600519", "sell")
+        self.risk_service.portfolio_signal_service.repo.create({
+            "stock_code": "600519", "market": "cn", "source_type": "manual", "trigger_source": "fixture",
+            "action": "old_unknown", "status": "active", "created_at": datetime(2026, 1, 1, 2, tzinfo=timezone.utc),
+        })
+        params = {"account_id": aid, "as_of": "2026-01-01"}
+
+        snapshot = self.client.get("/api/v1/portfolio/snapshot", params=params)
+        risk = self.client.get("/api/v1/portfolio/risk", params=params)
+
+        self.assertEqual(snapshot.status_code, 200)
+        self.assertEqual(risk.status_code, 200)
+        position = snapshot.json()["accounts"][0]["positions"][0]
+        self.assertEqual(position["decision_signal_state"], "unavailable")
+        self.assertIsNone(position["decision_signal"])
+        self.assertFalse(risk.json()["decision_signal_risk"]["available"])
+
+    def test_us_explicit_market_today_and_implicit_today_at_utc_midnight(self) -> None:
+        class FrozenDatetime(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return datetime(2026, 1, 6, 2, tzinfo=timezone.utc).astimezone(tz)
+
+        self._create_signal("AAPL", "reduce", market="us", _created_at_override="2026-01-06T01:00:00Z")
+        self._create_signal("600519", "watch", _created_at_override="2026-01-05T08:00:00Z")
+        resolver = self.risk_service.portfolio_signal_service
+        identities = {("us", "AAPL"), ("cn", "600519")}
+
+        with patch("src.services.portfolio_signal_service.datetime", FrozenDatetime):
+            explicit = resolver.latest(identities, as_of=date(2026, 1, 5))
+            implicit = resolver.latest(identities, as_of=None)
+
+        self.assertEqual(explicit[("us", "AAPL")].state, "active")
+        self.assertEqual(explicit[("cn", "600519")].state, "historical")
+        self.assertEqual({signal.state for signal in implicit.values()}, {"active"})
+
+    def test_large_portfolio_uses_bounded_latest_signal_queries(self) -> None:
+        self._create_signal("AAPL", "reduce", market="us")
+        self._create_signal("ZZZZ", "watch", market="us")
+        counts = []
+
+        def inspect_query(_conn, _cursor, statement, params, _context, _executemany):
+            if "row_number()" in statement:
+                counts.append(len(params))
+
+        event.listen(self.db._engine, "before_cursor_execute", inspect_query)
+        self.addCleanup(event.remove, self.db._engine, "before_cursor_execute", inspect_query)
+        identities = {("us", "AAPL"), ("us", "ZZZZ")} | {("us", f"TEST{code}") for code in range(820)}
+        latest = self.risk_service.portfolio_signal_service.latest(identities, as_of=None)
+
+        self.assertEqual(set(latest), {("us", "AAPL"), ("us", "ZZZZ")})
+        self.assertGreater(len(counts), 1)
+        self.assertLess(max(counts), 999)
 
     def test_portfolio_risk_endpoint_returns_defensive_decision_signals(self) -> None:
         account = self.service.create_account(name="Main", broker="Demo", market="cn", base_currency="CNY")

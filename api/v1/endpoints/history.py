@@ -476,6 +476,7 @@ def get_stock_bar(
                 sentiment_score=sentiment_score,
                 guardrail_reason=_extract_guardrail_reason(raw_result),
                 align_with_score=True,
+                decision_action_source=_raw_result_value(raw_result, "decision_action_source"),
             )
 
             display_stock_code = service._display_stock_code(record.code)

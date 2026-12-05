@@ -12,6 +12,7 @@ import type {
   DecisionSignalOutcomeValue,
   DecisionSignalStatus,
 } from '../../types/decisionSignals';
+import type { PortfolioPositionDecisionSignal, PortfolioPositionDecisionSignalState } from '../../types/portfolio';
 import {
   buildDecisionActionLabelMap,
   getDecisionActionLabel,
@@ -19,8 +20,8 @@ import {
   type DecisionActionTone,
 } from '../../utils/decisionAction';
 import { cn } from '../../utils/cn';
-import { formatDecisionSignalTime } from '../../utils/decisionSignalTime';
-import { getDecisionSignalProfileLabel } from '../../utils/decisionSignalProfile';
+import { formatDecisionSignalDate, formatDecisionSignalTime } from '../../utils/decisionSignalTime';
+import { getDecisionProfile, getDecisionProfileLabel, getDecisionSignalProfileLabel } from '../../utils/decisionSignalProfile';
 import {
   getDecisionSignalHorizonLabel,
   getDecisionSignalMarketLabel,
@@ -130,7 +131,7 @@ function asJsonViewerData(value: unknown): Record<string, unknown> | unknown[] |
   return null;
 }
 
-function getActionLabel(item: DecisionSignalItem, t: (key: UiTextKey) => string): string {
+function getActionLabel(item: Pick<DecisionSignalItem, 'action' | 'actionLabel'>, t: (key: UiTextKey) => string): string {
   return getDecisionActionLabel(
     item.action,
     item.actionLabel,
@@ -140,7 +141,7 @@ function getActionLabel(item: DecisionSignalItem, t: (key: UiTextKey) => string)
   ) ?? t('decisionSignals.action');
 }
 
-function getActionVariant(item: DecisionSignalItem): BadgeVariant {
+function getActionVariant(item: Pick<DecisionSignalItem, 'action' | 'actionLabel'>): BadgeVariant {
   return ACTION_VARIANTS[getDecisionActionTone(item.action, item.actionLabel, null)];
 }
 
@@ -497,27 +498,66 @@ export const DecisionSignalDetails: React.FC<DecisionSignalDetailsProps> = ({
 };
 
 type PortfolioSignalSummaryProps = {
-  item?: DecisionSignalItem;
+  item?: PortfolioPositionDecisionSignal & Pick<DecisionSignalItem, 'metadata'>;
+  state?: PortfolioPositionDecisionSignalState;
   loading?: boolean;
+  compactOnMobile?: boolean;
+  holdingAdvice?: string | null;
+  onOpenReport?: () => void;
 };
 
-export const PortfolioSignalSummary: React.FC<PortfolioSignalSummaryProps> = ({ item, loading = false }) => {
-  const { t } = useUiLanguage();
+export const PortfolioSignalSummary: React.FC<PortfolioSignalSummaryProps> = ({
+  item, state = item ? 'active' : 'none', loading = false, compactOnMobile = false, holdingAdvice, onOpenReport,
+}) => {
+  const { language, t } = useUiLanguage();
   if (loading && !item) {
     return <span className="text-xs text-secondary-text">{t('decisionSignals.portfolioLoading')}</span>;
   }
-  if (!item) {
+  if (state === 'none') {
     return <span className="text-xs text-muted-text">{t('decisionSignals.portfolioEmpty')}</span>;
   }
+  if (!item || state === 'unavailable') {
+    return <span className="text-xs text-warning">{t('decisionSignals.portfolioUnavailable')}</span>;
+  }
   const actionLabel = getActionLabel(item, t);
+  const profile = getDecisionProfile(item);
+  const detailClass = compactOnMobile ? 'hidden md:block' : undefined;
+  const historical = state === 'historical';
+  const timestamp = item.createdAt;
+  const dateLabel = formatDecisionSignalDate(timestamp, language);
   return (
-    <div className="min-w-[11rem] max-w-[18rem] text-left">
+    <div className={cn('max-w-[18rem] text-left', compactOnMobile ? 'md:min-w-[11rem]' : 'min-w-[11rem]')}>
       <div className="flex flex-wrap items-center justify-end gap-1.5">
-        <Badge variant={getActionVariant(item)}>{actionLabel}</Badge>
-        {item.horizon ? <span className="text-[11px] text-secondary-text">{getDecisionSignalHorizonLabel(item.horizon, t)}</span> : null}
+        {historical ? <Badge variant="history">{t('decisionSignals.portfolioHistorical')}</Badge> : null}
+        <Badge variant={historical ? 'history' : getActionVariant(item)}>{actionLabel}</Badge>
+        {item.horizon ? <span className={cn('text-[11px] text-secondary-text', detailClass)}>{getDecisionSignalHorizonLabel(item.horizon, t)}</span> : null}
       </div>
-      {item.riskSummary ? <p className="mt-1 line-clamp-2 text-[11px] text-warning">{item.riskSummary}</p> : null}
-      {item.watchConditions ? <p className="mt-1 line-clamp-2 text-[11px] text-secondary-text">{item.watchConditions}</p> : null}
+      <p className="mt-1 break-words text-right text-[11px] text-secondary-text">
+        {item.sourceType === 'analysis' ? t('decisionSignals.portfolioReportSignal') : t(`decisionSignals.sourceType.${item.sourceType}`)}
+        {profile !== 'unknown' ? <span className={compactOnMobile ? 'hidden md:inline' : undefined}>
+          {' · '}{t('decisionSignals.profile')} {getDecisionProfileLabel(profile, t)}
+        </span> : null}
+      </p>
+      {dateLabel !== '-' ? (
+        <time dateTime={timestamp ?? undefined} className={cn('mt-1 text-right text-[11px] text-muted-text', historical ? 'block' : detailClass ?? 'block')}>
+          {dateLabel}
+        </time>
+      ) : null}
+      <div className={detailClass}>
+        {item.riskSummary ? <p className="mt-1 line-clamp-2 text-[11px] text-warning">{item.riskSummary}</p> : null}
+        {item.watchConditions ? <p className="mt-1 line-clamp-2 text-[11px] text-secondary-text">{item.watchConditions}</p> : null}
+      </div>
+      {holdingAdvice?.trim() ? (
+        <details className="mt-1 break-words border-t border-border/60 pt-1 text-[11px] text-secondary-text">
+          <summary className="min-h-11 cursor-pointer py-1 font-medium text-foreground">{t('decisionSignals.portfolioHoldingAdvice')}</summary>
+          <p className="whitespace-pre-wrap">{holdingAdvice}</p>
+        </details>
+      ) : null}
+      {onOpenReport ? (
+        <button type="button" onClick={onOpenReport} className="home-accent-link ml-auto block min-h-11 whitespace-nowrap text-right text-[11px]">
+          {t('decisionSignals.portfolioOpenReport')}
+        </button>
+      ) : null}
     </div>
   );
 };

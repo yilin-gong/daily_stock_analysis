@@ -94,7 +94,12 @@ from src.report_language import (
     localize_trend_prediction,
     normalize_report_language,
 )
-from src.schemas.decision_action import build_action_fields
+from src.schemas.decision_action import (
+    DecisionActionSource,
+    build_action_fields,
+    localize_action_label,
+    normalize_decision_action,
+)
 from src.schemas.decision_scale import (
     CANONICAL_DECISION_SCALE_PROMPT_EN,
     CANONICAL_DECISION_SCALE_PROMPT_ZH,
@@ -374,7 +379,7 @@ def check_content_integrity(
     if result.sentiment_score is None:
         missing.append("sentiment_score")
     advice = result.operation_advice
-    if not advice or not isinstance(advice, str) or _is_blank_text(advice):
+    if _is_blank_text(advice):
         missing.append("operation_advice")
     summary = result.analysis_summary
     if not summary or not isinstance(summary, str) or _is_blank_text(summary):
@@ -1066,7 +1071,7 @@ def stabilize_decision_with_structure(
     such as 震荡/洗盘观察 when support, resistance, and fund flow do not confirm
     an immediate buy/sell action.
     """
-    if not result:
+    if not result or getattr(result, "decision_action_source", None) in {"missing", "failed"}:
         return
 
     try:
@@ -1481,6 +1486,8 @@ def _apply_hold_watch_dashboard(
         core["position_advice"] = position_advice
     position_advice["no_position"] = no_position
     position_advice["has_position"] = has_position
+    if getattr(result, "decision_action_source", None) in {"model_action", "model_advice", "position_advice"}:
+        result.decision_position_advice_sources = {"has_position": "guardrail", "no_position": "guardrail"}
 
     stability = {
         "applied": True,
@@ -1806,6 +1813,9 @@ class AnalysisResult:
     model_used: Optional[str] = None  # 分析使用的 LLM 模型（完整名，如 gemini/gemini-3.6-flash）
     requested_model: Optional[str] = None
     response_model: Optional[str] = None
+    decision_action_source: Optional[DecisionActionSource] = None
+    decision_initial_action: Optional[str] = None
+    decision_position_advice_sources: Optional[Dict[str, str]] = None
 
     # ========== 历史对比（Report Engine P0）==========
     query_id: Optional[str] = None  # 本次分析 query_id，用于历史对比时排除本次记录
@@ -1827,6 +1837,9 @@ class AnalysisResult:
             'report_language': self.report_language,
             'action': self.action,
             'action_label': self.action_label,
+            'decision_action_source': self.decision_action_source,
+            'decision_initial_action': self.decision_initial_action,
+            'decision_position_advice_sources': self.decision_position_advice_sources,
             'dashboard': self.dashboard,  # 决策仪表盘数据
             'trend_analysis': self.trend_analysis,
             'short_term_outlook': self.short_term_outlook,
@@ -1916,6 +1929,70 @@ class AnalysisResult:
         return star_map.get(str(self.confidence_level or "").strip().lower(), "⭐⭐")
 
 
+def known_report_position(portfolio_context: Any, code: str) -> Optional[bool]:
+    """Return held/empty only for a known quantity scoped to this report."""
+    if not isinstance(portfolio_context, dict):
+        return None
+    symbol = portfolio_context.get("symbol")
+    if isinstance(symbol, str) and symbol.strip():
+        match = symbol.strip().upper().removesuffix(".US").replace("-", ".")
+        if match != str(code).strip().upper().removesuffix(".US").replace("-", "."):
+            return None
+    quantity = portfolio_context.get("quantity")
+    if isinstance(quantity, bool):
+        return None
+    try:
+        number = float(quantity)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return number != 0 if math.isfinite(number) else None
+
+
+def _report_position_advice(dashboard: Any) -> Any:
+    core = dashboard.get("core_conclusion") if isinstance(dashboard, dict) else None
+    return core.get("position_advice") if isinstance(core, dict) else None
+
+
+def model_position_advice_sources(raw_advice: Any, dashboard: Any) -> Dict[str, str]:
+    """Record which branch advice actually appeared before dashboard defaults."""
+    branches = _report_position_advice(dashboard)
+    placeholders = {"n/a", "na", "none", "null", "unknown", "tbd", "无", "数据缺失"}
+    for language in ("zh", "en", "ko"):
+        placeholders.update((get_placeholder_text(language).casefold(), get_unknown_text(language).casefold(),
+                             get_no_data_text(language).casefold()))
+    sources = {}
+    for key in ("has_position", "no_position"):
+        values = (choices.get(key) for choices in (branches, raw_advice) if isinstance(choices, dict))
+        observed = any(isinstance(value, str) and value.strip() and value.strip().casefold() not in placeholders
+                       for value in values)
+        sources[key] = "model" if observed else "missing"
+    return sources
+
+
+def read_model_decision(
+    explicit_action: Any,
+    raw_advice: Any,
+    dashboard: Any,
+    *,
+    has_position: Optional[bool] = None,
+) -> tuple[Optional[str], str, DecisionActionSource]:
+    """Resolve decision evidence from the model before applying presentation defaults."""
+    advice = raw_advice.strip() if isinstance(raw_advice, str) else ""
+    if isinstance(explicit_action, str):
+        if action := normalize_decision_action(explicit_action):
+            return action, advice, "model_action"
+    if action := normalize_decision_action(advice):
+        return action, advice, "model_advice"
+    if has_position is not None:
+        branches = _report_position_advice(dashboard)
+        key = "has_position" if has_position else "no_position"
+        for choices in (raw_advice, branches):
+            selected = choices.get(key) if isinstance(choices, dict) else None
+            if isinstance(selected, str) and (action := normalize_decision_action(selected)):
+                return action, selected.strip(), "position_advice"
+    return None, advice, "missing"
+
+
 def populate_decision_action_fields(
     result: AnalysisResult,
     *,
@@ -1937,6 +2014,7 @@ def populate_decision_action_fields(
         report_language=getattr(result, "report_language", "zh"),
         sentiment_score=getattr(result, "sentiment_score", None),
         guardrail_reason=getattr(result, "guardrail_reason", None),
+        decision_action_source=getattr(result, "decision_action_source", None),
         align_with_score=align_with_score,
     )
     result.action = fields["action"]
@@ -4150,6 +4228,7 @@ Output strictly in the following JSON format. This is a complete Decision Dashbo
                 analysis_summary=summary,
                 risk_warning=risk_warning,
                 success=False,
+                decision_action_source="failed",
                 error_message=(
                     f"{backend_error.error_code.value}: {field}={requested_backend}"
                 ),
@@ -4179,6 +4258,7 @@ Output strictly in the following JSON format. This is a complete Decision Dashbo
                     ko='LLM API 키(GEMINI_API_KEY/ANTHROPIC_API_KEY/OPENAI_API_KEY)를 설정한 뒤 다시 시도하세요.',
                 ),
                 success=False,
+                decision_action_source="failed",
                 error_message=_localized_text(
                     report_language,
                     en='LLM API key is not configured',
@@ -4250,6 +4330,7 @@ Output strictly in the following JSON format. This is a complete Decision Dashbo
 
             # 使用 litellm 调用（支持完整性校验重试）
             current_prompt = prompt
+            has_position = known_report_position(context.get("portfolio_context"), code)
             retry_count = 0
             max_retries = config.report_integrity_retry if config.report_integrity_enabled else 0
 
@@ -4318,7 +4399,10 @@ Output strictly in the following JSON format. This is a complete Decision Dashbo
                 _emit_progress(parse_progress, f"{name}：LLM 返回完成，正在解析 JSON")
 
                 # 解析响应
-                result = self._parse_response(response_text, code, name)
+                if has_position is None:
+                    result = self._parse_response(response_text, code, name)
+                else:
+                    result = self._parse_response(response_text, code, name, has_position=has_position)
                 result.raw_response = response_text
                 result.search_performed = bool(news_context)
                 result.market_snapshot = self._build_market_snapshot(context)
@@ -4391,6 +4475,7 @@ Output strictly in the following JSON format. This is a complete Decision Dashbo
                     ko='분석에 실패했습니다. 잠시 후 다시 시도하거나 수동으로 검토하세요.',
                 ),
                 success=False,
+                decision_action_source="failed",
                 error_message=safe_error,
                 model_used=None,
                 report_language=report_language,
@@ -4510,6 +4595,18 @@ Output strictly in the following JSON format. This is a complete Decision Dashbo
             prompt += market_structure_section
         if isinstance(analysis_context_pack_summary, str) and analysis_context_pack_summary:
             prompt += analysis_context_pack_summary
+        has_position = known_report_position(context.get("portfolio_context"), code)
+        if has_position is not None:
+            branch = "has_position" if has_position else "no_position"
+            prompt += _localized_text(
+                report_language,
+                en=f"\n\nUse `position_advice.{branch}` for this portfolio report’s top-level "
+                   "`operation_advice` and `action`. Keep both position advice branches in the dashboard.",
+                zh=f"\n\n本次持仓报告的顶层 `operation_advice` 和 `action` 请使用 `position_advice.{branch}` "
+                   "对应的建议，同时保留仪表盘中的两类持仓建议。",
+                ko=f"\n\n이 포트폴리오 보고서의 최상위 `operation_advice`와 `action`은 `position_advice.{branch}`를 "
+                   "기준으로 작성하고 대시보드에는 두 가지 조언을 모두 유지하세요.",
+            )
         if english:
             prompt += f"""
 
@@ -5287,8 +5384,11 @@ Output the complete Decision Dashboard in JSON format."""
         *,
         require_phase_decision: bool = False,
     ) -> Tuple[bool, List[str]]:
-        """Delegate to module-level check_content_integrity."""
-        return check_content_integrity(result, require_phase_decision=require_phase_decision)
+        """Check presentation and request repair for missing model advice."""
+        _, missing = check_content_integrity(result, require_phase_decision=require_phase_decision)
+        if getattr(result, "decision_action_source", None) == "missing" and "operation_advice" not in missing:
+            missing.append("operation_advice")
+        return not missing, missing
 
     def _build_integrity_complement_prompt(self, missing_fields: List[str], report_language: str = "zh") -> str:
         """Build complement instruction for missing mandatory fields."""
@@ -5514,7 +5614,9 @@ Output the complete Decision Dashboard in JSON format."""
         self, 
         response_text: str, 
         code: str, 
-        name: str
+        name: str,
+        *,
+        has_position: Optional[bool] = None,
     ) -> AnalysisResult:
         """
         解析 Gemini 响应（决策仪表盘版）
@@ -5550,16 +5652,16 @@ Output the complete Decision Dashboard in JSON format."""
             if ai_stock_name and (name.startswith('股票') or name == code or 'Unknown' in name):
                 name = ai_stock_name
 
-            # 解析所有字段，使用默认值防止缺失
-            # 解析 decision_type，如果没有则根据 operation_advice 推断
-            decision_type = data.get('decision_type', '')
-            if not decision_type:
-                op = data.get('operation_advice', localize_operation_advice('持有', report_language))
-                decision_type = infer_decision_type_from_advice(op, default='hold')
-
             explicit_action = data.get("action")
-            if explicit_action is None and isinstance(dashboard, dict):
+            if (not isinstance(explicit_action, str) or normalize_decision_action(explicit_action) is None) and isinstance(dashboard, dict):
                 explicit_action = dashboard.get("action")
+            action, advice, action_source = read_model_decision(
+                explicit_action, data.get("operation_advice"), dashboard, has_position=has_position,
+            )
+            operation_advice = advice or localize_action_label(action, report_language) or get_placeholder_text(report_language)
+            decision_type = data.get("decision_type")
+            if not decision_type or action_source == "position_advice":
+                decision_type = infer_decision_type_from_advice(operation_advice, default="hold")
 
             result = AnalysisResult(
                 code=code,
@@ -5567,8 +5669,11 @@ Output the complete Decision Dashboard in JSON format."""
                 # 核心指标
                 sentiment_score=int(data.get('sentiment_score', 50)),
                 trend_prediction=data.get('trend_prediction', localize_trend_prediction('震荡', report_language)),
-                operation_advice=data.get('operation_advice', localize_operation_advice('持有', report_language)),
+                operation_advice=operation_advice,
                 decision_type=decision_type,
+                decision_action_source=action_source,
+                decision_initial_action=action,
+                decision_position_advice_sources=model_position_advice_sources(data.get("operation_advice"), dashboard),
                 confidence_level=localize_confidence_level(
                     data.get('confidence_level', localize_confidence_level('中', report_language)),
                     report_language,
@@ -5607,7 +5712,7 @@ Output the complete Decision Dashboard in JSON format."""
             )
             return populate_decision_action_fields(
                 result,
-                explicit_action=explicit_action,
+                explicit_action=action,
                 align_with_score=False,
             )
                 
@@ -5739,6 +5844,7 @@ Output the complete Decision Dashboard in JSON format."""
             ),
             raw_response=response_text,
             success=False,
+            decision_action_source="failed",
             error_message='LLM response is not valid JSON; analysis result will not be persisted',
             report_language=report_language,
         )

@@ -170,6 +170,9 @@ class PortfolioPositionItem(BaseModel):
     fx_available: bool = True
     data_quality: str = "ok"
     limitations: List[str] = Field(default_factory=list)
+    decision_signal_state: Optional[Literal["active", "historical", "none", "unavailable"]] = None
+    decision_signal: Optional[Dict[str, Any]] = None
+    holding_advice: Optional[str] = None
 
 
 class PortfolioPositionAnalysisRequest(BaseModel):

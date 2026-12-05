@@ -14,12 +14,13 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from src.config import Config, get_config
 from src.core.trading_calendar import get_trading_dates
+from src.repositories.decision_signal_repo import DecisionSignalRepository
 from src.repositories.portfolio_repo import PortfolioRepository
 from src.services.decision_signal_service import DecisionSignalService
-from src.services.decision_signal_summary import summarize_decision_signal
 from src.services.portfolio_market_quotes import UsPortfolioPrice, completed_us_session, get_us_portfolio_history
 from src.services.portfolio_sectors import UsSector, get_us_portfolio_sectors
 from src.services.portfolio_service import PortfolioService
+from src.services.portfolio_signal_service import PortfolioSignalService, list_signal_positions
 
 logger = logging.getLogger(__name__)
 
@@ -50,7 +51,10 @@ class PortfolioRiskService:
     ):
         self.repo = repo or PortfolioRepository()
         self.portfolio_service = portfolio_service or PortfolioService(repo=self.repo)
-        self.decision_signal_service = decision_signal_service or DecisionSignalService(portfolio_repo=self.repo)
+        signal_repo = decision_signal_service.repo if decision_signal_service else DecisionSignalRepository(
+            getattr(self.repo, "db", None),
+        )
+        self.portfolio_signal_service = PortfolioSignalService(signal_repo)
         self.config = config or get_config()
         self._data_manager = None
         self._data_manager_init_error = ""
@@ -117,7 +121,7 @@ class PortfolioRiskService:
             us_only=us_only,
         )
         stop_loss = self._build_stop_loss(snapshot, thresholds)
-        decision_signal_risk = self._build_decision_signal_risk(snapshot)
+        decision_signal_risk = self._build_decision_signal_risk(snapshot, as_of=as_of)
 
         return {
             "as_of": as_of_date.isoformat(),
@@ -135,73 +139,50 @@ class PortfolioRiskService:
     def _build_decision_signal_risk(
         self,
         snapshot: Dict[str, Any],
+        *,
+        as_of: Optional[date],
     ) -> Dict[str, Any]:
         try:
-            held_positions = self._held_position_identities(snapshot)
-            if not held_positions:
+            positions = list(list_signal_positions(snapshot))
+            identities = {identity for _, _, identity in positions if identity is not None}
+            if not identities:
                 return self._empty_decision_signal_risk(available=True)
-            stock_identities = sorted({
-                (position["market"], position["signal_stock_code"])
-                for position in held_positions
-            })
-
-            defensive_actions = set(DEFENSIVE_DECISION_SIGNAL_ACTIONS)
-            latest_by_identity: Dict[Tuple[str, str], Dict[str, Any]] = {}
-            page = 1
-            while True:
-                response = self.decision_signal_service.list_signals(
-                    stock_identities=stock_identities,
-                    status="active",
-                    page=page,
-                    page_size=100,
-                )
-                items = response.get("items", []) if isinstance(response, dict) else []
-                for item in items:
-                    if str(item.get("action") or "") not in defensive_actions:
-                        continue
-                    key = (
-                        str(item.get("market") or "").strip().lower(),
-                        str(item.get("stock_code") or "").strip().upper(),
-                    )
-                    if key[0] and key[1] and key not in latest_by_identity:
-                        latest_by_identity[key] = item
-                total = int(response.get("total", 0) or 0) if isinstance(response, dict) else 0
-                if page * 100 >= total or not items:
-                    break
-                page += 1
+            latest_by_identity = self.portfolio_signal_service.latest(identities, as_of=as_of)
 
             risk_items: List[Dict[str, Any]] = []
             action_counts = {action: 0 for action in DEFENSIVE_DECISION_SIGNAL_ACTIONS}
             seen: set[Tuple[Optional[int], str, str, int]] = set()
-            for position in held_positions:
-                signal = latest_by_identity.get((position["market"], position["signal_stock_code"]))
-                summary = summarize_decision_signal(signal)
-                if not summary:
+            for account_id, position, identity in positions:
+                if identity is None:
                     continue
+                signal = latest_by_identity.get(identity)
+                if signal is None or not signal.active_at_cutoff or signal.item is None:
+                    continue
+                summary = signal.item
                 action = str(summary.get("action") or "")
                 if action not in action_counts:
                     continue
                 signal_id = int(summary.get("id") or 0)
-                dedupe_key = (position["account_id"], position["market"], position["signal_stock_code"], signal_id)
+                dedupe_key = (account_id, *identity, signal_id)
                 if dedupe_key in seen:
                     continue
                 seen.add(dedupe_key)
                 action_counts[action] += 1
                 risk_items.append({
-                    "account_id": position["account_id"],
+                    "account_id": account_id,
                     "symbol": position["symbol"],
-                    "market": position["market"],
+                    "market": identity[0],
                     "signal": summary,
                 })
 
             return {
-                "available": True,
+                "available": all(signal.state != "unavailable" for signal in latest_by_identity.values()),
                 "total": len(risk_items),
                 "actions": action_counts,
                 "items": risk_items,
             }
-        except Exception:
-            logger.exception("[PortfolioRiskService] Decision signal risk unavailable")
+        except Exception as error:
+            logger.warning("[PortfolioRiskService] Decision signal risk unavailable (%s)", type(error).__name__)
             return self._empty_decision_signal_risk(available=False)
 
     @staticmethod
@@ -212,25 +193,6 @@ class PortfolioRiskService:
             "actions": {action: 0 for action in DEFENSIVE_DECISION_SIGNAL_ACTIONS},
             "items": [],
         }
-
-    @staticmethod
-    def _held_position_identities(snapshot: Dict[str, Any]) -> List[Dict[str, Any]]:
-        positions: List[Dict[str, Any]] = []
-        for account in snapshot.get("accounts", []) or []:
-            account_id = account.get("account_id")
-            for pos in account.get("positions", []) or []:
-                symbol = str(pos.get("symbol") or "").strip().upper()
-                market = str(pos.get("market") or "").strip().lower()
-                if not symbol or market not in {"cn", "hk", "us"}:
-                    continue
-                signal_stock_code = DecisionSignalService.normalize_stock_code_for_signal(symbol, market=market)
-                positions.append({
-                    "account_id": account_id,
-                    "symbol": symbol,
-                    "market": market,
-                    "signal_stock_code": signal_stock_code,
-                })
-        return positions
 
     def _ensure_drawdown_snapshot_window(
         self,

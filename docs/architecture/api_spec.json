@@ -3160,6 +3160,120 @@
           }
         }
       }
+    },
+    "/api/v1/portfolio/snapshot": {
+      "get": {
+        "tags": [
+          "Portfolio"
+        ],
+        "summary": "Get portfolio snapshot",
+        "operationId": "get_snapshot_api_v1_portfolio_snapshot_get",
+        "parameters": [
+          {
+            "name": "account_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Optional account id, default returns all accounts",
+              "title": "Account Id"
+            },
+            "description": "Optional account id, default returns all accounts"
+          },
+          {
+            "name": "as_of",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "date"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Snapshot date, default today",
+              "title": "As Of"
+            },
+            "description": "Snapshot date, default today"
+          },
+          {
+            "name": "cost_method",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "description": "Cost method: fifo or avg",
+              "default": "fifo",
+              "title": "Cost Method"
+            },
+            "description": "Cost method: fifo or avg"
+          },
+          {
+            "name": "include_realtime",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "description": "Whether today's snapshot should try realtime quotes before historical close fallback",
+              "default": true,
+              "title": "Include Realtime"
+            },
+            "description": "Whether today's snapshot should try realtime quotes before historical close fallback"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PortfolioSnapshotResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -10635,6 +10749,398 @@
         ],
         "title": "VolumeProfileBin",
         "description": "One price interval and its share of the sampled volume."
+      },
+      "PortfolioPositionItem": {
+        "properties": {
+          "symbol": {
+            "type": "string",
+            "title": "Symbol"
+          },
+          "market": {
+            "type": "string",
+            "title": "Market"
+          },
+          "currency": {
+            "type": "string",
+            "title": "Currency"
+          },
+          "quantity": {
+            "type": "number",
+            "title": "Quantity"
+          },
+          "avg_cost": {
+            "type": "number",
+            "title": "Avg Cost"
+          },
+          "total_cost": {
+            "type": "number",
+            "title": "Total Cost"
+          },
+          "last_price": {
+            "type": "number",
+            "title": "Last Price"
+          },
+          "market_value_base": {
+            "type": "number",
+            "title": "Market Value Base"
+          },
+          "unrealized_pnl_base": {
+            "type": "number",
+            "title": "Unrealized Pnl Base"
+          },
+          "unrealized_pnl_pct": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Unrealized Pnl Pct"
+          },
+          "valuation_currency": {
+            "type": "string",
+            "title": "Valuation Currency"
+          },
+          "price_source": {
+            "type": "string",
+            "title": "Price Source",
+            "default": "unknown"
+          },
+          "price_provider": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Price Provider"
+          },
+          "price_date": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Price Date"
+          },
+          "price_stale": {
+            "type": "boolean",
+            "title": "Price Stale",
+            "default": false
+          },
+          "price_available": {
+            "type": "boolean",
+            "title": "Price Available",
+            "default": true
+          },
+          "price_currency": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Price Currency"
+          },
+          "fx_available": {
+            "type": "boolean",
+            "title": "Fx Available",
+            "default": true
+          },
+          "data_quality": {
+            "type": "string",
+            "title": "Data Quality",
+            "default": "ok"
+          },
+          "limitations": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Limitations"
+          },
+          "decision_signal_state": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "active",
+                  "historical",
+                  "none",
+                  "unavailable"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Decision Signal State"
+          },
+          "decision_signal": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Decision Signal"
+          },
+          "holding_advice": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Holding Advice"
+          }
+        },
+        "type": "object",
+        "required": [
+          "symbol",
+          "market",
+          "currency",
+          "quantity",
+          "avg_cost",
+          "total_cost",
+          "last_price",
+          "market_value_base",
+          "unrealized_pnl_base",
+          "valuation_currency"
+        ],
+        "title": "PortfolioPositionItem"
+      },
+      "PortfolioAccountSnapshot": {
+        "properties": {
+          "account_id": {
+            "type": "integer",
+            "title": "Account Id"
+          },
+          "account_name": {
+            "type": "string",
+            "title": "Account Name"
+          },
+          "owner_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Owner Id"
+          },
+          "broker": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Broker"
+          },
+          "market": {
+            "type": "string",
+            "title": "Market"
+          },
+          "base_currency": {
+            "type": "string",
+            "title": "Base Currency"
+          },
+          "as_of": {
+            "type": "string",
+            "title": "As Of"
+          },
+          "cost_method": {
+            "type": "string",
+            "title": "Cost Method"
+          },
+          "total_cash": {
+            "type": "number",
+            "title": "Total Cash"
+          },
+          "total_market_value": {
+            "type": "number",
+            "title": "Total Market Value"
+          },
+          "total_market_value_aggregate": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Total Market Value Aggregate",
+            "description": "Account market value converted into the parent snapshot currency"
+          },
+          "total_equity": {
+            "type": "number",
+            "title": "Total Equity"
+          },
+          "realized_pnl": {
+            "type": "number",
+            "title": "Realized Pnl"
+          },
+          "unrealized_pnl": {
+            "type": "number",
+            "title": "Unrealized Pnl"
+          },
+          "fee_total": {
+            "type": "number",
+            "title": "Fee Total"
+          },
+          "tax_total": {
+            "type": "number",
+            "title": "Tax Total"
+          },
+          "fx_stale": {
+            "type": "boolean",
+            "title": "Fx Stale"
+          },
+          "data_quality": {
+            "type": "string",
+            "title": "Data Quality",
+            "default": "ok"
+          },
+          "limitations": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Limitations"
+          },
+          "positions": {
+            "items": {
+              "$ref": "#/components/schemas/PortfolioPositionItem"
+            },
+            "type": "array",
+            "title": "Positions"
+          }
+        },
+        "type": "object",
+        "required": [
+          "account_id",
+          "account_name",
+          "market",
+          "base_currency",
+          "as_of",
+          "cost_method",
+          "total_cash",
+          "total_market_value",
+          "total_equity",
+          "realized_pnl",
+          "unrealized_pnl",
+          "fee_total",
+          "tax_total",
+          "fx_stale"
+        ],
+        "title": "PortfolioAccountSnapshot"
+      },
+      "PortfolioSnapshotResponse": {
+        "properties": {
+          "as_of": {
+            "type": "string",
+            "title": "As Of"
+          },
+          "cost_method": {
+            "type": "string",
+            "title": "Cost Method"
+          },
+          "currency": {
+            "type": "string",
+            "title": "Currency"
+          },
+          "account_count": {
+            "type": "integer",
+            "title": "Account Count"
+          },
+          "total_cash": {
+            "type": "number",
+            "title": "Total Cash"
+          },
+          "total_market_value": {
+            "type": "number",
+            "title": "Total Market Value"
+          },
+          "total_equity": {
+            "type": "number",
+            "title": "Total Equity"
+          },
+          "realized_pnl": {
+            "type": "number",
+            "title": "Realized Pnl"
+          },
+          "unrealized_pnl": {
+            "type": "number",
+            "title": "Unrealized Pnl"
+          },
+          "fee_total": {
+            "type": "number",
+            "title": "Fee Total"
+          },
+          "tax_total": {
+            "type": "number",
+            "title": "Tax Total"
+          },
+          "fx_stale": {
+            "type": "boolean",
+            "title": "Fx Stale"
+          },
+          "data_quality": {
+            "type": "string",
+            "title": "Data Quality",
+            "default": "ok"
+          },
+          "limitations": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Limitations"
+          },
+          "accounts": {
+            "items": {
+              "$ref": "#/components/schemas/PortfolioAccountSnapshot"
+            },
+            "type": "array",
+            "title": "Accounts"
+          }
+        },
+        "type": "object",
+        "required": [
+          "as_of",
+          "cost_method",
+          "currency",
+          "account_count",
+          "total_cash",
+          "total_market_value",
+          "total_equity",
+          "realized_pnl",
+          "unrealized_pnl",
+          "fee_total",
+          "tax_total",
+          "fx_stale"
+        ],
+        "title": "PortfolioSnapshotResponse"
       }
     },
     "securitySchemes": {

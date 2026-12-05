@@ -10,6 +10,7 @@ function makeTimeFormatters(locale: string) {
   return {
     axis: new Intl.DateTimeFormat(locale, fields),
     detail: new Intl.DateTimeFormat(locale, { ...fields, timeZoneName: 'short' }),
+    date: new Intl.DateTimeFormat(locale, { year: 'numeric', month: '2-digit', day: '2-digit' }),
   };
 }
 
@@ -33,4 +34,12 @@ export function formatDecisionSignalTime(value: string | null | undefined, langu
   if (!date) return '-';
   const { axis, detail } = TIME_FORMATTERS[language];
   return (showTimeZone ? detail : axis).format(date);
+}
+
+export function formatDecisionSignalDate(value: string | null | undefined, language: UiLanguage): string {
+  const date = parseDecisionSignalDate(value);
+  if (!date) return '-';
+  const literalDate = value?.trim();
+  return literalDate && /^\d{4}-\d{2}-\d{2}$/.test(literalDate)
+    ? literalDate : TIME_FORMATTERS[language].date.format(date);
 }

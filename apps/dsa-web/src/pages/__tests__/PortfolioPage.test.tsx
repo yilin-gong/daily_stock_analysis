@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { decisionSignalsApi } from '../../api/decisionSignals';
 import { earningsCalendarApi } from '../../api/earningsCalendar';
 import { createApiError, createParsedApiError } from '../../api/error';
+import { historyApi } from '../../api/history';
 import { UiLanguageProvider } from '../../contexts/UiLanguageContext';
 import type { DecisionSignalItem } from '../../types/decisionSignals';
 import { UI_LANGUAGE_STORAGE_KEY } from '../../utils/uiLanguage';
@@ -65,6 +66,8 @@ vi.mock('../../api/decisionSignals', () => ({
 vi.mock('../../api/earningsCalendar', () => ({
   earningsCalendarApi: { getSnapshot: vi.fn() },
 }));
+
+vi.mock('../../api/history', () => ({ historyApi: { getMarkdown: vi.fn() } }));
 
 vi.mock('../../api/portfolio', () => ({
   portfolioApi: {
@@ -376,13 +379,13 @@ describe('PortfolioPage FX refresh', () => {
     }
   });
 
-  it('loads current quotes for the same date in snapshot and risk', async () => {
+  it('keeps snapshot and risk requests current when no date was selected', async () => {
     render(<PortfolioPage />);
 
     await waitForInitialLoad();
 
     expect(getSnapshot).toHaveBeenCalledWith({ accountId: undefined, costMethod: 'fifo', includeRealtime: true });
-    expect(getRisk).toHaveBeenCalledWith({ accountId: undefined, asOf: '2026-03-19', costMethod: 'fifo', includeRealtime: true });
+    expect(getRisk).toHaveBeenCalledWith({ accountId: undefined, costMethod: 'fifo', includeRealtime: true });
   });
 
   it('queries earnings only for the selected account’s US holdings', async () => {
@@ -2283,7 +2286,51 @@ describe('PortfolioPage FX refresh', () => {
     });
     const aaplRow = screen.getByText('AAPL').closest('tr');
     expect(aaplRow).not.toBeNull();
-    expect(within(aaplRow as HTMLTableRowElement).getByText('—')).toBeInTheDocument();
+    expect(within(aaplRow as HTMLTableRowElement).getByText('暂无有效信号')).toBeInTheDocument();
+  });
+
+  it('shows each scoped snapshot action, its original holding advice, and distinct history and empty states', async () => {
+    const holdingAdvice = '已持仓可继续观察。若收盘跌破 250 美元，再考虑减仓。';
+    const agentAdvice = '持仓维持原比例，等成交量恢复后再复核。';
+    vi.mocked(historyApi.getMarkdown).mockResolvedValueOnce('# TSLA 来源报告');
+    getSnapshot.mockResolvedValueOnce(makeSnapshot({ positions: [
+      makePosition({ symbol: 'AAPL', market: 'us', decisionSignalState: 'active', holdingAdvice,
+        decisionSignal: makeDecisionSignal({ stockCode: 'AAPL', market: 'us', action: 'watch', decisionProfile: 'balanced' }) }),
+      makePosition({ symbol: 'MSFT', market: 'us', decisionSignalState: 'active',
+        decisionSignal: makeDecisionSignal({ stockCode: 'MSFT', market: 'us', action: 'buy', actionLabel: '观望', metadata: { raw_action: 'watch' } }) }),
+      makePosition({ symbol: 'NVDA', market: 'us', decisionSignalState: 'historical',
+        decisionSignal: makeDecisionSignal({ stockCode: 'NVDA', market: 'us', action: 'reduce', status: 'expired', createdAt: '2026-06-16T17:20:00Z' }) }),
+      makePosition({ symbol: 'AMZN', market: 'us', decisionSignalState: 'none' }),
+      makePosition({ symbol: 'GOOGL', market: 'us', decisionSignalState: 'unavailable' }),
+      makePosition({ symbol: 'TSLA', market: 'us', decisionSignalState: 'active', holdingAdvice: agentAdvice,
+        decisionSignal: makeDecisionSignal({ stockCode: 'TSLA', market: 'us', action: 'hold', sourceType: 'agent', sourceReportId: 23 }) }),
+    ] }));
+
+    render(<PortfolioPage />);
+
+    await screen.findByRole('columnheader', { name: '持仓关联信号' });
+    const row = (symbol: string) => within(screen.getByText(symbol).closest('tr') as HTMLTableRowElement);
+    expect(row('AAPL').getByText('观望')).toBeInTheDocument();
+    expect(row('AAPL').queryByText('减仓', { exact: true })).not.toBeInTheDocument();
+    expect(row('AAPL').getByText('报告信号')).toBeInTheDocument();
+    expect(row('AAPL').getByText(/风格 均衡/)).toBeInTheDocument();
+    fireEvent.click(row('AAPL').getByText('已持仓建议（报告原文）'));
+    expect(row('AAPL').getByText(holdingAdvice)).toBeVisible();
+    expect(row('MSFT').getByText('买入')).toBeInTheDocument();
+    expect(row('MSFT').queryByText('观望')).not.toBeInTheDocument();
+    expect(row('NVDA').getByText('历史信号')).toBeInTheDocument();
+    expect(row('NVDA').getByText('减仓')).toBeInTheDocument();
+    expect(screen.getByText('NVDA').closest('tr')?.querySelector('time')).toHaveAttribute('datetime', '2026-06-16T17:20:00Z');
+    expect(row('AMZN').getByText('暂无有效信号')).toBeInTheDocument();
+    expect(row('GOOGL').getByText('信号暂不可读')).toBeInTheDocument();
+    expect(row('TSLA').getByText('持有')).toBeInTheDocument();
+    expect(row('TSLA').getByText('Agent')).toBeInTheDocument();
+    fireEvent.click(row('TSLA').getByText('已持仓建议（报告原文）'));
+    expect(row('TSLA').getByText(agentAdvice)).toBeVisible();
+    fireEvent.click(row('TSLA').getByRole('button', { name: '查看报告' }));
+    expect(await screen.findByRole('heading', { name: 'TSLA 来源报告' }, { timeout: 8000 })).toBeInTheDocument();
+    expect(historyApi.getMarkdown).toHaveBeenCalledWith(23);
+    expect(getLatestDecisionSignals).not.toHaveBeenCalled();
   });
 
   it('shows a visible partial warning when one latest holding signal lookup fails', async () => {
@@ -2305,6 +2352,9 @@ describe('PortfolioPage FX refresh', () => {
     expect(await screen.findByText('已加载风险')).toBeInTheDocument();
     expect(await screen.findByText('AI 建议降级')).toBeInTheDocument();
     expect(screen.getByText(/latest AAPL failed/)).toBeInTheDocument();
+    const row = within(screen.getByText('AAPL').closest('tr') as HTMLTableRowElement);
+    expect(row.getByText('信号暂不可读')).toBeInTheDocument();
+    expect(row.queryByText('暂无有效信号')).not.toBeInTheDocument();
   });
 
   it('loads each unique holding through the latest endpoint once', async () => {

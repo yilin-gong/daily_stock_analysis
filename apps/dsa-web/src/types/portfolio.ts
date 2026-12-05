@@ -4,6 +4,11 @@ export type PortfolioCostMethod = 'fifo' | 'avg';
 export type PortfolioSide = 'buy' | 'sell';
 export type PortfolioCashDirection = 'in' | 'out';
 export type PortfolioCorporateActionType = 'cash_dividend' | 'split_adjustment';
+export type PortfolioPositionDecisionSignalState = 'active' | 'historical' | 'none' | 'unavailable';
+export type PortfolioPositionDecisionSignal = Pick<DecisionSignalItem,
+  'id' | 'stockCode' | 'market' | 'action' | 'actionLabel' | 'sourceType' | 'sourceReportId' | 'decisionProfile'
+  | 'status' | 'createdAt' | 'expiresAt' | 'reason' | 'riskSummary' | 'watchConditions' | 'horizon'
+>;
 
 export interface PortfolioAccountItem {
   id: number;
@@ -50,6 +55,9 @@ export interface PortfolioPositionItem {
   fxAvailable?: boolean;
   dataQuality?: 'ok' | 'partial' | string;
   limitations?: string[];
+  decisionSignalState?: PortfolioPositionDecisionSignalState;
+  decisionSignal?: PortfolioPositionDecisionSignal | null;
+  holdingAdvice?: string | null;
 }
 
 export interface PortfolioPositionAnalysisRequest {

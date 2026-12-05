@@ -1031,6 +1031,7 @@ class BacktestService:
             ),
             guardrail_reason=raw.get("guardrail_reason") or raw.get("downgrade_reason"),
             align_with_score=True,
+            decision_action_source=raw.get("decision_action_source"),
         )
         return {
             "analysis_history_id": row.analysis_history_id,
