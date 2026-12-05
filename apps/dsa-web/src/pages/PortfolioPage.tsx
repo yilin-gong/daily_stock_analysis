@@ -1,7 +1,6 @@
 import type React from 'react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AlertTriangle, Layers3, ShieldCheck } from 'lucide-react';
-import { Pie, PieChart, ResponsiveContainer, Tooltip, Legend, Cell } from 'recharts';
 import { decisionSignalsApi } from '../api/decisionSignals';
 import { portfolioApi } from '../api/portfolio';
 import type { ParsedApiError } from '../api/error';
@@ -58,7 +57,6 @@ import { areStockCodesEquivalent, normalizeStockCode } from '../utils/stockCode'
 import { parseDecisionSignalDate } from '../utils/decisionSignalTime';
 import { buildDecisionActionLabelMap, getDecisionActionLabel } from '../utils/decisionAction';
 
-const PIE_COLORS = ['#00d4ff', '#00ff88', '#ffaa00', '#ff7a45', '#7f8cff', '#ff4466'];
 const UNCLASSIFIED_SECTOR = 'UNCLASSIFIED';
 const DEFAULT_PAGE_SIZE = 20;
 const PORTFOLIO_SIGNAL_LOOKUP_CONCURRENCY = 6;
@@ -170,10 +168,21 @@ const PORTFOLIO_RISK_DASHBOARD_TEXT = {
     sectorPartialLeader: '已分类行业中权重最高：{sector}',
     sectorPortfolioWeight: '占组合市值 {pct}',
     sectorPortfolioBasis: '组合市值占比',
-    sectorPricesIncomplete: '部分持仓缺少价格，暂无法计算行业权重。',
-    sectorFxIncomplete: '汇率缺失或过期，暂无法计算行业权重。',
     sectorPartialPositionChart: '行业覆盖与个股集中度',
-    sectorCoverageTitle: '行业分类覆盖',
+    concentrationTitle: '组合集中度',
+    concentrationLoading: '正在加载集中度',
+    concentrationSnapshotFailed: '无法读取持仓估值',
+    concentrationRiskFailed: '风险数据未加载',
+    concentrationRetryRisk: '重试风险数据',
+    concentrationEmpty: '当前范围暂无持仓',
+    concentrationIncomplete: '估值覆盖不足，暂无法计算集中度',
+    concentrationValuationCoverage: '已纳入估值 {valued}/{total} 项持仓',
+    concentrationMissingQuotes: '{count} 项持仓缺少报价',
+    concentrationStaleQuotes: '{count} 项持仓使用过期报价',
+    concentrationMissingFx: '部分金额缺少汇率',
+    concentrationStaleFx: '部分金额使用过期汇率',
+    concentrationUnavailable: '集中度数据不可用',
+    concentrationRanking: '按组合市值占比排名，最多显示前六项',
     estimated: '估算',
     partialAssessment: '部分评估',
     partialAvailable: '部分可用',
@@ -242,10 +251,21 @@ const PORTFOLIO_RISK_DASHBOARD_TEXT = {
     sectorPartialLeader: 'Largest classified sector: {sector}',
     sectorPortfolioWeight: '{pct} of portfolio market value',
     sectorPortfolioBasis: 'Share of portfolio market value',
-    sectorPricesIncomplete: 'Missing prices prevent calculation of sector weights.',
-    sectorFxIncomplete: 'Missing or stale FX prevents calculation of sector weights.',
     sectorPartialPositionChart: 'Sector coverage and position concentration',
-    sectorCoverageTitle: 'Sector classification coverage',
+    concentrationTitle: 'Portfolio concentration',
+    concentrationLoading: 'Loading concentration',
+    concentrationSnapshotFailed: 'Holdings valuation could not be loaded',
+    concentrationRiskFailed: 'Risk data could not be loaded',
+    concentrationRetryRisk: 'Retry risk data',
+    concentrationEmpty: 'No holdings in this view',
+    concentrationIncomplete: 'Concentration unavailable because valuation is incomplete',
+    concentrationValuationCoverage: '{valued}/{total} positions included in valuation',
+    concentrationMissingQuotes: 'Missing quotes for {count} positions',
+    concentrationStaleQuotes: 'Stale quotes for {count} positions',
+    concentrationMissingFx: 'Some values lack an exchange rate',
+    concentrationStaleFx: 'Some values use stale exchange rates',
+    concentrationUnavailable: 'Concentration data unavailable',
+    concentrationRanking: 'Up to six entries ranked by share of portfolio market value',
     estimated: 'Estimate',
     partialAssessment: 'Partial assessment',
     partialAvailable: 'Partially available',
@@ -346,10 +366,16 @@ function hasNumberField(value: unknown, field: string): value is Record<string, 
   return typeof value[field] === 'number' && Number.isFinite(value[field]);
 }
 
+function hasMissingFxLimitation(snapshot: PortfolioSnapshotResponse | null): boolean {
+  return snapshot?.limitations?.includes('fx_rates_missing') === true
+    || snapshot?.accounts.some((account) => account.limitations?.includes('fx_rates_missing')) === true;
+}
+
 function hasFreshFxEvidence(snapshot: PortfolioSnapshotResponse | null): boolean {
   return snapshot !== null
     && snapshot.fxStale === false
     && Array.isArray(snapshot.accounts)
+    && !hasMissingFxLimitation(snapshot)
     && snapshot.accounts.every((account) => account.fxStale === false);
 }
 
@@ -394,7 +420,7 @@ function isUnclassifiedSector(sector: string) {
 function getValidSectorRows(risk: PortfolioRiskResponse | null) {
   const rows = risk?.sectorConcentration?.topSectors;
   if (!Array.isArray(rows) || rows.length === 0) return [];
-  // Sector flags, Top1 and pie charts must obey the same ordering/summary
+  // Sector flags, Top1 and rankings must obey the same ordering/summary
   // contract as position concentration, without silently filtering bad rows.
   const valid = rows.every((item, index) => (
     typeof item?.sector === 'string'
@@ -441,7 +467,7 @@ function getDrawdownReason(risk: PortfolioRiskResponse | null, text: RiskDashboa
 
 function hasCompleteSectorCoverage(risk: PortfolioRiskResponse | null) {
   const sectorConcentration = risk?.sectorConcentration;
-  if (!sectorConcentration) return false;
+  if (!sectorConcentration || sectorConcentration.coverageComplete === false) return false;
   if (!Array.isArray(sectorConcentration.topSectors)) return false;
   if (!Array.isArray(sectorConcentration.errors)) return false;
   const coverage = sectorConcentration.coverage || {};
@@ -483,20 +509,24 @@ function getPortfolioRiskAvailability(
 
   const fxQualityAvailable = hasFreshFxEvidence(snapshot);
   const priceCoverageAvailable = hasCompletePositionPriceCoverage(snapshot);
+  const concentrationValuationAvailable = fxQualityAvailable
+    && priceCoverageAvailable
+    && concentration?.coverageComplete !== false;
+  const sectorValuationAvailable = concentrationValuationAvailable && snapshot?.accounts.every(
+    (account) => account.positions.every((position) => position.priceStale !== true),
+  ) === true;
 
   return {
-    concentration: fxQualityAvailable
-      && priceCoverageAvailable
+    concentration: concentrationValuationAvailable
       && hasNumberField(concentration, 'topWeightPct')
       && hasBooleanField(concentration, 'alert')
       && getValidTopPositionRows(risk).length > 0,
-    sectorConcentration: fxQualityAvailable
-      && priceCoverageAvailable
+    sectorConcentration: sectorValuationAvailable
       && hasNumberField(sectorConcentration, 'topWeightPct')
       && hasBooleanField(sectorConcentration, 'alert')
       && hasCompleteSectorCoverage(risk)
       && getClassifiedSectorRows(risk).length > 0,
-    partialSectorLeader: fxQualityAvailable && priceCoverageAvailable
+    partialSectorLeader: sectorValuationAvailable
       && snapshot?.accounts.some((account) => account.positions.length > 0) ? getPartialSectorLeader(risk) : null,
     drawdown: hasNumberField(drawdown, 'currentDrawdownPct')
       && hasNumberField(drawdown, 'maxDrawdownPct')
@@ -818,12 +848,13 @@ const PortfolioPage: React.FC = () => {
     viewKey: string;
     snapshot: PortfolioSnapshotResponse;
     risk: PortfolioRiskResponse | null;
+    riskWarning: string | null;
   } | null>(null);
   const [isLoading, setIsLoading] = useState(false);
   const [fxRefreshing, setFxRefreshing] = useState(false);
   const [fxRefreshFeedback, setFxRefreshFeedback] = useState<FxRefreshFeedback | null>(null);
   const [error, setError] = useState<ParsedApiError | null>(null);
-  const [riskWarning, setRiskWarning] = useState<string | null>(null);
+  const [snapshotFailureViewKey, setSnapshotFailureViewKey] = useState<string | null>(null);
   const [writeWarning, setWriteWarning] = useState<string | null>(null);
   const [portfolioSignalBatch, setPortfolioSignalBatch] = useState<PortfolioSignalBatch | null>(null);
   const [holdingSignalReport, setHoldingSignalReport] = useState<{ recordId: number; stockCode: string } | null>(null);
@@ -894,6 +925,7 @@ const PortfolioPage: React.FC = () => {
   const currentPortfolioData = portfolioData?.viewKey === refreshViewKey ? portfolioData : null;
   const snapshot = currentPortfolioData?.snapshot ?? null;
   const risk = currentPortfolioData?.risk ?? null;
+  const riskWarning = currentPortfolioData?.riskWarning ?? null;
   const hasAccounts = accounts.length > 0;
   const writableAccount = selectedAccount === 'all' ? undefined : accounts.find((item) => item.id === selectedAccount);
   const writableAccountId = writableAccount?.id;
@@ -963,7 +995,6 @@ const PortfolioPage: React.FC = () => {
   ): Promise<boolean> => {
     const isCurrent = () => isActiveRefreshContext(requestedViewKey, requestedRequestId);
     if (!isCurrent()) return false;
-    setRiskWarning(null);
 
     const query = {
       accountId: requestedAccountId,
@@ -982,13 +1013,14 @@ const PortfolioPage: React.FC = () => {
         warning = getParsedApiError(riskErr).message;
       }
       if (!isCurrent()) return false;
-      setPortfolioData({ viewKey: requestedViewKey, snapshot: snapshotData, risk: riskData });
-      setRiskWarning(warning);
+      setPortfolioData({ viewKey: requestedViewKey, snapshot: snapshotData, risk: riskData, riskWarning: warning });
+      setSnapshotFailureViewKey(null);
       setError(null);
       return true;
     } catch (err) {
       if (!isCurrent()) return false;
       setPortfolioData(null);
+      setSnapshotFailureViewKey(requestedViewKey);
       setError(getParsedApiError(err));
       return false;
     }
@@ -1118,9 +1150,10 @@ const PortfolioPage: React.FC = () => {
   const valuation = accountTotals ?? snapshot;
   const missingQuotes = positionRows.filter((row) => !hasUsablePositionQuote(row)).length;
   const historicalQuotes = positionRows.filter((row) => hasUsablePositionQuote(row) && row.priceStale === true).length;
-  const missingFx = positionRows.some((row) => row.fxAvailable === false)
-    || valuation?.limitations?.includes('fx_rates_missing') === true;
-  const staleFx = valuation?.fxStale === true && !missingFx;
+  const missingFx = positionRows.some((row) => row.fxAvailable === false) || hasMissingFxLimitation(snapshot);
+  const staleFx = !missingFx && (
+    snapshot?.fxStale === true || snapshot?.accounts.some((account) => account.fxStale === true) === true
+  );
   const valuedPositions = positionRows.length - missingQuotes
     - positionRows.filter((row) => hasUsablePositionQuote(row) && row.fxAvailable === false).length;
   const valuationPartial = missingQuotes > 0 || missingFx;
@@ -1249,7 +1282,7 @@ const PortfolioPage: React.FC = () => {
     }
   };
 
-  const sectorPieData = useMemo(() => {
+  const sectorWeightRows = useMemo(() => {
     if (!riskAvailability.sectorConcentration) return [];
     return getClassifiedSectorRows(risk)
       .slice(0, 6)
@@ -1260,7 +1293,7 @@ const PortfolioPage: React.FC = () => {
       .filter((item) => item.value > 0);
   }, [risk, riskAvailability.sectorConcentration]);
 
-  const positionFallbackPieData = useMemo(() => {
+  const positionFallbackWeightRows = useMemo(() => {
     if (!riskAvailability.concentration) {
       return [];
     }
@@ -1273,16 +1306,42 @@ const PortfolioPage: React.FC = () => {
       .filter((item) => item.value > 0);
   }, [risk, riskAvailability.concentration]);
 
-  const concentrationPieData = sectorPieData.length > 0 ? sectorPieData : positionFallbackPieData;
-  const concentrationMode = sectorPieData.length > 0 ? 'sector' : 'position';
+  const concentrationMode = sectorWeightRows.length > 0 ? 'sector' : 'position';
+  const concentrationWeightRows = concentrationMode === 'sector' ? sectorWeightRows : positionFallbackWeightRows;
+  const valuationIncomplete = risk?.concentration?.coverageComplete === false
+    || missingQuotes > 0 || historicalQuotes > 0 || missingFx || staleFx;
+  const concentrationReasons = [
+    missingQuotes > 0 ? formatUiText(riskDashboardText.concentrationMissingQuotes, { count: missingQuotes }) : null,
+    historicalQuotes > 0 ? formatUiText(riskDashboardText.concentrationStaleQuotes, { count: historicalQuotes }) : null,
+    missingFx ? riskDashboardText.concentrationMissingFx : null,
+    staleFx ? riskDashboardText.concentrationStaleFx : null,
+  ];
+  let concentrationState: 'loading' | 'snapshotError' | 'empty' | 'riskError' | 'ranking' | 'incomplete' | 'unavailable';
+  if (isLoading || fxRefreshing || (!snapshot && snapshotFailureViewKey !== refreshViewKey)) {
+    concentrationState = 'loading';
+  } else if (!snapshot) {
+    concentrationState = 'snapshotError';
+  } else if (positionRows.length === 0) {
+    concentrationState = 'empty';
+  } else if (!risk) {
+    concentrationState = 'riskError';
+  } else if (concentrationWeightRows.length > 0) {
+    concentrationState = 'ranking';
+  } else {
+    concentrationState = valuationIncomplete ? 'incomplete' : 'unavailable';
+  }
+  const hasConcentrationResult = concentrationState === 'ranking'
+    || concentrationState === 'incomplete'
+    || concentrationState === 'unavailable';
   const sectorBlock = risk?.sectorConcentration;
   const sectorCoverage = sectorBlock?.coverage;
   const classifiedCount = sectorCoverage?.classifiedCount;
   const unclassifiedCount = sectorCoverage?.unclassifiedCount;
   const sectorCoverageTotal = isCount(classifiedCount) && isCount(unclassifiedCount)
     ? classifiedCount + unclassifiedCount : 0;
-  const classifiedMarketValuePct = getSectorClassifiedValuePct(risk);
-  const hasCurrentSectorDiagnostics = classifiedMarketValuePct != null
+  const measuredSectorCoverage = getSectorClassifiedValuePct(risk);
+  const classifiedMarketValuePct = valuationIncomplete ? null : measuredSectorCoverage;
+  const hasCurrentSectorDiagnostics = measuredSectorCoverage != null
     || isCount(sectorCoverage?.unsupportedCount) || isCount(sectorCoverage?.pendingCount);
   const sectorCoverageReasons = [
     { count: sectorCoverage?.unsupportedCount, label: riskDashboardText.sectorUnsupported },
@@ -1294,10 +1353,10 @@ const PortfolioPage: React.FC = () => {
     .filter((source) => typeof source === 'string' && source.trim())
     .map((source) => source.trim().toLowerCase() === 'yfinance' ? 'Yahoo Finance' : source.trim()))];
   const partialSectorLeader = riskAvailability.partialSectorLeader;
-  const concentrationTitle = concentrationMode === 'sector' ? text.sectorConcentration
-    : hasCurrentSectorDiagnostics && sectorCoverageTotal > 0
-      ? positionFallbackPieData.length > 0 ? riskDashboardText.sectorPartialPositionChart : riskDashboardText.sectorCoverageTitle
-      : text.positionConcentrationFallback;
+  const concentrationTitle = concentrationState !== 'ranking' ? riskDashboardText.concentrationTitle
+    : concentrationMode === 'sector' ? text.sectorConcentration
+      : hasCurrentSectorDiagnostics && sectorCoverageTotal > 0
+        ? riskDashboardText.sectorPartialPositionChart : text.positionConcentrationFallback;
   const drawdown = risk?.drawdown;
   const drawdownReason = getDrawdownReason(risk, riskDashboardText);
   const drawdownSampleDates = [drawdown?.firstSnapshotDate, drawdown?.latestSnapshotDate]
@@ -1668,7 +1727,7 @@ const PortfolioPage: React.FC = () => {
       </section>
 
       {error ? <ApiErrorAlert error={error} onDismiss={() => setError(null)} /> : null}
-      {riskWarning ? (
+      {riskWarning && !isLoading && !fxRefreshing ? (
         <InlineAlert
           variant="warning"
           title={text.riskDegraded}
@@ -2017,7 +2076,7 @@ const PortfolioPage: React.FC = () => {
 
         <Card padding="md">
           <h2 className="text-sm font-semibold text-foreground mb-3">{concentrationTitle}</h2>
-          {sectorCoverageTotal > 0 ? (
+          {hasConcentrationResult && sectorCoverageTotal > 0 ? (
             <div className="mb-3 space-y-1 text-xs text-secondary">
               <p>{formatUiText(riskDashboardText.sectorCoverage, {
                 classified: classifiedCount ?? 0, unclassified: unclassifiedCount ?? 0, total: sectorCoverageTotal,
@@ -2027,12 +2086,6 @@ const PortfolioPage: React.FC = () => {
               ) : null}
               {sectorSources.length > 0 ? <p>{formatUiText(riskDashboardText.sectorSources, { sources: sectorSources.join(' · ') })}</p> : null}
               {sectorCoverageReasons.length > 0 ? <p>{sectorCoverageReasons.join(' · ')}</p> : null}
-              {hasCurrentSectorDiagnostics && !riskAvailability.sectorConcentration && !partialSectorLeader ? (
-                <>
-                  {missingQuotes > 0 ? <p>{riskDashboardText.sectorPricesIncomplete}</p> : null}
-                  {missingFx || staleFx ? <p>{riskDashboardText.sectorFxIncomplete}</p> : null}
-                </>
-              ) : null}
               {partialSectorLeader ? (
                 <p className="font-medium text-foreground">
                   {formatUiText(riskDashboardText.sectorPartialLeader, { sector: partialSectorLeader.sector })}
@@ -2041,34 +2094,65 @@ const PortfolioPage: React.FC = () => {
               ) : null}
             </div>
           ) : null}
-          {concentrationPieData.length > 0 ? (
-            <div className="h-64">
-              <ResponsiveContainer width="100%" height="100%">
-                <PieChart>
-                  <Pie data={concentrationPieData} dataKey="value" nameKey="name" cx="50%" cy="50%" outerRadius={90}>
-                    {concentrationPieData.map((entry, index) => (
-                      <Cell key={`cell-${entry.name}`} fill={PIE_COLORS[index % PIE_COLORS.length]} />
-                    ))}
-                  </Pie>
-                  <Tooltip formatter={(value) => `${Number(value).toFixed(2)}%`} />
-                  <Legend />
-                </PieChart>
-              </ResponsiveContainer>
+          {concentrationState === 'ranking' ? (
+            <>
+              <p className="mb-3 text-xs text-secondary">{riskDashboardText.concentrationRanking}</p>
+              <ul className="space-y-3">
+                {concentrationWeightRows.map(({ name, value }) => (
+                  <li key={name}>
+                    <div className="mb-1 flex justify-between gap-3 text-sm">
+                      <span className="min-w-0 break-words text-foreground">{name}</span>
+                      <span className="shrink-0 tabular-nums text-secondary">{formatPct(value)}</span>
+                    </div>
+                    <div className="h-1.5 overflow-hidden rounded-full bg-muted" aria-hidden="true">
+                      <div className="h-full rounded-full bg-primary" style={{ width: `${value}%` }} data-testid="portfolio-weight-bar" />
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            </>
+          ) : null}
+          {concentrationState === 'loading' ? (
+            <p role="status" className="py-4 text-sm text-secondary">{riskDashboardText.concentrationLoading}</p>
+          ) : null}
+          {concentrationState === 'riskError' || concentrationState === 'snapshotError' ? (
+            <div className="space-y-3 py-4">
+              <p className="text-sm font-medium text-foreground">
+                {concentrationState === 'riskError' ? riskDashboardText.concentrationRiskFailed : riskDashboardText.concentrationSnapshotFailed}
+              </p>
+              <button type="button" className="btn-secondary px-3 py-1.5 text-xs" onClick={() => void loadSnapshotAndRisk()}>
+                {concentrationState === 'riskError' ? riskDashboardText.concentrationRetryRisk : text.refreshData}
+              </button>
             </div>
-          ) : (
-            <EmptyState
-              title={text.noConcentrationTitle}
-              description={text.noConcentrationDescription}
-              className="border-none bg-transparent px-4 py-10 shadow-none"
-            />
-          )}
+          ) : null}
+          {concentrationState === 'empty' ? (
+            <p className="py-4 text-sm text-secondary">{riskDashboardText.concentrationEmpty}</p>
+          ) : null}
+          {concentrationState === 'incomplete' ? (
+            <div className="space-y-1 py-4">
+              <p className="text-sm font-medium text-foreground">{riskDashboardText.concentrationIncomplete}</p>
+              <p className="text-xs text-secondary">
+                {formatUiText(riskDashboardText.concentrationValuationCoverage, { valued: valuedPositions, total: positionRows.length })}
+              </p>
+              {concentrationReasons.map((reason) => reason ? <p key={reason} className="text-xs text-secondary">{reason}</p> : null)}
+            </div>
+          ) : null}
+          {concentrationState === 'unavailable' ? (
+            <p className="py-4 text-sm text-secondary">{riskDashboardText.concentrationUnavailable}</p>
+          ) : null}
           <div className="mt-3 text-xs text-secondary space-y-1">
-            <div>{text.displayScope}: {concentrationMode === 'sector' ? text.sectorDimension : text.positionDimensionFallback}</div>
-            <div>{text.sectorAlert}: {riskAvailability.sectorConcentration ? (risk?.sectorConcentration?.alert ? text.yes : text.no) : riskDashboardText.unavailable}</div>
-            {!hasCurrentSectorDiagnostics && !riskAvailability.sectorConcentration && positionRows.some((row) => row.market.toLowerCase() !== 'cn') ? (
+            {concentrationState === 'ranking' ? (
+              <div>{text.displayScope}: {concentrationMode === 'sector' ? text.sectorDimension : text.positionDimensionFallback}</div>
+            ) : null}
+            {hasConcentrationResult ? (
+              <div>{text.sectorAlert}: {riskAvailability.sectorConcentration ? (risk?.sectorConcentration?.alert ? text.yes : text.no) : riskDashboardText.unavailable}</div>
+            ) : null}
+            {concentrationState === 'ranking' && !hasCurrentSectorDiagnostics && concentrationMode === 'position' && positionRows.some((row) => row.market.toLowerCase() !== 'cn') ? (
               <p>{riskDashboardText.nonLocalSector}</p>
             ) : null}
-            <div>{text.topWeight}: {formatPct(concentrationTopWeight)}</div>
+            {hasConcentrationResult ? (
+              <div>{text.topWeight}: {formatPct(concentrationTopWeight)}</div>
+            ) : null}
           </div>
         </Card>
       </section>

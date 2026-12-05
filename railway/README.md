@@ -10,6 +10,8 @@ VITE_DSA_DEFAULT_MARKET=us npm --prefix apps/dsa-web run build
 python3 railway/package_release.py /tmp/dsa-railway-release
 ```
 
+升级已上线的服务时，可在打包命令后添加 `--previous-release /path/to/previous-release`，让已打开的标签页在更新后仍能加载之前版本的页面组件。参数可重复，每个目录只保留该版本自身带哈希的资源。新页面始终使用本次构建的入口和版本信息。
+
 使用 Railway CLI 从发布目录部署，指定既有项目、环境和服务。
 
 ```sh

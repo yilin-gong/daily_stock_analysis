@@ -3867,7 +3867,7 @@ _FIELD_DEFINITIONS: Dict[str, Dict[str, Any]] = {
     },
     "BACKTEST_MIN_AGE_DAYS": {
         "title": "Backtest Min Age Days",
-        "description": "Only evaluate analysis records older than this threshold.",
+        "description": "Minimum report age in calendar days for automatic backtests and manual non-US backtests. Manual US runs use completed trading sessions unless a minimum age is specified.",
         "category": "backtest",
         "data_type": "integer",
         "ui_control": "number",

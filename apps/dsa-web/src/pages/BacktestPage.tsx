@@ -38,6 +38,8 @@ type BacktestFilters = {
   analysisDateTo?: string;
   analysisPhase?: BacktestPhaseFilter;
 };
+type BacktestRunMode = 'standard' | 'nextDay';
+type BacktestInputIssue = 'invalidEvalWindow' | 'invalidDate' | 'invalidDateRange';
 
 // ============ Helpers ============
 
@@ -64,17 +66,15 @@ function normalizeBacktestCode(value: string): string | undefined {
 }
 
 function parseEvalWindowDays(value: string): number | undefined {
-  const trimmed = value.trim();
-  if (!trimmed) {
-    return undefined;
-  }
+  const days = Number(value);
+  return Number.isInteger(days) && days >= 1 && days <= 120 ? days : undefined;
+}
 
-  const parsed = parseInt(trimmed, 10);
-  if (Number.isNaN(parsed) || parsed < 1) {
-    return undefined;
-  }
-
-  return parsed;
+function isValidDateInput(value: string): boolean {
+  if (!value) return true;
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value) || value.startsWith('0000-')) return false;
+  const date = new Date(value);
+  return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === value;
 }
 
 function labelFromMap(value: string | null | undefined, labels: Record<string, string>): string {
@@ -196,6 +196,7 @@ const PerformanceCard: React.FC<{ metrics: PerformanceMetrics; title: string; la
     <Card variant="gradient" padding="md" className="animate-fade-in">
       <div className="mb-3">
         <span className="label-uppercase">{title}</span>
+        <span className="ml-2 text-xs text-muted-text">{formatUiText(text.dayWindow, { days: metrics.evalWindowDays })}</span>
       </div>
       <MetricRow label={text.directionAccuracy} value={pct(metrics.directionAccuracyPct)} accent />
       <MetricRow label={text.winRate} value={pct(metrics.winRatePct)} accent />
@@ -233,17 +234,30 @@ const PerformanceCard: React.FC<{ metrics: PerformanceMetrics; title: string; la
 
 const RunSummary: React.FC<{ data: BacktestRunResponse; language: UiLanguage }> = ({ data, language }) => {
   const text = BACKTEST_TEXT[language];
+  const { waitingForTradingDays, unusableAnchorOrCalendar } = data;
+  const hasDailyBarClassification = waitingForTradingDays != null || unusableAnchorOrCalendar != null;
+  const reason = data.diagnostics?.emptyReason;
+  const message = reason && Object.hasOwn(text.runReasons, reason)
+    && (reason !== 'insufficient_daily_data' || hasDailyBarClassification)
+    ? text.runReasons[reason]
+    : data.message;
   return (
-  <div className="backtest-summary animate-fade-in">
+  <div className="backtest-summary animate-fade-in" role="status">
     <span className="label">{text.processed} <span className="value">{data.processed}</span></span>
     <span className="label">{text.saved} <span className="value primary">{data.saved}</span></span>
     <span className="label">{text.completed} <span className="value success">{data.completed}</span></span>
-    <span className="label">{text.insufficient} <span className="value warning">{data.insufficient}</span></span>
+    <span className="label">{hasDailyBarClassification ? text.missingDailyBars : text.insufficient} <span className="value warning">{data.insufficient}</span></span>
+    {waitingForTradingDays != null && waitingForTradingDays > 0 && (
+      <span className="label">{text.waitingForSessions} <span className="value warning">{waitingForTradingDays}</span></span>
+    )}
+    {unusableAnchorOrCalendar != null && unusableAnchorOrCalendar > 0 && (
+      <span className="label">{text.unusableAnchorOrCalendar} <span className="value warning">{unusableAnchorOrCalendar}</span></span>
+    )}
     {data.errors > 0 && (
       <span className="label">{text.errors} <span className="value danger">{data.errors}</span></span>
     )}
-    {data.message && (
-      <span className="label message">{data.message}</span>
+    {message && (
+      <span className="label message">{message}</span>
     )}
   </div>
   );
@@ -269,10 +283,18 @@ const BacktestPage: React.FC = () => {
   const [phaseFilter, setPhaseFilter] = useState<BacktestPhaseFilter>('all');
   const [evalDays, setEvalDays] = useState('');
   const [forceRerun, setForceRerun] = useState(false);
-  const [isRunning, setIsRunning] = useState(false);
+  const [runningMode, setRunningMode] = useState<BacktestRunMode | null>(null);
+  const [inputIssue, setInputIssue] = useState<BacktestInputIssue | null>(null);
   const [runResult, setRunResult] = useState<BacktestRunResponse | null>(null);
   const [runError, setRunError] = useState<ParsedApiError | null>(null);
   const [appliedFilters, setAppliedFilters] = useState<BacktestFilters>({});
+  const runInFlight = useRef(false);
+  const lastRunFilters = useRef<BacktestFilters>({});
+  const mounted = useRef(false);
+  const evalWindowInput = useRef<HTMLInputElement>(null);
+  const startDateInput = useRef<HTMLInputElement>(null);
+  const endDateInput = useRef<HTMLInputElement>(null);
+  const isRunning = runningMode !== null;
 
   // Results state
   const [results, setResults] = useState<BacktestResultItem[]>([]);
@@ -296,6 +318,20 @@ const BacktestPage: React.FC = () => {
     analysisDateTo: analysisDateTo || undefined,
     analysisPhase: phaseFilter === 'all' ? undefined : phaseFilter,
   };
+  const phaseLabelForFilter = phaseFilterOptions.find((option) => option.value === appliedFilters.analysisPhase)?.label;
+  const hasDateOrPhaseFilter = Boolean(appliedFilters.analysisDateFrom || appliedFilters.analysisDateTo || appliedFilters.analysisPhase);
+  const windowLabel = appliedFilters.evalWindowDays
+    ? formatUiText(text.dayWindow, { days: appliedFilters.evalWindowDays })
+    : hasDateOrPhaseFilter ? text.inferredWindow : text.allWindows;
+  const filterDescription = [
+    appliedFilters.code ? formatUiText(text.filteredStock, { code: appliedFilters.code }) : text.allStocks,
+    windowLabel,
+    phaseLabelForFilter,
+    appliedFilters.analysisDateFrom && formatUiText(text.fromDate, { date: appliedFilters.analysisDateFrom }),
+    appliedFilters.analysisDateTo && formatUiText(text.toDate, { date: appliedFilters.analysisDateTo }),
+  ].filter(Boolean).join(' · ');
+  const hasAppliedFilters = Object.values(appliedFilters).some(Boolean);
+  const invalidDates = inputIssue === 'invalidDate' || inputIssue === 'invalidDateRange';
 
   const fetchResults = useCallback(async (filters: BacktestFilters, page = 1) => {
     const requestId = ++resultsRequestRef.current;
@@ -323,7 +359,7 @@ const BacktestPage: React.FC = () => {
       backtestApi.getOverallPerformance(filters),
       code ? backtestApi.getStockPerformance(code, filters) : Promise.resolve(null),
     ]);
-    if (requestId !== performanceRequestRef.current) return null;
+    if (requestId !== performanceRequestRef.current) return;
 
     const summary = overall.status === 'fulfilled' ? overall.value : null;
     setOverallPerf(summary);
@@ -331,21 +367,14 @@ const BacktestPage: React.FC = () => {
     const failure = [overall, stock].find((result) => result.status === 'rejected');
     if (failure) setPerformanceError(getParsedApiError(failure.reason));
     setIsLoadingPerf(false);
-    return summary;
   }, []);
 
   useEffect(() => {
-    const initialResultsRequest = resultsRequestRef.current;
-    void fetchPerformance({}).then((summary) => {
-      if (initialResultsRequest !== resultsRequestRef.current) return;
-      const filters = { evalWindowDays: summary?.evalWindowDays };
-      if (filters.evalWindowDays) {
-        setEvalDays((current) => current || String(filters.evalWindowDays));
-      }
-      setAppliedFilters(filters);
-      void fetchResults(filters);
-    });
+    mounted.current = true;
+    void fetchResults({});
+    void fetchPerformance({});
     return () => {
+      mounted.current = false;
       resultsRequestRef.current += 1;
       performanceRequestRef.current += 1;
     };
@@ -357,41 +386,77 @@ const BacktestPage: React.FC = () => {
     void fetchPerformance(filters);
   };
 
-  // Run backtest
-  const handleRun = async () => {
-    setIsRunning(true);
+  const validateInput = (useDraftWindow: boolean): boolean => {
+    if (!isValidDateInput(analysisDateFrom) || !isValidDateInput(analysisDateTo)
+      || startDateInput.current?.validity.badInput || endDateInput.current?.validity.badInput) {
+      setInputIssue('invalidDate');
+      return false;
+    }
+    if (analysisDateFrom && analysisDateTo && analysisDateFrom > analysisDateTo) {
+      setInputIssue('invalidDateRange');
+      return false;
+    }
+    if (useDraftWindow && ((evalDays.trim() && draftFilters.evalWindowDays == null)
+      || evalWindowInput.current?.validity.badInput)) {
+      setInputIssue('invalidEvalWindow');
+      return false;
+    }
+    setInputIssue(null);
+    return true;
+  };
+
+  const handleRun = async (mode: BacktestRunMode) => {
+    if (runInFlight.current || !validateInput(mode === 'standard')) return;
+    runInFlight.current = true;
+    setRunningMode(mode);
     setRunResult(null);
     setRunError(null);
     try {
       const { analysisPhase, ...runFilters } = draftFilters;
+      const evalWindowDays = mode === 'nextDay' ? 1 : runFilters.evalWindowDays;
+      const force = mode === 'standard' && forceRerun;
+      lastRunFilters.current = { ...runFilters, evalWindowDays, analysisPhase };
       const response = await backtestApi.run({
         ...runFilters,
-        force: forceRerun || undefined,
-        minAgeDays: forceRerun ? 0 : undefined,
+        evalWindowDays,
+        ...(force ? { force: true, minAgeDays: 0 } : {}),
       });
+      if (!mounted.current) return;
       setRunResult(response);
-      const effectiveEvalWindowDays =
-        response.appliedEvalWindowDays
-        ?? runFilters.evalWindowDays
-        ?? overallPerf?.evalWindowDays;
+      const effectiveEvalWindowDays = response.appliedEvalWindowDays ?? evalWindowDays;
       if (effectiveEvalWindowDays != null) {
         setEvalDays(String(effectiveEvalWindowDays));
       }
       applyFilters({ ...runFilters, evalWindowDays: effectiveEvalWindowDays, analysisPhase });
     } catch (err) {
-      setRunError(getParsedApiError(err));
+      if (!mounted.current) return;
+      const error = getParsedApiError(err);
+      setRunError(error.category === 'upstream_timeout' || error.status === 504
+        ? { ...error, category: 'upstream_timeout', title: text.timedOutRunTitle, message: text.timedOutRun }
+        : error);
     } finally {
-      setIsRunning(false);
+      runInFlight.current = false;
+      if (mounted.current) setRunningMode(null);
     }
   };
 
   const handleFilter = () => {
+    if (runInFlight.current || !validateInput(true)) return;
+    setRunResult(null);
+    setRunError(null);
     applyFilters(draftFilters);
   };
 
-  const handleShowNextDay = () => {
-    setEvalDays('1');
-    applyFilters({ ...draftFilters, evalWindowDays: 1 });
+  const clearFilters = () => {
+    setCodeFilter('');
+    setAnalysisDateFrom('');
+    setAnalysisDateTo('');
+    setEvalDays('');
+    setPhaseFilter('all');
+    setInputIssue(null);
+    setRunResult(null);
+    setRunError(null);
+    applyFilters({});
   };
 
   const totalPages = Math.ceil(totalResults / PAGE_SIZE);
@@ -406,6 +471,7 @@ const BacktestPage: React.FC = () => {
         <h1 className="mb-3 text-xl font-semibold text-foreground">{t('layout.route.backtest.title')}</h1>
         <form
           className="grid max-w-5xl grid-cols-2 gap-2 sm:flex sm:flex-wrap sm:items-end"
+          noValidate
           onSubmit={(event) => {
             event.preventDefault();
             if (!isLoadingResults && !isRunning) handleFilter();
@@ -425,21 +491,25 @@ const BacktestPage: React.FC = () => {
           <label className="grid min-w-0 gap-1 sm:w-24">
             <span className="text-xs text-secondary-text">{text.evalWindow}</span>
             <input
+              ref={evalWindowInput}
               type="number"
               min={1}
               max={120}
               value={evalDays}
-              onChange={(e) => setEvalDays(e.target.value)}
-              placeholder="10"
+              onChange={(e) => { setEvalDays(e.target.value); setInputIssue(null); }}
+              placeholder={text.evalWindowDefault}
+              aria-invalid={inputIssue === 'invalidEvalWindow'}
+              aria-describedby={inputIssue === 'invalidEvalWindow' ? 'backtest-input-error' : undefined}
               disabled={isRunning}
               className={`${BACKTEST_COMPACT_INPUT_CLASS} min-h-11 w-full text-center tabular-nums`}
             />
           </label>
           <label className="grid min-w-0 gap-1 sm:w-28">
-            <span className="text-xs text-secondary-text">{text.phase}</span>
+            <span className="text-xs text-secondary-text">{text.resultPhase}</span>
             <select
               value={phaseFilter}
               onChange={(e) => setPhaseFilter(e.target.value as BacktestPhaseFilter)}
+              aria-describedby={phaseFilter !== 'all' ? 'backtest-phase-hint' : undefined}
               disabled={isRunning}
               className={`${BACKTEST_COMPACT_INPUT_CLASS} min-h-11 w-full`}
             >
@@ -451,10 +521,13 @@ const BacktestPage: React.FC = () => {
           <label className="grid min-w-0 gap-1 sm:w-40">
             <span className="text-xs text-secondary-text">{text.startDate}</span>
             <input
+              ref={startDateInput}
               type="date"
               aria-label={text.startDateAria}
               value={analysisDateFrom}
-              onChange={(e) => setAnalysisDateFrom(e.target.value)}
+              onChange={(e) => { setAnalysisDateFrom(e.target.value); setInputIssue(null); }}
+              aria-invalid={invalidDates}
+              aria-describedby={invalidDates ? 'backtest-input-error' : undefined}
               disabled={isRunning}
               className={`${BACKTEST_COMPACT_INPUT_CLASS} min-h-11 w-full min-w-0 text-center tabular-nums`}
             />
@@ -462,29 +535,32 @@ const BacktestPage: React.FC = () => {
           <label className="grid min-w-0 gap-1 sm:w-40">
             <span className="text-xs text-secondary-text">{text.endDate}</span>
             <input
+              ref={endDateInput}
               type="date"
               aria-label={text.endDateAria}
               value={analysisDateTo}
-              onChange={(e) => setAnalysisDateTo(e.target.value)}
+              onChange={(e) => { setAnalysisDateTo(e.target.value); setInputIssue(null); }}
+              aria-invalid={invalidDates}
+              aria-describedby={invalidDates ? 'backtest-input-error' : undefined}
               disabled={isRunning}
               className={`${BACKTEST_COMPACT_INPUT_CLASS} min-h-11 w-full min-w-0 text-center tabular-nums`}
             />
           </label>
           <button
             type="button"
-            onClick={handleShowNextDay}
-            disabled={isLoadingResults || isLoadingPerf || isRunning}
-            aria-pressed={isNextDayValidation}
+            onClick={() => void handleRun('nextDay')}
+            disabled={isRunning}
             className={`backtest-force-btn min-h-11 justify-center ${isNextDayValidation ? 'active' : ''}`}
           >
             <span className="dot" />
-            {text.oneDayValidation}
+            {runningMode === 'nextDay' ? text.runningNextDay : text.oneDayValidation}
           </button>
           <button
             type="button"
             onClick={() => setForceRerun(!forceRerun)}
             disabled={isRunning}
             aria-pressed={forceRerun}
+            aria-describedby={forceRerun ? 'backtest-force-hint' : undefined}
             className={`backtest-force-btn min-h-11 justify-center ${forceRerun ? 'active' : ''}`}
           >
             <span className="dot" />
@@ -499,11 +575,11 @@ const BacktestPage: React.FC = () => {
           </button>
           <button
             type="button"
-            onClick={handleRun}
+            onClick={() => void handleRun('standard')}
             disabled={isRunning}
             className="btn-primary flex min-h-11 items-center justify-center gap-1.5 whitespace-nowrap"
           >
-            {isRunning ? (
+            {runningMode === 'standard' ? (
               <>
                 <svg className="w-3.5 h-3.5 animate-spin" fill="none" viewBox="0 0 24 24">
                   <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
@@ -516,19 +592,32 @@ const BacktestPage: React.FC = () => {
             )}
           </button>
         </form>
+        {inputIssue && (
+          <p id="backtest-input-error" role="alert" className="mt-2 text-sm text-danger">{text[inputIssue]}</p>
+        )}
         {runResult && (
           <div className="mt-2 max-w-4xl">
             <RunSummary data={runResult} language={language} />
           </div>
         )}
         {runError && (
-          <ApiErrorAlert error={runError} className="mt-2 max-w-4xl" />
+          <ApiErrorAlert
+            error={runError}
+            className="mt-2 max-w-4xl"
+            actionLabel={runError.category === 'upstream_timeout' ? text.refreshResults : undefined}
+            onAction={runError.category === 'upstream_timeout' ? () => applyFilters(lastRunFilters.current) : undefined}
+          />
         )}
         <p className="mt-2 text-xs text-muted-text">
           {isNextDayValidation
             ? text.oneDayModeDescription
             : text.windowModeDescription}
         </p>
+        {phaseFilter !== 'all' && <p id="backtest-phase-hint" className="mt-1 text-xs text-muted-text">{text.resultPhaseDescription}</p>}
+        {hasDateOrPhaseFilter && !appliedFilters.evalWindowDays && (
+          <p className="mt-1 text-xs text-muted-text">{text.inferredWindowHint}</p>
+        )}
+        {forceRerun && <p id="backtest-force-hint" className="mt-1 text-xs text-muted-text">{text.forceHint}</p>}
         <details className="mt-2 text-xs text-muted-text">
           <summary className="w-fit cursor-pointer">{text.fillRulesLabel}</summary>
           <p className="mt-1">{text.fillRules}</p>
@@ -547,8 +636,9 @@ const BacktestPage: React.FC = () => {
             />
           ) : null}
           {isLoadingPerf ? (
-            <div className="flex items-center justify-center py-8">
-              <div className="backtest-spinner sm" />
+            <div className="flex items-center justify-center gap-2 py-8" role="status">
+              <div className="backtest-spinner sm" aria-hidden="true" />
+              <span className="text-sm text-secondary-text">{text.loadingMetrics}</span>
             </div>
           ) : overallPerf ? (
             <PerformanceCard metrics={overallPerf} title={text.overallPerformance} language={language} />
@@ -562,6 +652,9 @@ const BacktestPage: React.FC = () => {
 
           {!isLoadingPerf && stockPerf && (
             <PerformanceCard metrics={stockPerf} title={stockPerf.code || appliedFilters.code || text.stock} language={language} />
+          )}
+          {!isLoadingPerf && overallPerf && appliedFilters.code && !stockPerf && !performanceError && (
+            <p className="text-sm text-secondary-text">{formatUiText(text.stockNoMetrics, { code: appliedFilters.code })}</p>
           )}
         </div>
 
@@ -580,9 +673,16 @@ const BacktestPage: React.FC = () => {
             />
           ) : results.length === 0 ? (
             <EmptyState
-              title={text.noResultsTitle}
-              description={text.noResultsDescription}
+              title={hasAppliedFilters ? text.filteredResultsEmptyTitle : text.noResultsTitle}
+              description={hasAppliedFilters
+                ? formatUiText(text.filteredResultsEmptyDescription, { filters: filterDescription })
+                : text.noResultsDescription}
               className="backtest-empty-state border-dashed"
+              action={hasAppliedFilters && (
+                <button type="button" className="btn-secondary min-h-11" onClick={clearFilters} disabled={isRunning}>
+                  {text.clearFilters}
+                </button>
+              )}
               icon={(
                 <svg className="h-6 w-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2" />
@@ -595,11 +695,7 @@ const BacktestPage: React.FC = () => {
                 <div className="backtest-table-toolbar-meta">
                   <span id="backtest-results-title" className="label-uppercase">{isNextDayValidation ? text.nextDayValidation : text.resultSet}</span>
                   <span className="text-xs text-secondary-text">
-                    {appliedFilters.code ? formatUiText(text.filteredStock, { code: appliedFilters.code }) : text.allStocks}
-                    {appliedFilters.evalWindowDays ? ` · ${formatUiText(text.dayWindow, { days: appliedFilters.evalWindowDays })}` : ''}
-                    {appliedFilters.analysisPhase ? ` · ${phaseFilterOptions.find((item) => item.value === appliedFilters.analysisPhase)?.label ?? appliedFilters.analysisPhase}` : ''}
-                    {appliedFilters.analysisDateFrom ? ` · ${formatUiText(text.fromDate, { date: appliedFilters.analysisDateFrom })}` : ''}
-                    {appliedFilters.analysisDateTo ? ` · ${formatUiText(text.toDate, { date: appliedFilters.analysisDateTo })}` : ''}
+                    {filterDescription}
                   </span>
                 </div>
                 <span className="backtest-table-scroll-hint">{text.scrollHint}</span>
@@ -635,7 +731,7 @@ const BacktestPage: React.FC = () => {
 
                       return (
                         <tr
-                          key={row.analysisHistoryId}
+                          key={`${row.analysisHistoryId}:${row.evalWindowDays}:${row.engineVersion}`}
                           className="backtest-table-row"
                         >
                           <td className="backtest-table-cell backtest-table-code">
@@ -644,7 +740,12 @@ const BacktestPage: React.FC = () => {
                               <span className="text-xs text-muted-text">{row.stockName || '--'}</span>
                             </div>
                           </td>
-                          <td className="backtest-table-cell text-secondary-text">{row.analysisDate || '--'}</td>
+                          <td className="backtest-table-cell text-secondary-text">
+                            {row.analysisDate || '--'}
+                            {!appliedFilters.evalWindowDays && (
+                              <span className="block text-xs text-muted-text">{formatUiText(text.dayWindow, { days: row.evalWindowDays })}</span>
+                            )}
+                          </td>
                           <td className="backtest-table-cell text-secondary-text">{phaseLabel(row, language)}</td>
                           <td className="backtest-table-cell max-w-[220px] text-foreground">
                             {predictionParts.length ? (

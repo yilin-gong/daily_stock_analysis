@@ -39,6 +39,10 @@ class UsSignalOutcomePrices:
         self._allow_refill = allow_refill
         self._daily: dict[tuple[str, date, date], dict[date, DailyCloseBar]] = {}
 
+    @property
+    def calendar_available(self) -> bool:
+        return self._through is not None
+
     def expected_dates(self, anchor: date, days: int) -> tuple[tuple[date, ...], str | None]:
         if self._through is None:
             return (), "trading_calendar_unavailable"

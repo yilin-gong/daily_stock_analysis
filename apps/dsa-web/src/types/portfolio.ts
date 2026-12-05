@@ -197,6 +197,7 @@ export interface PortfolioRiskResponse {
     topPositions: PortfolioConcentrationItem[];
   };
   sectorConcentration: {
+    coverageComplete?: boolean;
     totalMarketValue: number;
     topWeightPct: number;
     alert: boolean;

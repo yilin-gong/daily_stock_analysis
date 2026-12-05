@@ -289,6 +289,36 @@ def test_frontend_index_responses_are_not_cacheable(tmp_path: Path) -> None:
         assert response.headers["expires"] == "0"
 
 
+def test_frontend_build_probe_serves_fresh_json_and_a_real_missing_status(tmp_path: Path) -> None:
+    from api.app import create_app
+
+    static_dir = tmp_path / "static"
+    _write_index(static_dir, "<html>frontend</html>")
+    client = TestClient(create_app(static_dir=static_dir))
+
+    missing = client.get("/build-info.json")
+    assert missing.status_code == 404
+    assert "no-store" in missing.headers["cache-control"]
+    assert missing.content == b""
+
+    build_info = {"schemaVersion": 1, "revision": "new", "buildTime": "2026-12-04T21:00:00Z"}
+    (static_dir / "build-info.json").write_text(json.dumps(build_info), encoding="utf-8")
+    response = client.get("/build-info.json")
+    head = client.head("/build-info.json")
+
+    assert response.status_code == head.status_code == 200
+    assert response.json() == build_info
+    assert head.content == b""
+    for probe in (response, head):
+        assert probe.headers["content-type"] == "application/json"
+        assert "no-store" in probe.headers["cache-control"]
+
+    no_chunk = client.head("/assets/BacktestPage-Abc123_DE.js")
+    assert no_chunk.status_code == 404
+    assert no_chunk.headers["cache-control"] == "no-store"
+    assert no_chunk.content == b""
+
+
 def _write_stock_index(path: Path, name: str = "平安银行", size: int = 1) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(

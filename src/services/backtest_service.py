@@ -5,8 +5,10 @@ from __future__ import annotations
 
 import json
 import logging
+from collections import Counter
+from contextlib import closing
 from datetime import date, datetime, timedelta
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, Iterator, List, Optional, Tuple
 
 from sqlalchemy import and_, select
 from sqlalchemy.orm import Session
@@ -31,10 +33,19 @@ from src.services.stock_code_utils import (
 from src.services.stock_list_parser import AnalysisTarget
 from src.services.stock_daily_start_resolver import resolve_stock_daily_start
 from src.services.stock_daily_window_resolver import resolve_stock_daily_window
-from src.storage import BacktestResult, BacktestSummary, DatabaseManager
+from src.storage import AnalysisHistory, BacktestResult, BacktestSummary, DatabaseManager
 from src.utils.data_processing import parse_json_field
 
 logger = logging.getLogger(__name__)
+
+_PHASE_SUMMARY_LIMIT_MESSAGE = (
+    "Phase-filtered summary candidate set matches too many rows; "
+    "narrow the analysis date range, stock code, or evaluation window."
+)
+_PHASE_RESULTS_LIMIT_MESSAGE = (
+    "Phase-filtered results match too many rows; "
+    "narrow the analysis date range, stock code, or evaluation window."
+)
 
 
 def _selected_version(config, requested: Optional[str] = None) -> str:
@@ -81,8 +92,11 @@ class BacktestService:
             or eval_window_days <= 0
         ):
             raise ValueError("eval_window_days must be a positive integer")
-        if min_age_days is None:
+        default_age = min_age_days is None
+        if default_age:
             min_age_days = getattr(config, "backtest_min_age_days", 14)
+        min_age_days = int(min_age_days)
+        request_time = datetime.now()
 
         engine_version = _selected_version(config)
         neutral_band_pct = float(getattr(config, "backtest_neutral_band_pct", 2.0))
@@ -94,9 +108,11 @@ class BacktestService:
         )
 
         limit_int = int(limit)
-        candidates = self._get_run_candidates(
+        candidates = self._iter_run_candidates(
             code=query_code,
-            min_age_days=int(min_age_days),
+            min_age_days=min_age_days,
+            include_recent_us=default_age,
+            as_of=request_time,
             limit=limit_int,
             eval_window_days=int(eval_window_days),
             engine_version=str(engine_version),
@@ -108,17 +124,19 @@ class BacktestService:
         processed = 0
         completed = 0
         insufficient = 0
+        waiting_for_trading_days = 0
+        unusable_anchor_or_calendar = 0
         errors = 0
-        touched_codes: set[str] = set()
+        reason_counts: Counter[str] = Counter()
         us_sessions: Optional[UsSignalOutcomePrices] = None
+        refill_attempts: set[tuple[str, date]] = set()
 
         results_to_save: List[BacktestResult] = []
 
         for analysis in candidates:
+            if len(results_to_save) >= limit_int:
+                break
             processed += 1
-            normalized_code = self._normalize_summary_code(analysis.code)
-            if normalized_code:
-                touched_codes.add(normalized_code)
 
             try:
                 analysis_date = self._resolve_analysis_date(analysis)
@@ -152,16 +170,25 @@ class BacktestService:
                 expected_forward_dates = None
                 if daily_identity is not None and daily_identity.market == "us":
                     local_start_date = expected_start_date
-                    if expected_start_date is not None:
-                        if us_sessions is None:
-                            us_sessions = UsSignalOutcomePrices()
-                        sessions, reason = us_sessions.expected_dates(expected_start_date, eval_window_days)
-                        if reason:
-                            # No price provider can complete a window the calendar
-                            # cannot verify or that has yet to close.
-                            expected_start_date = local_start_date = None
-                        else:
-                            expected_forward_dates = sessions[1:]
+                    if us_sessions is None:
+                        us_sessions = UsSignalOutcomePrices(allow_refill=False)
+                    if expected_start_date is None:
+                        reason = start_resolution.failure_reason or "unresolvable_expected_start_date"
+                        if not us_sessions.calendar_available:
+                            reason = "trading_calendar_unavailable"
+                        reason_counts[reason] += 1
+                        unusable_anchor_or_calendar += 1
+                        continue
+                    sessions, reason = us_sessions.expected_dates(expected_start_date, eval_window_days)
+                    if reason == "window_not_due":
+                        reason_counts[reason] += 1
+                        waiting_for_trading_days += 1
+                        continue
+                    if reason:
+                        reason_counts[reason] += 1
+                        unusable_anchor_or_calendar += 1
+                        continue
+                    expected_forward_dates = sessions[1:]
                 daily_window = None
                 if local_start_date is not None:
                     daily_window = resolve_stock_daily_window(
@@ -180,21 +207,25 @@ class BacktestService:
                         or len(daily_window.forward_bars) < int(eval_window_days)
                     )
                 ):
-                    self._try_fill_daily_data(
-                        code=daily_identity.refill_code,
-                        analysis_date=expected_start_date,
-                        eval_window_days=eval_window_days,
-                    )
-                    daily_window = resolve_stock_daily_window(
-                        stock_repo=self.stock_repo,
-                        code_candidates=daily_code_candidates,
-                        expected_start_date=expected_start_date,
-                        eval_window_days=int(eval_window_days),
-                        expected_forward_dates=expected_forward_dates,
-                    )
+                    refill_key = (daily_identity.refill_code, expected_start_date)
+                    if refill_key not in refill_attempts:
+                        refill_attempts.add(refill_key)
+                        self._try_fill_daily_data(
+                            code=daily_identity.refill_code,
+                            analysis_date=expected_start_date,
+                            eval_window_days=eval_window_days,
+                        )
+                        daily_window = resolve_stock_daily_window(
+                            stock_repo=self.stock_repo,
+                            code_candidates=daily_code_candidates,
+                            expected_start_date=expected_start_date,
+                            eval_window_days=int(eval_window_days),
+                            expected_forward_dates=expected_forward_dates,
+                        )
 
                 if daily_window is None:
                     insufficient += 1
+                    reason_counts["missing_daily_bars"] += 1
                     results_to_save.append(
                         BacktestResult(
                             analysis_history_id=analysis.id,
@@ -222,6 +253,7 @@ class BacktestService:
                 status = evaluation.get("eval_status")
                 if status == "insufficient_data":
                     insufficient += 1
+                    reason_counts["missing_daily_bars"] += 1
                 elif status == "completed":
                     completed += 1
                 else:
@@ -277,9 +309,10 @@ class BacktestService:
                 )
 
         def update_summaries(session: Session) -> None:
+            touched_codes = {self._normalize_summary_code(result.code) for result in results_to_save}
             self._recompute_summaries(
                 session=session,
-                touched_codes=sorted(touched_codes),
+                touched_codes=sorted(code for code in touched_codes if code),
                 eval_window_days=int(eval_window_days),
                 engine_version=str(engine_version),
             )
@@ -292,16 +325,20 @@ class BacktestService:
         if not force and has_analysis_date_filter:
             aligned_existing_result_dates = self.repo.align_existing_result_dates(
                 code=query_code,
-                min_age_days=int(min_age_days),
+                min_age_days=min_age_days,
                 eval_window_days=int(eval_window_days),
                 engine_version=str(engine_version),
                 analysis_date_from=analysis_date_from,
                 analysis_date_to=analysis_date_to,
+                include_recent_us=default_age,
+                as_of=request_time,
             )
         if not force and processed == 0:
             has_matching_analysis = self._has_matching_analysis_for_run(
                 code=query_code,
-                min_age_days=int(min_age_days),
+                min_age_days=min_age_days,
+                include_recent_us=default_age,
+                as_of=request_time,
                 eval_window_days=int(eval_window_days),
                 engine_version=str(engine_version),
                 analysis_date_from=analysis_date_from,
@@ -311,7 +348,8 @@ class BacktestService:
         diagnostics = self._build_run_diagnostics(
             code=diagnostic_code,
             eval_window_days=int(eval_window_days),
-            min_age_days=int(min_age_days),
+            min_age_days=min_age_days,
+            include_recent_us=default_age,
             limit=limit_int,
             analysis_date_from=analysis_date_from,
             analysis_date_to=analysis_date_to,
@@ -319,7 +357,10 @@ class BacktestService:
             saved=saved,
             completed=completed,
             insufficient=insufficient,
+            waiting_for_trading_days=waiting_for_trading_days,
+            unusable_anchor_or_calendar=unusable_anchor_or_calendar,
             errors=errors,
+            reason_counts=dict(reason_counts),
             has_matching_analysis=has_matching_analysis,
             aligned_existing_result_dates=aligned_existing_result_dates,
         )
@@ -329,124 +370,92 @@ class BacktestService:
             "saved": saved,
             "completed": completed,
             "insufficient": insufficient,
+            "waiting_for_trading_days": waiting_for_trading_days,
+            "unusable_anchor_or_calendar": unusable_anchor_or_calendar,
             "errors": errors,
             "applied_eval_window_days": int(eval_window_days),
             "message": diagnostics.get("message"),
             "diagnostics": diagnostics,
         }
 
-    def _get_run_candidates(
+    def _iter_run_candidates(
         self,
         *,
         code: Optional[str],
         min_age_days: int,
+        include_recent_us: bool,
+        as_of: datetime,
         limit: int,
         eval_window_days: int,
         engine_version: str,
         force: bool,
         analysis_date_from: Optional[date],
         analysis_date_to: Optional[date],
-    ) -> List[Any]:
+    ) -> Iterator[AnalysisHistory]:
         if limit <= 0:
-            return []
+            return
 
-        if analysis_date_from is None and analysis_date_to is None:
-            return self.repo.get_candidates(
-                code=code,
-                min_age_days=min_age_days,
-                limit=limit,
-                eval_window_days=eval_window_days,
-                engine_version=engine_version,
-                force=force,
-            )
-
-        matched: List[Any] = []
+        requested_identity = resolve_daily_stock_identity(code) if code else None
+        include_recent_us = include_recent_us and (not code or (
+            requested_identity is not None and requested_identity.market == "us"
+        ))
+        cutoff = as_of - timedelta(days=min_age_days)
         offset = 0
-        page_size = min(max(limit, 200), 1000)
+        page_size = min(max(limit, 100), 500)
 
-        while len(matched) < limit:
+        while True:
             batch = self.repo.get_candidates(
                 code=code,
-                min_age_days=min_age_days,
+                min_age_days=0 if include_recent_us else min_age_days,
+                as_of=as_of,
                 limit=page_size,
                 offset=offset,
                 eval_window_days=eval_window_days,
                 engine_version=engine_version,
                 force=force,
             )
-            if not batch:
-                break
-
-            matched.extend(
-                self._filter_candidates_by_analysis_date(
-                    batch,
-                    analysis_date_from=analysis_date_from,
-                    analysis_date_to=analysis_date_to,
-                )
-            )
+            for analysis in batch:
+                if include_recent_us and analysis.created_at > cutoff and not self.repo.is_us_report(analysis):
+                    continue
+                if analysis_date_from is not None or analysis_date_to is not None:
+                    date_value = self._resolve_analysis_date(analysis)
+                    if date_value is None:
+                        continue
+                    if analysis_date_from is not None and date_value < analysis_date_from:
+                        continue
+                    if analysis_date_to is not None and date_value > analysis_date_to:
+                        continue
+                yield analysis
             offset += len(batch)
             if len(batch) < page_size:
                 break
-
-        return matched[:limit]
 
     def _has_matching_analysis_for_run(
         self,
         *,
         code: Optional[str],
         min_age_days: int,
+        include_recent_us: bool,
+        as_of: datetime,
         eval_window_days: int,
         engine_version: str,
         analysis_date_from: Optional[date],
         analysis_date_to: Optional[date],
     ) -> bool:
         """Check if historical analysis rows match the same run filters, ignoring backtest history."""
-        if analysis_date_from is None and analysis_date_to is None:
-            return bool(
-                self.repo.get_candidates(
-                    code=code,
-                    min_age_days=min_age_days,
-                    limit=1,
-                    eval_window_days=eval_window_days,
-                    engine_version=engine_version,
-                    force=True,
-                )
-            )
-
-        return len(
-            self._get_run_candidates(
-                code=code,
-                min_age_days=min_age_days,
-                limit=1,
-                eval_window_days=eval_window_days,
-                engine_version=engine_version,
-                force=True,
-                analysis_date_from=analysis_date_from,
-                analysis_date_to=analysis_date_to,
-            )
-        ) > 0
-
-    def _filter_candidates_by_analysis_date(
-        self,
-        candidates: List[Any],
-        *,
-        analysis_date_from: Optional[date],
-        analysis_date_to: Optional[date],
-    ) -> List[Any]:
-        if analysis_date_from is None and analysis_date_to is None:
-            return candidates
-
-        filtered: List[Any] = []
-        for analysis in candidates:
-            analysis_date = self._resolve_analysis_date(analysis)
-            if analysis_date is None:
-                continue
-            if analysis_date_from is not None and analysis_date < analysis_date_from:
-                continue
-            if analysis_date_to is not None and analysis_date > analysis_date_to:
-                continue
-            filtered.append(analysis)
-        return filtered
+        candidates = self._iter_run_candidates(
+            code=code,
+            min_age_days=min_age_days,
+            include_recent_us=include_recent_us,
+            as_of=as_of,
+            limit=1,
+            eval_window_days=eval_window_days,
+            engine_version=engine_version,
+            force=True,
+            analysis_date_from=analysis_date_from,
+            analysis_date_to=analysis_date_to,
+        )
+        return next(candidates, None) is not None
 
     @staticmethod
     def _normalize_code(code: Optional[str]) -> Optional[str]:
@@ -522,6 +531,7 @@ class BacktestService:
         code: Optional[str],
         eval_window_days: int,
         min_age_days: int,
+        include_recent_us: bool,
         limit: int,
         analysis_date_from: Optional[date],
         analysis_date_to: Optional[date],
@@ -529,7 +539,10 @@ class BacktestService:
         saved: int,
         completed: int,
         insufficient: int,
+        waiting_for_trading_days: int,
+        unusable_anchor_or_calendar: int,
         errors: int,
+        reason_counts: Dict[str, int],
         has_matching_analysis: bool = False,
         aligned_existing_result_dates: int = 0,
     ) -> Dict[str, Any]:
@@ -537,9 +550,11 @@ class BacktestService:
             "code": code,
             "eval_window_days": eval_window_days,
             "min_age_days": min_age_days,
+            "min_age_days_applies_to": "non_us" if include_recent_us else "all_markets",
             "limit": limit,
             "analysis_date_from": analysis_date_from.isoformat() if analysis_date_from else None,
             "analysis_date_to": analysis_date_to.isoformat() if analysis_date_to else None,
+            "reason_counts": reason_counts,
         }
         if aligned_existing_result_dates:
             diagnostics["aligned_existing_result_dates"] = aligned_existing_result_dates
@@ -552,12 +567,18 @@ class BacktestService:
             else:
                 diagnostics["empty_reason"] = "no_matching_analysis"
                 message = "未找到符合条件的历史分析记录，请检查股票代码、分析日期范围、最小天龄或是否已生成历史分析。"
-        elif completed == 0 and insufficient > 0 and errors == 0:
-            diagnostics["empty_reason"] = "insufficient_daily_data"
-            message = "已找到历史分析记录，但可用日线行情不足，无法完成回测。"
         elif completed == 0 and errors > 0:
             diagnostics["empty_reason"] = "evaluation_error"
             message = "已找到历史分析记录，但回测计算失败，请查看后端日志或放宽筛选条件。"
+        elif completed == 0 and insufficient > 0:
+            diagnostics["empty_reason"] = "insufficient_daily_data"
+            message = "已找到历史分析记录，但可用日线行情不足，无法完成回测。"
+        elif completed == 0 and unusable_anchor_or_calendar > 0:
+            diagnostics["empty_reason"] = "unusable_anchor_or_calendar"
+            message = "已找到历史分析记录，但无法确认部分报告的起始交易日或交易日历。"
+        elif completed == 0 and waiting_for_trading_days > 0:
+            diagnostics["empty_reason"] = "waiting_for_trading_days"
+            message = "评估窗口尚未收盘。等到所需交易日结束后，再运行回测。"
         elif saved == 0 and completed == 0:
             diagnostics["empty_reason"] = "no_new_results"
             message = "没有写入新的回测结果；如需覆盖已有结果，请启用强制重跑。"
@@ -593,7 +614,11 @@ class BacktestService:
                 engine_version=engine_version,
                 analysis_date_from=analysis_date_from,
                 analysis_date_to=analysis_date_to,
+                phase_bucket=phase_bucket,
+                phase_limit_message=_PHASE_RESULTS_LIMIT_MESSAGE,
             )
+            if phase_bucket is not None and eval_window_days is None:
+                return {"total": 0, "page": page, "limit": limit, "items": []}
         if phase_bucket is not None:
             return self._get_recent_evaluations_by_phase(
                 code=code,
@@ -665,7 +690,14 @@ class BacktestService:
                     engine_version=engine_version,
                     analysis_date_from=analysis_date_from,
                     analysis_date_to=analysis_date_to,
+                    phase_bucket=phase_bucket,
+                    phase_limit_message=_PHASE_SUMMARY_LIMIT_MESSAGE,
                 )
+                if phase_bucket is not None and eval_window_days is None:
+                    return self._build_dynamic_summary(
+                        rows=[], scope=scope, code=lookup_code, eval_window_days=None,
+                        engine_version=engine_version, **self._phase_counts_from_contexts([]),
+                    )
             ew = int(eval_window_days) if eval_window_days is not None else None
             count = self.repo.count_results(
                 code=code,
@@ -676,10 +708,7 @@ class BacktestService:
             )
             if count > self.MAX_DYNAMIC_SUMMARY_ROWS:
                 if phase_bucket is not None:
-                    raise ValueError(
-                        "Phase-filtered summary candidate set matches too many rows; "
-                        "narrow the analysis date range, stock code, or evaluation window."
-                    )
+                    raise ValueError(_PHASE_SUMMARY_LIMIT_MESSAGE)
                 raise ValueError("Date-filtered summary matches too many rows; narrow the analysis date range or stock code.")
             if phase_bucket is not None:
                 rows_with_context = self.repo.list_results_with_context(
@@ -691,9 +720,7 @@ class BacktestService:
                     limit=self.MAX_DYNAMIC_SUMMARY_ROWS + 1,
                 )
                 if len(rows_with_context) > self.MAX_DYNAMIC_SUMMARY_ROWS:
-                    raise ValueError(
-                        "Phase-filtered summary matches too many rows; narrow the analysis date range or stock code."
-                    )
+                    raise ValueError(_PHASE_SUMMARY_LIMIT_MESSAGE)
                 filtered_pairs = [
                     (row, snapshot)
                     for row, snapshot in rows_with_context
@@ -776,7 +803,25 @@ class BacktestService:
         engine_version: str,
         analysis_date_from: Optional[date],
         analysis_date_to: Optional[date],
+        phase_bucket: Optional[str] = None,
+        phase_limit_message: str = _PHASE_SUMMARY_LIMIT_MESSAGE,
     ) -> Optional[int]:
+        if phase_bucket is not None:
+            candidates = self.repo.iter_eval_window_contexts(
+                code=code,
+                engine_version=engine_version,
+                analysis_date_from=analysis_date_from,
+                analysis_date_to=analysis_date_to,
+                limit=self.MAX_DYNAMIC_SUMMARY_ROWS + 1,
+            )
+            with closing(candidates):
+                for index, (window, snapshot) in enumerate(candidates, start=1):
+                    if index > self.MAX_DYNAMIC_SUMMARY_ROWS:
+                        raise ValueError(phase_limit_message)
+                    if self._phase_bucket_from_snapshot(snapshot) == phase_bucket:
+                        return window
+            return None
+
         windows = self.repo.get_distinct_eval_windows(
             code=code,
             engine_version=engine_version,
@@ -818,7 +863,7 @@ class BacktestService:
         while True:
             remaining_probe_rows = self.MAX_DYNAMIC_SUMMARY_ROWS + 1 - scanned
             if remaining_probe_rows <= 0:
-                raise ValueError("Phase-filtered results match too many rows; narrow the analysis date range or stock code.")
+                raise ValueError(_PHASE_RESULTS_LIMIT_MESSAGE)
             batch_limit = min(batch_size, remaining_probe_rows)
             batch = self.repo.get_results_with_context_batch(
                 code=code,
@@ -834,7 +879,7 @@ class BacktestService:
                 break
             scanned += len(batch)
             if scanned > self.MAX_DYNAMIC_SUMMARY_ROWS:
-                raise ValueError("Phase-filtered results match too many rows; narrow the analysis date range or stock code.")
+                raise ValueError(_PHASE_RESULTS_LIMIT_MESSAGE)
             sql_offset += len(batch)
             for (
                 result,

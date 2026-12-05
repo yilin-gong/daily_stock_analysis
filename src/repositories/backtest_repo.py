@@ -9,12 +9,13 @@ from __future__ import annotations
 import json
 import logging
 from datetime import date, datetime, timedelta
-from typing import Callable, List, Optional, Tuple
+from typing import Callable, Generator, List, Optional, Tuple
 
 from sqlalchemy import and_, case, delete, desc, func, or_, select
 from sqlalchemy.orm import Session
 
 from src.core.backtest_engine import OVERALL_SENTINEL_CODE
+from src.market_phase_summary import extract_market_phase_summary
 from src.services.stock_code_utils import resolve_daily_stock_identity
 
 from src.storage import BacktestResult, BacktestSummary, DatabaseManager, AnalysisHistory
@@ -41,6 +42,12 @@ class BacktestRepository:
     def __init__(self, db_manager: Optional[DatabaseManager] = None):
         self.db = db_manager or DatabaseManager.get_instance()
 
+    @staticmethod
+    def is_us_report(analysis: AnalysisHistory) -> bool:
+        phase = extract_market_phase_summary(analysis.context_snapshot) or {}
+        identity = resolve_daily_stock_identity(analysis.code, market_hint=phase.get("market"))
+        return identity is not None and identity.market == "us"
+
     def get_candidates(
         self,
         *,
@@ -51,9 +58,10 @@ class BacktestRepository:
         eval_window_days: int,
         engine_version: str,
         force: bool,
+        as_of: Optional[datetime] = None,
     ) -> List[AnalysisHistory]:
         """Return AnalysisHistory rows eligible for backtest."""
-        cutoff_dt = datetime.now() - timedelta(days=min_age_days)
+        cutoff_dt = (as_of if as_of is not None else datetime.now()) - timedelta(days=min_age_days)
 
         with self.db.get_session() as session:
             conditions = [AnalysisHistory.created_at <= cutoff_dt]
@@ -96,6 +104,8 @@ class BacktestRepository:
         engine_version: str,
         analysis_date_from: Optional[date],
         analysis_date_to: Optional[date],
+        include_recent_us: bool = False,
+        as_of: Optional[datetime] = None,
     ) -> int:
         """Align legacy result dates to their linked analysis snapshot date.
 
@@ -105,11 +115,12 @@ class BacktestRepository:
         same date-filtered result query. Updating the stored result date keeps
         rerun and query semantics aligned without inserting duplicate rows.
         """
-        cutoff_dt = datetime.now() - timedelta(days=min_age_days)
+        run_time = as_of if as_of is not None else datetime.now()
+        cutoff_dt = run_time - timedelta(days=min_age_days)
 
         with self.db.get_session() as session:
             conditions = [
-                AnalysisHistory.created_at <= cutoff_dt,
+                AnalysisHistory.created_at <= (run_time if include_recent_us else cutoff_dt),
                 BacktestResult.eval_window_days == eval_window_days,
                 BacktestResult.engine_version == engine_version,
                 or_(
@@ -124,10 +135,13 @@ class BacktestRepository:
                 select(BacktestResult, AnalysisHistory)
                 .join(AnalysisHistory, AnalysisHistory.id == BacktestResult.analysis_history_id)
                 .where(and_(*conditions))
-            ).all()
+                .execution_options(yield_per=200)
+            )
 
             updated = 0
             for result, analysis in rows:
+                if analysis.created_at > cutoff_dt and not self.is_us_report(analysis):
+                    continue
                 analysis_date = self.parse_analysis_date_from_snapshot(analysis.context_snapshot)
                 if analysis_date is None and analysis.created_at is not None:
                     analysis_date = analysis.created_at.date()
@@ -518,6 +532,36 @@ class BacktestRepository:
                 .order_by(BacktestResult.eval_window_days)
             ).scalars().all()
             return [int(w) for w in rows if w is not None]
+
+    def iter_eval_window_contexts(
+        self,
+        *,
+        code: Optional[str],
+        engine_version: str,
+        analysis_date_from: Optional[date],
+        analysis_date_to: Optional[date],
+        limit: int,
+    ) -> Generator[Tuple[int, Optional[str]], None, None]:
+        """Read the inputs for phase-aware window selection in window order."""
+        conditions = self._build_result_conditions(
+            code=code,
+            eval_window_days=None,
+            engine_version=engine_version,
+            analysis_date_from=analysis_date_from,
+            analysis_date_to=analysis_date_to,
+            days=None,
+        )
+        with self.db.get_session() as session:
+            query = (
+                select(BacktestResult.eval_window_days, AnalysisHistory.context_snapshot)
+                .join(AnalysisHistory, AnalysisHistory.id == BacktestResult.analysis_history_id)
+                .where(*conditions)
+                .order_by(BacktestResult.eval_window_days, BacktestResult.id)
+                .limit(limit)
+                .execution_options(yield_per=100)
+            )
+            for window, snapshot in session.execute(query):
+                yield window, snapshot
 
     @staticmethod
     def _build_result_conditions(

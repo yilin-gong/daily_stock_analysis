@@ -1497,7 +1497,7 @@ Set the following variables in `.env` (all optional, have defaults):
 |----------|---------|-------------|
 | `BACKTEST_ENABLED` | `true` | Whether to auto-run backtest after daily analysis |
 | `BACKTEST_EVAL_WINDOW_DAYS` | `10` | Evaluation window (trading days) |
-| `BACKTEST_MIN_AGE_DAYS` | `14` | Only backtest records older than N days to avoid incomplete data |
+| `BACKTEST_MIN_AGE_DAYS` | `14` | Minimum report age in calendar days for automatic backtests and manual backtests outside the U.S. For manual U.S. backtests with no minimum age specified, a report can be evaluated after the selected window closes. |
 | `BACKTEST_ENGINE_VERSION` | `v2` | Backtest result version. Pass `engine_version=v1` to the results or performance API to view earlier results. |
 | `BACKTEST_NEUTRAL_BAND_PCT` | `2.0` | Neutral band threshold (%), ±2% treated as range-bound |
 
@@ -1556,6 +1556,10 @@ FastAPI provides RESTful API service for configuration management and triggering
 - **Ask-stock discussion object** - The server saves an accepted explicit code or a unique indexed name. Follow-ups, reloads, reopening and session switches restore server state. Explicit switches change the main object; comparisons only expand the current turn's scope, and an initial comparison does not select a main object. A report link is a hint, not confirmation. Execution failure or stopping does not undo accepted state.
 - **Backtest Validation** - Evaluate historical analysis accuracy, query direction win rate and simulated returns
 - **API Documentation** - Visit `/docs` for Swagger UI
+
+US backtests evaluate saved stock reports. Choose a symbol and run next-day validation to evaluate one closed trading session after the report’s reference session. Existing completed evaluations are preserved. Regular runs also accept a window in trading days. The run distinguishes sessions awaiting a close, missing daily prices and missing calendar or reference-session data. The phase filter applies when viewing results.
+
+Portfolio concentration uses the market value of holdings. When sector classifications are incomplete, the page shows classification coverage and can rank individual holdings. Each bar uses the full portfolio as 100%, so the six largest weights share the same scale. The page identifies known valuation gaps, including missing prices, historical quotes or unavailable exchange rates.
 
 ### Product behavior notes
 

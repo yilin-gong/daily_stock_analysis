@@ -520,6 +520,17 @@ def create_app(static_dir: Optional[Path] = None) -> FastAPI:
     # ============================================================
     
     if has_frontend:
+        @app.api_route("/build-info.json", methods=["GET", "HEAD"], include_in_schema=False)
+        async def serve_frontend_build_info():
+            build_info = _resolve_asset_path(static_dir, "build-info.json")
+            if build_info is None or not build_info.is_file():
+                return Response(status_code=404, headers=_FRONTEND_INDEX_NO_CACHE_HEADERS)
+            return FileResponse(
+                build_info,
+                media_type="application/json",
+                headers=_FRONTEND_INDEX_NO_CACHE_HEADERS,
+            )
+
         # Serve `/assets/*` explicitly so that misses return a plain-text
         # 404 with the correct Content-Type instead of the default JSON
         # error response. JSON for a JS/CSS request is what masked the
@@ -550,6 +561,7 @@ def create_app(static_dir: Optional[Path] = None) -> FastAPI:
                 content="asset not found",
                 status_code=404,
                 media_type=_missing_asset_media_type(asset_path),
+                headers={"Cache-Control": "no-store"},
             )
 
         # SPA 路由回退

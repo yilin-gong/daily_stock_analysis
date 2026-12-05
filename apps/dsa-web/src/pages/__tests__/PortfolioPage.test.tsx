@@ -1,4 +1,3 @@
-import type React from 'react';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { decisionSignalsApi } from '../../api/decisionSignals';
@@ -91,15 +90,6 @@ vi.mock('../../api/portfolio', () => ({
     deleteAccount,
     analyzePosition,
   },
-}));
-
-vi.mock('recharts', () => ({
-  ResponsiveContainer: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
-  PieChart: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
-  Pie: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
-  Tooltip: () => null,
-  Legend: () => null,
-  Cell: () => null,
 }));
 
 type AccountItem = {
@@ -503,11 +493,11 @@ describe('PortfolioPage FX refresh', () => {
 
     expect(dashboardScope.getByText('风险旗标')).toBeInTheDocument();
     expect(dashboardScope.getAllByText('需处理').length).toBeGreaterThanOrEqual(2);
-    expect(dashboardScope.getAllByText('估算')).toHaveLength(2);
+    expect(dashboardScope.getAllByText('估算')).toHaveLength(1);
     expect(dashboardScope.getByText('个股集中')).toBeInTheDocument();
     expect(dashboardScope.getByText('Top1: 600519')).toBeInTheDocument();
     expect(dashboardScope.getByText('行业集中')).toBeInTheDocument();
-    expect(dashboardScope.getByText('Top1: 白酒')).toBeInTheDocument();
+    expect(dashboardScope.queryByText('Top1: 白酒')).not.toBeInTheDocument();
     expect(dashboardScope.getByText('最大回撤: 18.50%')).toBeInTheDocument();
     const stopLossFlag = dashboardScope.getByText('止损').closest('div.rounded-xl');
     expect(within(stopLossFlag as HTMLElement).getAllByText('不可用')).toHaveLength(2);
@@ -883,6 +873,7 @@ describe('PortfolioPage FX refresh', () => {
   });
 
   it('marks server-derived risk flags unavailable when risk loading fails', async () => {
+    getSnapshot.mockResolvedValue(makeSnapshot({ fxStale: false, positions: [makePosition()] }));
     getRisk.mockRejectedValueOnce(
       createApiError(
         createParsedApiError({
@@ -902,11 +893,12 @@ describe('PortfolioPage FX refresh', () => {
     const dashboardScope = within(dashboard as HTMLElement);
     expect(dashboardScope.getAllByText('不可用').length).toBeGreaterThanOrEqual(5);
 
-    const concentrationCard = screen.getByText('行业数据暂不可用，当前展示个股集中度').closest('div.rounded-2xl');
+    const concentrationCard = screen.getByRole('heading', { name: '组合集中度' }).closest('div.rounded-2xl');
     expect(concentrationCard).not.toBeNull();
     const concentrationScope = within(concentrationCard as HTMLElement);
-    expect(concentrationScope.getByText('板块集中度告警: 不可用')).toBeInTheDocument();
-    expect(concentrationScope.getByText('Top1 权重: --')).toBeInTheDocument();
+    expect(concentrationScope.getByText('风险数据未加载')).toBeInTheDocument();
+    expect(concentrationScope.queryByText('当前范围暂无持仓')).not.toBeInTheDocument();
+    expect(concentrationScope.queryByText(/展示口径/)).not.toBeInTheDocument();
 
     const drawdownCard = screen.getByText('回撤监控').closest('div.rounded-2xl');
     expect(drawdownCard).not.toBeNull();
@@ -925,6 +917,48 @@ describe('PortfolioPage FX refresh', () => {
     const aiRiskCard = screen.getByText('AI 风险信号').closest('div.rounded-2xl');
     expect(aiRiskCard).not.toBeNull();
     expect(within(aiRiskCard as HTMLElement).getByText('信号风险暂不可用')).toBeInTheDocument();
+
+    fireEvent.click(concentrationScope.getByRole('button', { name: '重试风险数据' }));
+    await waitFor(() => expect(getRisk).toHaveBeenCalledTimes(2));
+    expect(getRisk.mock.calls[1]).toEqual(getRisk.mock.calls[0]);
+    expect(await concentrationScope.findByText('集中度数据不可用')).toBeInTheDocument();
+  });
+
+  it('keeps the new account scope when the previous risk request completes late', async () => {
+    const previousRisk = deferredPromise<ReturnType<typeof makeRisk>>();
+    getAccounts.mockResolvedValue(makeAccounts([{ id: 1, name: 'Investing' }, { id: 2, name: 'Cash only' }]));
+    getSnapshot.mockImplementation(async ({ accountId }: { accountId?: number } = {}) => {
+      const cashOnly = accountId === 2;
+      const snapshot = makeSnapshot({ accountId, fxStale: false, positions: cashOnly ? [] : [makePosition()] });
+      if (!cashOnly) return snapshot;
+      return {
+        ...snapshot, totalMarketValue: 0, totalEquity: snapshot.totalCash,
+        accounts: snapshot.accounts.map((account) => ({ ...account, totalMarketValue: 0, totalEquity: account.totalCash })),
+      };
+    });
+    getRisk.mockImplementationOnce(() => previousRisk.promise).mockRejectedValueOnce(new Error('Risk unavailable'));
+
+    render(<PortfolioPage />);
+    await waitForInitialLoad();
+    const concentrationCard = screen.getByRole('heading', { name: '组合集中度' }).closest('div.rounded-2xl');
+    const concentrationScope = within(concentrationCard as HTMLElement);
+    expect(concentrationScope.getByRole('status')).toHaveTextContent('正在加载集中度');
+    expect(concentrationScope.queryByText(/展示口径/)).not.toBeInTheDocument();
+
+    fireEvent.change(screen.getByRole('combobox', { name: '账户视图' }), { target: { value: '2' } });
+    expect(await concentrationScope.findByText('当前范围暂无持仓')).toBeInTheDocument();
+    expect(getRisk).toHaveBeenLastCalledWith({ accountId: 2, costMethod: 'fifo', includeRealtime: true });
+
+    await act(async () => previousRisk.resolve(makeRisk({
+      concentration: {
+        totalMarketValue: 1600, topWeightPct: 100, alert: true, coverageComplete: true,
+        topPositions: [{ symbol: '600519', marketValueBase: 1600, weightPct: 100, isAlert: true }],
+      },
+    })));
+    expect(concentrationScope.getByText('当前范围暂无持仓')).toBeInTheDocument();
+    expect(concentrationScope.queryByText('风险数据未加载')).not.toBeInTheDocument();
+    expect(concentrationScope.queryByText(/展示口径/)).not.toBeInTheDocument();
+    expect(concentrationScope.queryByTestId('portfolio-weight-bar')).not.toBeInTheDocument();
   });
 
   it('treats empty server risk blocks as unavailable instead of normal', async () => {
@@ -1043,8 +1077,12 @@ describe('PortfolioPage FX refresh', () => {
     if (reason === 'stale_fx') expect(card.getByText(/2026-03-17 至 2026-03-18/)).toBeInTheDocument();
   });
 
-  it('treats stale-FX concentration summaries as unavailable instead of authoritative', async () => {
-    getSnapshot.mockResolvedValueOnce(makeSnapshot({ fxStale: true }));
+  it.each(['stale', 'missing'] as const)('treats %s FX concentration summaries as unavailable instead of authoritative', async (fx) => {
+    getSnapshot.mockResolvedValueOnce(makeSnapshot({
+      fxStale: fx === 'stale',
+      positions: [makePosition()],
+      limitations: fx === 'missing' ? ['fx_rates_missing'] : [],
+    }));
     getRisk.mockResolvedValueOnce(makeRisk({
       concentration: {
         totalMarketValue: 10000,
@@ -1073,6 +1111,8 @@ describe('PortfolioPage FX refresh', () => {
     }
     expect(screen.queryByText('Top1: 白酒')).not.toBeInTheDocument();
     expect(screen.queryByText('60.00%')).not.toBeInTheDocument();
+    expect(screen.getByText(fx === 'stale' ? '部分金额使用过期汇率' : '部分金额缺少汇率')).toBeInTheDocument();
+    expect(screen.queryByTestId('portfolio-weight-bar')).not.toBeInTheDocument();
   });
 
   it.each<{
@@ -1164,10 +1204,12 @@ describe('PortfolioPage FX refresh', () => {
     expect(screen.getAllByText('暴露不可用')).toHaveLength(2);
     expect(screen.queryByText('US')).not.toBeInTheDocument();
     expect(screen.queryByText('100.00%')).not.toBeInTheDocument();
-    const concentrationCard = screen.getByText('行业数据暂不可用，当前展示个股集中度').closest('div.rounded-2xl');
+    const concentrationCard = screen.getByRole('heading', { name: '组合集中度' }).closest('div.rounded-2xl');
     expect(concentrationCard).not.toBeNull();
     const concentrationScope = within(concentrationCard as HTMLElement);
-    expect(concentrationScope.getByText('暂无集中度数据')).toBeInTheDocument();
+    expect(concentrationScope.getByText('估值覆盖不足，暂无法计算集中度')).toBeInTheDocument();
+    expect(concentrationScope.getByText('1 项持仓缺少报价')).toBeInTheDocument();
+    expect(concentrationScope.queryByText(/展示口径/)).not.toBeInTheDocument();
     expect(concentrationScope.getByText('板块集中度告警: 不可用')).toBeInTheDocument();
     expect(concentrationScope.getByText('Top1 权重: --')).toBeInTheDocument();
     const priceFlag = screen.getByText('价格质量').closest('div.rounded-xl');
@@ -1212,7 +1254,7 @@ describe('PortfolioPage FX refresh', () => {
     expect(flagScope.getByText('Top1: 600519')).toBeInTheDocument();
     expect(flagScope.getByText(priceStale ? '估算' : '需处理')).toBeInTheDocument();
     expect(screen.getByText('Top1 权重: 100.00%')).toBeInTheDocument();
-    expect(screen.queryByText('暂无集中度数据')).not.toBeInTheDocument();
+    expect(screen.getByTestId('portfolio-weight-bar')).toHaveStyle({ width: '100%' });
   });
 
   it('uses nested account FX quality when the aggregate flag is incorrectly fresh', async () => {
@@ -1261,10 +1303,12 @@ describe('PortfolioPage FX refresh', () => {
     expect(screen.getByText('持仓快照不可用')).toBeInTheDocument();
     expect(screen.queryByText('当前无持仓数据')).not.toBeInTheDocument();
     expect(screen.queryByText('最新')).not.toBeInTheDocument();
-    expect(screen.getByText('暂无集中度数据')).toBeInTheDocument();
+    expect(screen.getByText('无法读取持仓估值')).toBeInTheDocument();
+    expect(screen.queryByText('当前范围暂无持仓')).not.toBeInTheDocument();
   });
 
   it('treats partial server risk blocks as unavailable instead of normal', async () => {
+    getSnapshot.mockResolvedValueOnce(makeSnapshot({ fxStale: false, positions: [makePosition()] }));
     getRisk.mockResolvedValueOnce({
       ...makeRisk(),
       concentration: {
@@ -1309,11 +1353,12 @@ describe('PortfolioPage FX refresh', () => {
       expect(cardScope.getByText('--')).toBeInTheDocument();
     }
 
-    const concentrationCard = screen.getByText('行业数据暂不可用，当前展示个股集中度').closest('div.rounded-2xl');
+    const concentrationCard = screen.getByRole('heading', { name: '组合集中度' }).closest('div.rounded-2xl');
     expect(concentrationCard).not.toBeNull();
     const concentrationScope = within(concentrationCard as HTMLElement);
     expect(concentrationScope.getByText('板块集中度告警: 不可用')).toBeInTheDocument();
     expect(concentrationScope.getByText('Top1 权重: --')).toBeInTheDocument();
+    expect(concentrationScope.getByText('集中度数据不可用')).toBeInTheDocument();
     expect(concentrationScope.queryByText('600519')).not.toBeInTheDocument();
 
     const drawdownCard = screen.getByText('回撤监控').closest('div.rounded-2xl');
@@ -1336,7 +1381,10 @@ describe('PortfolioPage FX refresh', () => {
   });
 
   it('treats an all-UNCLASSIFIED sector result as unavailable and falls back to positions', async () => {
-    getSnapshot.mockResolvedValueOnce(makeSnapshot({ fxStale: false }));
+    getSnapshot.mockResolvedValueOnce(makeSnapshot({
+      fxStale: false,
+      positions: [makePosition({ symbol: 'AAPL', market: 'us' }), makePosition({ symbol: 'SOXX', market: 'us' })],
+    }));
     getRisk.mockResolvedValueOnce(makeRisk({
       concentration: {
         totalMarketValue: 10000,
@@ -1378,7 +1426,10 @@ describe('PortfolioPage FX refresh', () => {
   });
 
   it('treats partially covered sector risk as unavailable instead of presenting a subset as complete', async () => {
-    getSnapshot.mockResolvedValueOnce(makeSnapshot({ fxStale: false }));
+    getSnapshot.mockResolvedValueOnce(makeSnapshot({
+      fxStale: false,
+      positions: ['AAPL', 'SOXX', 'JEPQ'].map((symbol) => makePosition({ symbol, market: 'us' })),
+    }));
     getRisk.mockResolvedValueOnce(makeRisk({
       sectorConcentration: {
         totalMarketValue: 10000,
@@ -1411,9 +1462,12 @@ describe('PortfolioPage FX refresh', () => {
 
     expect(screen.queryByText('Top1: Technology')).not.toBeInTheDocument();
     expect(screen.queryByText('40.00%')).not.toBeInTheDocument();
-    const concentrationCard = screen.getByText('行业数据暂不可用，当前展示个股集中度').closest('div.rounded-2xl');
+    const concentrationCard = screen.getByRole('heading', { name: '组合集中度' }).closest('div.rounded-2xl');
     expect(concentrationCard).not.toBeNull();
     const concentrationScope = within(concentrationCard as HTMLElement);
+    expect(concentrationScope.getByText('已分类 1/3 个标的 · 未分类 2 个')).toBeInTheDocument();
+    expect(concentrationScope.getByText('集中度数据不可用')).toBeInTheDocument();
+    expect(concentrationScope.queryByText(/展示口径/)).not.toBeInTheDocument();
     expect(concentrationScope.getByText('板块集中度告警: 不可用')).toBeInTheDocument();
     expect(concentrationScope.getByText('Top1 权重: --')).toBeInTheDocument();
     expect(screen.queryByText('UNCLASSIFIED')).not.toBeInTheDocument();
@@ -1432,16 +1486,18 @@ describe('PortfolioPage FX refresh', () => {
       concentration: {
         totalMarketValue: 2000,
         topWeightPct: 40,
-        alert: true,
-        topPositions: [{ symbol: 'AAPL', marketValueBase: 800, weightPct: 40, isAlert: true }],
+        coverageComplete: valuation === 'complete',
+        alert: valuation === 'complete',
+        topPositions: [{ symbol: 'AAPL', marketValueBase: 800, weightPct: 40, isAlert: valuation === 'complete' }],
       },
       sectorConcentration: {
         totalMarketValue: 2000,
         topWeightPct: 40,
-        alert: true,
+        coverageComplete: false,
+        alert: false,
         topSectors: [
-          { sector: 'UNCLASSIFIED', marketValueBase: 800, weightPct: 40, symbolCount: 3, isAlert: true },
-          { sector: 'Technology', marketValueBase: 800, weightPct: 40, symbolCount: 1, isAlert: true },
+          { sector: 'UNCLASSIFIED', marketValueBase: 800, weightPct: 40, symbolCount: 3, isAlert: false },
+          { sector: 'Technology', marketValueBase: 800, weightPct: 40, symbolCount: 1, isAlert: false },
           { sector: 'Consumer Cyclical', marketValueBase: 400, weightPct: 20, symbolCount: 1, isAlert: false },
         ],
         coverage: { classifiedCount: 2, unclassifiedCount: 3, unsupportedCount: 1, pendingCount: 1, failedCount: 1 },
@@ -1455,24 +1511,92 @@ describe('PortfolioPage FX refresh', () => {
     await waitForInitialLoad();
 
     expect(screen.getByText('已分类 2/5 个标的 · 未分类 3 个')).toBeInTheDocument();
-    expect(screen.getByText('已分类标的占已估值市值 60.00%')).toBeInTheDocument();
     expect(screen.getByText('1 个标的暂无行业数据支持 · 1 个标的待查询 · 1 个标的分类查询失败')).toBeInTheDocument();
     expect(screen.getByText('分类来源 Yahoo Finance')).toBeInTheDocument();
     expect(screen.getByText('板块集中度告警: 不可用')).toBeInTheDocument();
     expect(screen.queryByText('Top1: Technology')).not.toBeInTheDocument();
     const flag = within(screen.getByText('行业集中').closest('div.rounded-xl') as HTMLElement);
     if (valuation === 'complete') {
+      expect(screen.getByText('已分类标的占已估值市值 60.00%')).toBeInTheDocument();
       expect(flag.getByText('部分可用')).toBeInTheDocument();
       expect(flag.getByText('40.00%')).toBeInTheDocument();
       expect(flag.getByText('已分类行业中权重最高：Technology')).toBeInTheDocument();
       expect(screen.getByText('已分类行业中权重最高：Technology · 占组合市值 40.00%')).toBeInTheDocument();
       expect(flag.queryByText('需处理')).not.toBeInTheDocument();
     } else {
+      expect(screen.queryByText('已分类标的占已估值市值 60.00%')).not.toBeInTheDocument();
       expect(flag.getByText('--')).toBeInTheDocument();
       expect(flag.queryByText('已分类行业中权重最高：Technology')).not.toBeInTheDocument();
       expect(screen.getByText(valuation === 'missingPrice'
-        ? '部分持仓缺少价格，暂无法计算行业权重。'
-        : '汇率缺失或过期，暂无法计算行业权重。')).toBeInTheDocument();
+        ? '1 项持仓缺少报价'
+        : '部分金额缺少汇率')).toBeInTheDocument();
+    }
+  });
+
+  it.each(['classified', 'partial', 'stale'] as const)('uses absolute portfolio weights and truthful classification coverage (%s)', async (scope) => {
+    const weights = [31, 14, 10, 7, 6, 4, 3, ...Array<number>(26).fill(0.9), 1.6];
+    const positions = weights.map((weight, index) => makePosition({
+      symbol: `US${index + 1}`, market: 'us', currency: 'USD', valuationCurrency: 'USD',
+      marketValueBase: weight * 100,
+      priceStale: scope === 'stale' && index >= 28,
+      fxAvailable: true,
+    }));
+    const snapshot = makeSnapshot({ fxStale: false, positions });
+    snapshot.currency = 'USD';
+    snapshot.totalMarketValue = 10000;
+    snapshot.accounts[0].baseCurrency = 'USD';
+    snapshot.accounts[0].totalMarketValue = 10000;
+    getSnapshot.mockResolvedValueOnce(snapshot);
+    const classified = scope === 'classified';
+    const topPositions = weights.slice(0, 7).map((weightPct, index) => ({
+      symbol: positions[index].symbol, marketValueBase: weightPct * 100, weightPct, isAlert: false,
+    }));
+    const topSectors = topPositions.map((position, index) => ({
+      sector: `Sector ${index + 1}`, marketValueBase: position.marketValueBase,
+      weightPct: position.weightPct, symbolCount: 1, isAlert: false,
+    }));
+    if (!classified) {
+      topSectors.splice(4, 0, {
+        sector: 'UNCLASSIFIED', marketValueBase: 610, weightPct: 6.1, symbolCount: 6, isAlert: false,
+      });
+    }
+    getRisk.mockResolvedValueOnce(makeRisk({
+      currency: 'USD',
+      concentration: {
+        totalMarketValue: 10000, topWeightPct: 31, alert: false,
+        coverageComplete: scope !== 'stale', topPositions,
+      },
+      sectorConcentration: {
+        totalMarketValue: 10000, topWeightPct: 31, alert: false, coverageComplete: classified,
+        topSectors,
+        coverage: { classifiedCount: classified ? 34 : 28, unclassifiedCount: classified ? 0 : 6, failedCount: 0 },
+        classifiedMarketValuePct: classified ? 100 : 93.9,
+        errors: [],
+      },
+    }));
+
+    render(<PortfolioPage />);
+    await waitForInitialLoad();
+    const title = scope === 'stale' ? '组合集中度' : classified ? '行业集中度分布' : '行业覆盖与个股集中度';
+    const concentrationCard = screen.getByRole('heading', { name: title }).closest('div.rounded-2xl');
+    const concentrationScope = within(concentrationCard as HTMLElement);
+
+    if (classified) expect(concentrationScope.getByText('已分类 34/34 个标的 · 未分类 0 个')).toBeInTheDocument();
+    else expect(concentrationScope.getByText('已分类 28/34 个标的 · 未分类 6 个')).toBeInTheDocument();
+    expect(concentrationScope.queryByText('UNCLASSIFIED')).not.toBeInTheDocument();
+
+    if (scope === 'stale') {
+      expect(concentrationScope.getByText('估值覆盖不足，暂无法计算集中度')).toBeInTheDocument();
+      expect(concentrationScope.getByText('已纳入估值 34/34 项持仓')).toBeInTheDocument();
+      expect(concentrationScope.getByText('6 项持仓使用过期报价')).toBeInTheDocument();
+      expect(concentrationScope.queryByText(/展示口径|已分类标的占已估值市值/)).not.toBeInTheDocument();
+      expect(concentrationScope.queryByTestId('portfolio-weight-bar')).not.toBeInTheDocument();
+    } else {
+      expect(concentrationScope.getAllByTestId('portfolio-weight-bar')).toHaveLength(6);
+      expect(concentrationScope.getAllByTestId('portfolio-weight-bar')[0]).toHaveStyle({ width: '31%' });
+      expect(concentrationScope.getByText(classified ? 'Sector 1' : 'US1')).toBeInTheDocument();
+      expect(concentrationScope.queryByText(classified ? 'Sector 7' : 'US7')).not.toBeInTheDocument();
+      expect(concentrationScope.getByText(`板块集中度告警: ${classified ? '否' : '不可用'}`)).toBeInTheDocument();
     }
   });
 
@@ -1483,7 +1607,7 @@ describe('PortfolioPage FX refresh', () => {
     { classifiedCount: 1, unclassifiedCount: 0, failedCount: 1, errors: [] },
     { classifiedCount: 1, unclassifiedCount: 0, failedCount: 0, errors: ['classification failed'] },
   ])('marks sector risk unavailable for incomplete classification evidence: %j', async ({ errors, ...coverage }) => {
-    getSnapshot.mockResolvedValueOnce(makeSnapshot({ fxStale: false }));
+    getSnapshot.mockResolvedValueOnce(makeSnapshot({ fxStale: false, positions: [makePosition()] }));
     getRisk.mockResolvedValueOnce(makeRisk({
       sectorConcentration: {
         totalMarketValue: 10000,
@@ -1549,7 +1673,7 @@ describe('PortfolioPage FX refresh', () => {
   });
 
   it('rejects numeric-string sector weights without crashing the page', async () => {
-    getSnapshot.mockResolvedValueOnce(makeSnapshot({ fxStale: false }));
+    getSnapshot.mockResolvedValueOnce(makeSnapshot({ fxStale: false, positions: [makePosition()] }));
     getRisk.mockResolvedValueOnce(makeRisk({
       sectorConcentration: {
         totalMarketValue: 10000,
@@ -1573,11 +1697,12 @@ describe('PortfolioPage FX refresh', () => {
     const sectorFlag = screen.getByText('行业集中').closest('div.rounded-xl');
     expect(sectorFlag).not.toBeNull();
     expect(within(sectorFlag as HTMLElement).getByText('--')).toBeInTheDocument();
-    expect(screen.getByText('行业数据暂不可用，当前展示个股集中度')).toBeInTheDocument();
+    expect(screen.getByText('集中度数据不可用')).toBeInTheDocument();
+    expect(screen.queryByText(/展示口径/)).not.toBeInTheDocument();
   });
 
   it('treats malformed sector rows as unavailable instead of crashing the page', async () => {
-    getSnapshot.mockResolvedValueOnce(makeSnapshot({ fxStale: false }));
+    getSnapshot.mockResolvedValueOnce(makeSnapshot({ fxStale: false, positions: [makePosition()] }));
     getRisk.mockResolvedValueOnce(makeRisk({
       sectorConcentration: {
         totalMarketValue: 10000,
@@ -1601,11 +1726,11 @@ describe('PortfolioPage FX refresh', () => {
     const sectorFlag = screen.getByText('行业集中').closest('div.rounded-xl');
     expect(sectorFlag).not.toBeNull();
     expect(within(sectorFlag as HTMLElement).getByText('--')).toBeInTheDocument();
-    expect(screen.getByText('行业数据暂不可用，当前展示个股集中度')).toBeInTheDocument();
+    expect(screen.getByText('集中度数据不可用')).toBeInTheDocument();
   });
 
   it('treats a malformed sector row collection as unavailable', async () => {
-    getSnapshot.mockResolvedValueOnce(makeSnapshot({ fxStale: false }));
+    getSnapshot.mockResolvedValueOnce(makeSnapshot({ fxStale: false, positions: [makePosition()] }));
     getRisk.mockResolvedValueOnce(makeRisk({
       sectorConcentration: {
         totalMarketValue: 10000,
@@ -1623,7 +1748,7 @@ describe('PortfolioPage FX refresh', () => {
     const sectorFlag = screen.getByText('行业集中').closest('div.rounded-xl');
     expect(sectorFlag).not.toBeNull();
     expect(within(sectorFlag as HTMLElement).getByText('--')).toBeInTheDocument();
-    expect(screen.getByText('行业数据暂不可用，当前展示个股集中度')).toBeInTheDocument();
+    expect(screen.getByText('集中度数据不可用')).toBeInTheDocument();
   });
 
   it('requires a valid top-position row before showing concentration status', async () => {
@@ -1653,7 +1778,7 @@ describe('PortfolioPage FX refresh', () => {
     [{ symbol: '600519', weightPct: '60' }],
     [{ symbol: '600519', weightPct: 60 }, { symbol: 'AAPL', weightPct: 70 }],
   ])('rejects inconsistent concentration rows instead of relabeling Top1: %j', async (...topPositions) => {
-    getSnapshot.mockResolvedValueOnce(makeSnapshot({ fxStale: false }));
+    getSnapshot.mockResolvedValueOnce(makeSnapshot({ fxStale: false, positions: [makePosition()] }));
     getRisk.mockResolvedValueOnce(makeRisk({
       concentration: {
         totalMarketValue: 10000,
@@ -1670,7 +1795,8 @@ describe('PortfolioPage FX refresh', () => {
     expect(within(concentrationFlag as HTMLElement).getByText('--')).toBeInTheDocument();
     expect(within(concentrationFlag as HTMLElement).getAllByText('不可用')).toHaveLength(2);
     expect(screen.queryByText('Top1: AAPL')).not.toBeInTheDocument();
-    expect(screen.getByText('暂无集中度数据')).toBeInTheDocument();
+    expect(screen.getByText('集中度数据不可用')).toBeInTheDocument();
+    expect(screen.queryByTestId('portfolio-weight-bar')).not.toBeInTheDocument();
   });
 
   it.each([
@@ -1679,7 +1805,7 @@ describe('PortfolioPage FX refresh', () => {
     { summary: 70, weights: [70, 80] },
     { summary: 120, weights: [120] },
   ])('rejects inconsistent sector Top1 evidence: %j', async ({ summary, weights }) => {
-    getSnapshot.mockResolvedValueOnce(makeSnapshot({ fxStale: false }));
+    getSnapshot.mockResolvedValueOnce(makeSnapshot({ fxStale: false, positions: [makePosition()] }));
     getRisk.mockResolvedValueOnce(makeRisk({
       concentration: {
         totalMarketValue: 10000, topWeightPct: 60, alert: true,
@@ -1727,7 +1853,7 @@ describe('PortfolioPage FX refresh', () => {
     expect(within(flag as HTMLElement).getByText('100.00%')).toBeInTheDocument();
     expect(within(flag as HTMLElement).getByText('需处理')).toBeInTheDocument();
     expect(within(flag as HTMLElement).getByText(kind === 'sector' ? 'Top1: 白酒' : 'Top1: 600519')).toBeInTheDocument();
-    expect(screen.queryByText('暂无集中度数据')).not.toBeInTheDocument();
+    expect(screen.getByTestId('portfolio-weight-bar')).toHaveStyle({ width: '100%' });
     expect(screen.getByText(kind === 'sector' ? '行业集中度分布' : '行业数据暂不可用，当前展示个股集中度')).toBeInTheDocument();
   });
 
@@ -1762,7 +1888,7 @@ describe('PortfolioPage FX refresh', () => {
   });
 
   it('uses the validated sector block alert when a top row disagrees', async () => {
-    getSnapshot.mockResolvedValueOnce(makeSnapshot({ fxStale: false }));
+    getSnapshot.mockResolvedValueOnce(makeSnapshot({ fxStale: false, positions: [makePosition(), makePosition({ symbol: '000001' })] }));
     getRisk.mockResolvedValueOnce(makeRisk({
       sectorConcentration: {
         totalMarketValue: 10000,

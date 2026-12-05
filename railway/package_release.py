@@ -1,10 +1,15 @@
 """Package the pinned Railway overlay and the built Web frontend."""
 
 import argparse
+import filecmp
+import json
+import re
 import shutil
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+ASSET_MANIFEST = "web-assets.json"
+VERSIONED_ASSET = re.compile(r"[\w.-]+-[\w-]{8,}\.(?:js|mjs|css|woff2?|ttf|svg|png|webp|avif|jpe?g|gif|ico)")
 
 RAILWAY_FILES = (
     "Dockerfile",
@@ -36,6 +41,7 @@ REPAIR_SOURCES = (
     "api/v1/endpoints/portfolio.py",
     "api/v1/endpoints/usage.py",
     "api/v1/schemas/alerts.py",
+    "api/v1/schemas/backtest.py",
     "api/v1/schemas/data_capability.py",
     "api/v1/schemas/decision_signals.py",
     "api/v1/schemas/history.py",
@@ -122,7 +128,29 @@ REPAIR_SOURCES = (
 )
 
 
-def package_release(destination: Path) -> None:
+def _native_assets(directory: Path) -> list[str]:
+    return sorted(p.name for p in directory.iterdir() if p.is_file() and VERSIONED_ASSET.fullmatch(p.name))
+
+
+def _include_previous_assets(previous: Path, target: Path) -> None:
+    assets = previous / "web-static" / "assets"
+    manifest = previous / ASSET_MANIFEST
+    names = json.loads(manifest.read_text(encoding="utf-8")) if manifest.is_file() else _native_assets(assets)
+    if not isinstance(names, list) or not names:
+        raise ValueError(f"No versioned Web assets found in {previous}")
+    for name in names:
+        if not isinstance(name, str) or not VERSIONED_ASSET.fullmatch(name):
+            raise ValueError(f"Invalid Web asset in {manifest}: {name!r}")
+        source = assets / name
+        dest = target / name
+        if dest.exists():
+            if not filecmp.cmp(source, dest, shallow=False):
+                raise ValueError(f"Conflicting content for Web asset {name}")
+        else:
+            shutil.copyfile(source, dest)
+
+
+def package_release(destination: Path, previous_releases: tuple[Path, ...] = ()) -> None:
     railway = Path(__file__).resolve().parent
     repo = railway.parent
     frontend = repo / "static"
@@ -144,14 +172,21 @@ def package_release(destination: Path) -> None:
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(repo / name, target)
         shutil.copytree(frontend, staging / "web-static")
+        assets = staging / "web-static" / "assets"
+        # Record this build before merging earlier chunks so retention is bounded.
+        (staging / ASSET_MANIFEST).write_text(json.dumps(_native_assets(assets)) + "\n", encoding="utf-8")
+        for previous in previous_releases:
+            _include_previous_assets(previous, assets)
         staging.rename(destination)
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("output", type=Path)
+    parser.add_argument("--previous-release", type=Path, action="append", default=[],
+                        help="Include the hashed assets of an earlier release for open browser tabs. Repeatable.")
     args = parser.parse_args()
-    package_release(args.output.resolve())
+    package_release(args.output.resolve(), tuple(args.previous_release))
     print(f"Railway deployment context ready at {args.output.resolve()}")
 
 

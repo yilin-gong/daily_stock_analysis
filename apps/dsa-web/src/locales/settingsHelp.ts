@@ -1084,10 +1084,10 @@ const settingsHelpZhCN: SettingsHelpMap = {
   'settings.backtest.eval_params': {
     title: '回测评估参数',
     summary: '控制回测评估窗口、最小记录年龄和中性回报带的参数组。',
-    usage: 'BACKTEST_EVAL_WINDOW_DAYS 设定评估窗口（交易日数）；BACKTEST_MIN_AGE_DAYS 仅评估创建时间超过此天数的记录；BACKTEST_NEUTRAL_BAND_PCT 设定中性回报带百分比。',
+    usage: 'BACKTEST_EVAL_WINDOW_DAYS 设定评估窗口的交易日数，BACKTEST_NEUTRAL_BAND_PCT 设定中性回报带百分比。',
     valueNotes: [
       '评估窗口越长，包含的交易日越多，结果越稳定但延迟越高。',
-      'BACKTEST_MIN_AGE_DAYS 用于排除过新的分析记录，等待足够后续走势数据。',
+      'BACKTEST_MIN_AGE_DAYS 设置自动回测和非美股手动回测的最小报告天龄。美股手动回测默认使用已收盘交易日判断窗口是否完整。',
       'BACKTEST_NEUTRAL_BAND_PCT 内的涨跌标记为中性，不判定为正确或错误。',
     ],
     impact: ['影响回测结果的判定标准、覆盖范围和策略权重计算。'],
@@ -2317,10 +2317,10 @@ const settingsHelpEnUS: SettingsHelpMap = {
   'settings.backtest.eval_params': {
     title: 'Backtest Evaluation Parameters',
     summary: 'Controls the evaluation window, minimum record age, and neutral return band.',
-    usage: 'BACKTEST_EVAL_WINDOW_DAYS sets the window in trading days; BACKTEST_MIN_AGE_DAYS only evaluates records older than this; BACKTEST_NEUTRAL_BAND_PCT sets the neutral return band percentage.',
+    usage: 'BACKTEST_EVAL_WINDOW_DAYS sets the window in trading days. BACKTEST_NEUTRAL_BAND_PCT sets the neutral return band percentage.',
     valueNotes: [
       'Longer evaluation windows include more trading days and produce more stable but delayed results.',
-      'BACKTEST_MIN_AGE_DAYS excludes very recent analysis records until enough follow-up price data is available.',
+      'BACKTEST_MIN_AGE_DAYS sets a minimum age for automatic backtests and manual non-US runs. Manual US runs use closed trading sessions by default.',
       'Returns within BACKTEST_NEUTRAL_BAND_PCT are labeled neutral, not judged as correct or incorrect.',
     ],
     impact: ['Affects backtest judgment criteria, coverage, and strategy weight calculations.'],
