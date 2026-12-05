@@ -6,6 +6,7 @@ import {
   ArrowUp,
   CalendarDays,
   CheckCircle2,
+  ChartCandlestick,
   Minus,
   Play,
   Plus,
@@ -16,16 +17,19 @@ import { Badge, Button, InlineAlert, Input, ScrollArea, StatusDot, Tooltip } fro
 import { DashboardPanelHeader, DashboardStateBlock } from '../dashboard';
 import { EarningsCalendar } from '../earnings/EarningsCalendar';
 import { StockBar } from '../history';
-import type { WatchlistQuote } from '../../api/watchlistQuotes';
+import type { WatchlistQuote, WatchlistQuotesSnapshot, WatchlistSession } from '../../api/watchlistQuotes';
 import { useWatchlistQuotes, type WatchlistQuotesState } from '../../hooks/useWatchlistQuotes';
 import type { StockBarItem, TaskInfo } from '../../types/analysis';
 import { buildDecisionActionLabelMap, getDecisionActionLabel, getDecisionActionTone, getLegacyDecisionAction } from '../../utils/decisionAction';
 import { formatDateTime } from '../../utils/format';
 import { areAssetAwareCodesEquivalent, toAssetAwareCodeKey, type AssetAwareAssetType } from '../../utils/stockCode';
+import { easternSessionDate } from '../../utils/stockTechnicalTime';
 import { truncateStockName } from '../../utils/stockName';
 import { useUiLanguage } from '../../contexts/UiLanguageContext';
 import type { UiTextKey, UiTextParams } from '../../i18n/uiText';
 import { getUsQuoteKey, getUsWatchlistQuoteKeys, isWatchlistRowPendingAnalysis, US_INDEX_CODES } from './watchlistRowState';
+import { hasQuotePrice, readWatchlistSort, saveWatchlistSort, sortWatchlistRows, WATCHLIST_SORTS } from './watchlistSort';
+import { WatchlistSessionChart } from './WatchlistSessionChart';
 import { WATCHLIST_LEDGER_TEXT } from './watchlistLedgerText';
 import styles from './HomeStockWorkspace.module.css';
 
@@ -53,13 +57,42 @@ function formatEasternTime(value: string | null | undefined, locale: string): st
   }).format(date);
 }
 
-function hasQuotePrice(quote: WatchlistQuote | undefined): quote is WatchlistQuote {
-  return Boolean(quote && Number.isFinite(quote.currentPrice) && quote.currentPrice > 0);
-}
-
 function quoteDirection(change: number): QuoteDirection {
   if (change > 0) return 'up';
   return change < 0 ? 'down' : 'flat';
+}
+
+interface DisplayedQuote extends WatchlistQuote {
+  sourceLabel?: string;
+  priceKind?: 'trade' | 'bar_close';
+}
+
+const SESSION_OPTIONS: WatchlistSession[] = ['pre', 'regular', 'post'];
+const QUOTE_SOURCES: Record<string, string> = {
+  alpaca_iex: 'Alpaca IEX', alpaca_sip_delayed: 'Alpaca SIP', yfinance: 'Yahoo Finance',
+};
+
+function sessionQuotes(snapshot: WatchlistQuotesSnapshot | null, session: WatchlistSession, delayedLabel: string) {
+  const result = new Map<string, DisplayedQuote>();
+  for (const quote of snapshot?.quotes ?? []) {
+    const key = getUsQuoteKey(quote.stockCode);
+    if (!key) continue;
+    if (session === 'regular') {
+      result.set(key, quote);
+      continue;
+    }
+    const extended = session === 'pre' ? quote.preMarket : quote.postMarket;
+    if (!extended || !snapshot?.sessionDate || extended.sessionDate !== snapshot.sessionDate
+      || !Number.isFinite(Date.parse(extended.providerTimestamp))) continue;
+    result.set(key, {
+      stockCode: quote.stockCode, currentPrice: extended.price, changePercent: extended.changePercent,
+      providerDate: extended.sessionDate, providerTimestamp: extended.observedThrough ?? extended.providerTimestamp,
+      fetchedAt: extended.fetchedAt ?? quote.fetchedAt, stale: false, priceKind: extended.priceKind,
+      sourceLabel: extended.source === 'alpaca_sip_delayed'
+        ? `Alpaca SIP · ${delayedLabel}` : QUOTE_SOURCES[extended.source] ?? extended.source,
+    });
+  }
+  return result;
 }
 
 function getWatchlistBreadth(quoteKeys: string[], quotesByCode: ReadonlyMap<string, WatchlistQuote>) {
@@ -67,7 +100,7 @@ function getWatchlistBreadth(quoteKeys: string[], quotesByCode: ReadonlyMap<stri
   for (const key of quoteKeys) {
     const quote = quotesByCode.get(key);
     const change = quote?.changePercent;
-    if (!quote?.stale && typeof change === 'number' && Number.isFinite(change)) counts[quoteDirection(change)] += 1;
+    if (hasQuotePrice(quote) && !quote.stale && typeof change === 'number' && Number.isFinite(change)) counts[quoteDirection(change)] += 1;
   }
   return counts;
 }
@@ -295,16 +328,17 @@ const WatchlistBreadth: React.FC<{ counts: Record<QuoteDirection, number>; eligi
 
 const WatchlistQuoteLine: React.FC<{
   id: string;
-  quote?: WatchlistQuote;
+  quote?: DisplayedQuote;
+  session: WatchlistSession;
   unavailable: boolean;
   pending: boolean;
-}> = ({ id, quote, unavailable, pending }) => {
+}> = ({ id, quote, session, unavailable, pending }) => {
   const { language, t } = useUiLanguage();
   const text = WATCHLIST_LEDGER_TEXT[language];
   const locale = language === 'zh' ? 'zh-CN' : 'en-US';
   if (!hasQuotePrice(quote)) {
     return <span id={id} className={styles.quote}><span className={styles.quoteMeta}>
-      {pending ? text.quotePending : t('watchlist.quoteUnavailable')}
+      {pending ? text.quotePending : session === 'regular' ? t('watchlist.quoteUnavailable') : text.sessionMissing}
     </span></span>;
   }
 
@@ -332,11 +366,12 @@ const WatchlistQuoteLine: React.FC<{
   const providerTime = formatEasternTime(quote.providerTimestamp, locale);
   const cacheTime = formatEasternTime(quote.fetchedAt, locale);
   const timing = providerTime ? text.providerTime(providerTime) : cacheTime ? text.fetchedTime(cacheTime) : null;
+  const quoteSource = [quote.sourceLabel, quote.priceKind === 'bar_close' ? text.fiveMinuteClose : null].filter(Boolean).join(' · ');
   const description = [
     `${t('watchlist.quotePrice')} ${price}`,
     changeText && `${t('watchlist.quoteDayChange')} ${changeText}`,
     direction && text[direction],
-    timing,
+    timing, quoteSource,
     isOlderQuote && t('watchlist.quoteOlder'),
   ].filter(Boolean).join(' · ');
 
@@ -352,7 +387,8 @@ const WatchlistQuoteLine: React.FC<{
           <span>{changeText}</span>
         </span>
       ) : null}
-      {timing ? <time aria-hidden="true" className={isOlderQuote ? styles.quoteMeta : 'sr-only'} dateTime={providerTime ? quote.providerTimestamp ?? undefined : quote.fetchedAt}>{timing}</time> : null}
+      {timing ? <time aria-hidden="true" className={isOlderQuote || session !== 'regular' ? styles.quoteMeta : 'sr-only'} dateTime={providerTime ? quote.providerTimestamp ?? undefined : quote.fetchedAt}>{timing}</time> : null}
+      {quoteSource ? <span aria-hidden="true" className={styles.quoteMeta}>{quoteSource}</span> : null}
       {isOlderQuote ? <span aria-hidden="true" className={styles.quoteMeta}>{t('watchlist.quoteOlder')}</span> : null}
     </span>
   );
@@ -361,15 +397,17 @@ const WatchlistQuoteLine: React.FC<{
 const WatchlistRowItem: React.FC<{
   row: HomeWatchlistRow;
   showQuote: boolean;
-  quote?: WatchlistQuote;
+  quote?: DisplayedQuote;
+  session: WatchlistSession;
   quotesPending: boolean;
   quotesUnavailable: boolean;
   onRemove: (code: string) => Promise<void>;
   onOpenDetail: (row: HomeWatchlistRow) => void;
+  onOpenChart?: () => void;
   managing: boolean;
   disabled: boolean;
   selected: boolean;
-}> = ({ row, showQuote, quote, quotesPending, quotesUnavailable, onRemove, onOpenDetail, managing, disabled, selected }) => {
+}> = ({ row, showQuote, quote, session, quotesPending, quotesUnavailable, onRemove, onOpenDetail, onOpenChart, managing, disabled, selected }) => {
   const { t, language } = useUiLanguage();
   const signalDescriptionId = useId();
   const quoteDescriptionId = useId();
@@ -407,7 +445,7 @@ const WatchlistRowItem: React.FC<{
     : signals.state;
 
   return (
-    <li className={styles.row} data-managing={managing} data-selected={selected} data-testid={`watchlist-row-${row.code}`}>
+    <li className={styles.row} data-chart={Boolean(onOpenChart)} data-managing={managing} data-selected={selected} data-testid={`watchlist-row-${row.code}`}>
       <button
         type="button"
         aria-pressed={selected}
@@ -448,7 +486,7 @@ const WatchlistRowItem: React.FC<{
           ) : null}
         </span>
         {showQuote ? (
-          <WatchlistQuoteLine id={quoteDescriptionId} quote={quote} pending={quotesPending} unavailable={quotesUnavailable} />
+          <WatchlistQuoteLine id={quoteDescriptionId} quote={quote} session={session} pending={quotesPending} unavailable={quotesUnavailable} />
         ) : null}
         {managing || row.activeTask ? (
           <span className={styles.analysisState}>
@@ -460,16 +498,27 @@ const WatchlistRowItem: React.FC<{
           </span>
         ) : null}
       </button>
-      {managing ? (
-        <button
-          type="button"
-          className={`${styles.remove} grid h-11 w-11 place-items-center rounded-md hover:bg-hover disabled:cursor-not-allowed disabled:opacity-60`}
-          disabled={disabled}
-          aria-label={t('watchlist.removeAria', { code: row.code })}
-          onClick={() => void onRemove(row.code)}
-        >
-          <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-        </button>
+      {managing || onOpenChart ? (
+        <div className={styles.rowActions}>
+          {onOpenChart ? (
+            <button type="button" className={styles.openChart} onClick={onOpenChart}
+              aria-label={adviceText.chartFor(row.code)}>
+              <ChartCandlestick size={15} aria-hidden="true" />
+              <span>{adviceText.chart}</span>
+            </button>
+          ) : null}
+          {managing ? (
+            <button
+              type="button"
+              className={`${styles.remove} grid h-11 w-11 place-items-center rounded-md hover:bg-hover disabled:cursor-not-allowed disabled:opacity-60`}
+              disabled={disabled}
+              aria-label={t('watchlist.removeAria', { code: row.code })}
+              onClick={() => void onRemove(row.code)}
+            >
+              <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+            </button>
+          ) : null}
+        </div>
       ) : null}
     </li>
   );
@@ -530,6 +579,9 @@ export const HomeStockWorkspace: React.FC<HomeStockWorkspaceProps> = ({
   const { language, t } = useUiLanguage();
   const ledgerText = WATCHLIST_LEDGER_TEXT[language];
   const [draftCode, setDraftCode] = useState('');
+  const [session, setSession] = useState<WatchlistSession>('regular');
+  const [chart, setChart] = useState<{ code: string; date: string; name?: string } | null>(null);
+  const [sort, setSort] = useState(readWatchlistSort);
   const [manageOpen, setManageOpen] = useState(false);
   const [scheduleOpen, setScheduleOpen] = useState(false);
   const controlsId = useId();
@@ -547,10 +599,15 @@ export const HomeStockWorkspace: React.FC<HomeStockWorkspaceProps> = ({
   const standaloneQuotes = useWatchlistQuotes(!watchlistQuotes && activeTab === 'watchlist' && hasUsQuotes && !watchlistLoading, quoteKeys.join(','));
   const quotesState = watchlistQuotes ?? standaloneQuotes;
   const quotesPending = !quotesState.snapshot && !quotesState.isError;
-  const quotesByCode = useMemo(() => (
-    new Map<string, WatchlistQuote>(quotesState.snapshot?.quotes.map((quote) => [getUsQuoteKey(quote.stockCode), quote]))
-  ), [quotesState.snapshot]);
-  const quoteUpdatedTime = formatEasternTime(quotesState.snapshot?.updatedAt, language === 'zh' ? 'zh-CN' : 'en-US');
+  const quotesByCode = useMemo(
+    () => sessionQuotes(quotesState.snapshot, session, ledgerText.delayed), [quotesState.snapshot, session, ledgerText.delayed],
+  );
+  const sessionDate = quotesState.snapshot?.sessionDate;
+  const sortedRows = useMemo(
+    () => sortWatchlistRows(watchlistRows, sort, quotesByCode),
+    [watchlistRows, sort, quotesByCode],
+  );
+  const quoteUpdatedTime = formatEasternTime(session === 'regular' ? quotesState.snapshot?.updatedAt : null, language === 'zh' ? 'zh-CN' : 'en-US');
   const nextQuoteRefreshTime = !quotesState.isError
     ? formatEasternTime(quotesState.snapshot?.nextRefreshAt, language === 'zh' ? 'zh-CN' : 'en-US')
     : null;
@@ -611,6 +668,14 @@ export const HomeStockWorkspace: React.FC<HomeStockWorkspaceProps> = ({
     if (!code) return;
     setWorkspaceNotice(null);
     void onAddToWatchlist(code).then(() => setDraftCode(''));
+  };
+
+  const openSessionChart = (row: HomeWatchlistRow) => {
+    const selectedQuote = quotesByCode.get(getUsQuoteKey(row.code));
+    setChart({
+      code: row.code, name: row.latestItem?.stockName ?? row.stockName,
+      date: selectedQuote?.providerDate ?? sessionDate ?? easternSessionDate(Date.now()),
+    });
   };
 
   const handleWatchlistRowOpen = (row: HomeWatchlistRow) => {
@@ -689,7 +754,8 @@ export const HomeStockWorkspace: React.FC<HomeStockWorkspaceProps> = ({
         {activeTab === 'watchlist' ? (
           <>
             <DashboardPanelHeader
-              className="mb-0"
+              className="mb-0 flex-wrap gap-y-0"
+              headingClassName="shrink-0 whitespace-nowrap"
               title={t('watchlist.title')}
               titleClassName="text-xl font-semibold leading-tight sm:text-2xl"
               actions={(
@@ -735,7 +801,7 @@ export const HomeStockWorkspace: React.FC<HomeStockWorkspaceProps> = ({
                   <div className={styles.coverage}>
                     <span className={styles.marketState}>
                       <StatusDot tone={!quotesState.isError && quotesState.snapshot?.marketState === 'open' ? 'success' : 'neutral'} className="h-1.5 w-1.5" />
-                      <span>{t('watchlist.quotesTitle')} · <span>{quoteMarketState}</span></span>
+                      <span>{t('watchlist.quotesTitle')} · <span>{session === 'regular' ? quoteMarketState : ledgerText.sessions[session]}</span></span>
                     </span>
                     {quoteUpdatedTime ? <span>{t('watchlist.quotesUpdated', { time: quoteUpdatedTime })}</span> : null}
                     {quotesState.snapshot ? <span>{ledgerText.coverage} {quoteCoverage}/{quoteKeys.length}</span> : null}
@@ -856,6 +922,39 @@ export const HomeStockWorkspace: React.FC<HomeStockWorkspaceProps> = ({
           />
         ) : (
           <div className={styles.ledger}>
+            <div className={styles.ledgerControls}>
+              {hasUsQuotes ? (
+                <div role="group" aria-label={ledgerText.session} className={styles.sessionTabs}>
+                  {SESSION_OPTIONS.map((value) => (
+                    <button key={value} type="button" aria-pressed={session === value}
+                      onClick={() => setSession(value)}>{ledgerText.sessions[value]}</button>
+                  ))}
+                </div>
+              ) : null}
+              <label className={styles.sortControl}>
+                {ledgerText.sortBy}
+                <select
+                  value={sort}
+                  onChange={(event) => {
+                    const next = WATCHLIST_SORTS.find((option) => option === event.target.value);
+                    if (next) {
+                      setSort(next);
+                      saveWatchlistSort(next);
+                    }
+                  }}
+                >
+                  {WATCHLIST_SORTS.map((option) => (
+                    <option key={option} value={option}>{ledgerText.sortOptions[option]}</option>
+                  ))}
+                </select>
+              </label>
+            </div>
+            {hasUsQuotes && session !== 'regular' ? (
+              <p className={styles.sessionInfo}>
+                {sessionDate ? <time dateTime={sessionDate}>{sessionDate} ET · </time> : null}
+                {session === 'pre' ? ledgerText.preChange : ledgerText.postChange}
+              </p>
+            ) : null}
             <div
               className={styles.ledgerScroll}
               data-testid="home-stock-workspace-scroll"
@@ -863,20 +962,23 @@ export const HomeStockWorkspace: React.FC<HomeStockWorkspaceProps> = ({
               tabIndex={0}
               aria-label={ledgerText.scrollRegion}
             >
-              <div className={styles.columnHeader} data-managing={showManage} aria-hidden="true">
+              <div className={styles.columnHeader} data-chart={hasUsQuotes} data-managing={showManage} aria-hidden="true">
                 <div className={styles.columnHeaderMain}>
                   <span>{ledgerText.security}</span>
-                  <span className="text-right">{hasUsQuotes ? ledgerText.quote : ''}</span>
+                  <span className="text-right">{hasUsQuotes ? (session === 'regular' ? ledgerText.quote : ledgerText.sessionQuote) : ''}</span>
                   {showManage ? <span className={styles.analysisHeading}>{ledgerText.analysis}</span> : null}
                 </div>
               </div>
               <ul aria-label={t('watchlist.title')}>
-                {watchlistRows.map((row) => (
+                {sortedRows.map((row) => (
                   <WatchlistRowItem
                     key={row.code}
                     row={row}
                     showQuote={Boolean(getUsQuoteKey(row.code))}
                     quote={quotesByCode.get(getUsQuoteKey(row.code))}
+                    session={session}
+                    onOpenChart={getUsQuoteKey(row.code) && row.assetType !== 'index' && !US_INDEX_CODES.has(getUsQuoteKey(row.code))
+                      ? () => openSessionChart(row) : undefined}
                     quotesPending={quotesPending}
                     quotesUnavailable={quotesState.isError}
                     onRemove={async (code) => {
@@ -952,6 +1054,11 @@ export const HomeStockWorkspace: React.FC<HomeStockWorkspaceProps> = ({
           )}
         </ScrollArea>
       )}
+      {chart ? (
+        <WatchlistSessionChart stockCode={chart.code} stockName={chart.name} session={session}
+          sessionDate={chart.date} onSessionChange={setSession}
+          onDateChange={(date) => setChart({ ...chart, date })} onClose={() => setChart(null)} />
+      ) : null}
     </aside>
   );
 };

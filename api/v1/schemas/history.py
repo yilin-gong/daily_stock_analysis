@@ -24,13 +24,14 @@ from src.services.us_volume_profile_evidence import is_valid_us_volume_profile
 
 
 ChartDirection = Literal["bullish", "bearish"]
-ReportTechnicalChartInterval = Literal["1d", "1h"]
+ReportTechnicalChartInterval = Literal["1d", "1h", "5m"]
+ReportTechnicalChartSession = Literal["pre", "regular", "post"]
 
 
 class ReportTechnicalChartBar(BaseModel):
     date: date
-    timestamp: Optional[AwareDatetime] = Field(None, description="Start of the hourly regular-session bar")
-    ended_at: Optional[AwareDatetime] = Field(None, description="End of the hourly regular-session bar")
+    timestamp: Optional[AwareDatetime] = Field(None, description="Start of the intraday bar")
+    ended_at: Optional[AwareDatetime] = Field(None, description="End of the intraday bar")
     shortened: Optional[bool] = Field(None, description="Regular-session interval shorter than one hour")
     open: float
     high: float
@@ -110,16 +111,18 @@ class ReportTechnicalChartIndicators(TypedDict, total=False):
     volume_sma: ReportTechnicalVolumeSmaParameters
 
 
-class ReportTechnicalChart(BaseModel):
-    report_id: int
+class _TechnicalChartPriceWindow(BaseModel):
     stock_code: str
     market: Optional[str] = None
     interval: ReportTechnicalChartInterval = "1d"
-    report_at: Optional[AwareDatetime] = None
     as_of_session: Optional[date] = None
-    as_of_at: Optional[AwareDatetime] = Field(None, description="End of the latest eligible hourly bar")
-    session_timezone: Optional[str] = Field(None, description="IANA timezone of the hourly market session")
-    provider_fetched_at: Optional[AwareDatetime] = Field(None, description="When the hourly provider data was retrieved")
+    as_of_at: Optional[AwareDatetime] = Field(None, description="End of the latest eligible intraday bar")
+    session_timezone: Optional[str] = Field(None, description="IANA timezone of the intraday market session")
+    provider_fetched_at: Optional[AwareDatetime] = Field(None, description="When intraday provider data was retrieved")
+    market_session: Optional[ReportTechnicalChartSession] = None
+    session_date: Optional[date] = None
+    session_starts_at: Optional[AwareDatetime] = None
+    session_ends_at: Optional[AwareDatetime] = None
     status: Literal["available", "partial", "unavailable"]
     reason: Optional[str] = None
     source: Optional[str] = None
@@ -127,8 +130,18 @@ class ReportTechnicalChart(BaseModel):
     data_mode: Optional[Literal["report_snapshot", "local_reconstruction", "provider_reconstruction"]] = None
     price_cache: Optional[Literal["saved", "reused"]] = None
     bars: List[ReportTechnicalChartBar] = Field(default_factory=list)
+
+
+class ReportTechnicalChart(_TechnicalChartPriceWindow):
+    report_id: int
+    report_at: Optional[AwareDatetime] = None
     indicators: ReportTechnicalChartIndicators = Field(default_factory=dict)
     momentum_indicators: Optional[ReportTechnicalChartMomentum] = None
+
+
+class StockSessionChart(_TechnicalChartPriceWindow):
+    interval: Literal["5m"] = "5m"
+    market_session: ReportTechnicalChartSession
 
 
 class HistoryItem(BaseModel):

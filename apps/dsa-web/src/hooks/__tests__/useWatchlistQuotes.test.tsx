@@ -77,6 +77,19 @@ describe('useWatchlistQuotes', () => {
     expect(getSnapshot).toHaveBeenCalledTimes(2);
   });
 
+  it('reads the extended-hours cache before the next regular opening', async () => {
+    const snapshot = {
+      ...openSnapshot, marketState: 'closed' as const,
+      nextRefreshAt: '2026-12-07T14:30:00Z', nextExtendedRefreshAt: '2026-12-04T16:30:00Z',
+    };
+    getSnapshot.mockResolvedValue(snapshot);
+    renderHook(() => useWatchlistQuotes(true, 'AAPL'));
+    await advance(7_999);
+    expect(getSnapshot).toHaveBeenCalledOnce();
+    await advance(1);
+    expect(getSnapshot).toHaveBeenCalledTimes(2);
+  });
+
   it('keeps the previous snapshot when a cache read fails and retries after one minute', async () => {
     const updated = { ...openSnapshot, updatedAt: '2026-12-04T16:30:02Z' };
     getSnapshot.mockResolvedValueOnce(openSnapshot).mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce(updated);

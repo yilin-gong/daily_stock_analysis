@@ -100,7 +100,7 @@ describe('Technical chart playback', () => {
       expect(readValue('Volume SuperTrend')).toBe('97.25');
       press('挤压动量');
       expect(readValue('动量')).toBe('1.75');
-      expect(readValue('挤压状态')).toBe('挤压解除');
+      expect(readValue('挤压状态')).toBe('本根刚解除挤压');
       press('TSI / RSI');
       expect(readValue('TSI')).toBe('12.50');
       expect(readValue('RSI')).toBe('61.00');
@@ -109,6 +109,8 @@ describe('Technical chart playback', () => {
       act(() => vi.advanceTimersByTime(900));
       expect(displayedDays()).toEqual(DAYS.slice(0, 3));
       expect(readValue('TSI')).toBe('13.50');
+      press('挤压动量');
+      expect(readValue('挤压状态')).toBe('未处于挤压');
       act(() => vi.advanceTimersByTime(900));
       expect(displayedDays()).toEqual(DAYS);
       expect(screen.getByRole('button', { name: '重播' })).toBeVisible();
@@ -192,7 +194,7 @@ describe('Technical chart playback', () => {
       expect(screen.queryByText('部分交易日缺少行情。')).not.toBeInTheDocument();
       press('挤压动量');
       expect(readValue('动量')).toBe('1.75');
-      expect(readValue('挤压状态')).toBe('挤压解除');
+      expect(readValue('挤压状态')).toBe('本根刚解除挤压');
       press('播放');
       act(() => vi.advanceTimersByTime(900));
       expect(displayedDays()).toEqual([DAYS[0], DAYS[1], DAYS[3]]);

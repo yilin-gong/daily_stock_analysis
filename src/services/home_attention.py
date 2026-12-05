@@ -401,7 +401,9 @@ def _daily_events(
 
 
 def refresh_home_daily_coverage(db_manager: DatabaseManager, watchlist: Iterable[str], *, now: datetime) -> bool:
-    """Let the scheduler bound refill to real holdings and configured watchlist gaps."""
+    """Archive OHLCV for tracked symbols independently of local close/volume evidence."""
+    from src.services.home_daily_backfill import home_daily_sessions, schedule_home_daily_backfill
+
     market_now = get_market_now("us", current_time=now)
     try:
         holdings = _read_holdings(db_manager, account_id=None, as_of=market_now.date())
@@ -409,7 +411,7 @@ def refresh_home_daily_coverage(db_manager: DatabaseManager, watchlist: Iterable
         _source_error("holdings", exc)
         holdings = {}
     codes = _Universe(holdings, {code for raw in watchlist if (code := _us_code(raw))}).codes
-    return bool(codes) and read_home_daily_evidence(db_manager, codes, now=market_now, allow_backfill=True).refresh_pending
+    return bool(codes) and schedule_home_daily_backfill(db_manager, codes, home_daily_sessions(market_now), now=market_now)
 
 
 def _earnings_event(universe: _Universe, row: dict) -> dict[str, Any]:

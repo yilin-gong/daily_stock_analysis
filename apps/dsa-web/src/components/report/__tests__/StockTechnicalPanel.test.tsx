@@ -160,7 +160,7 @@ describe('StockTechnicalPanel', () => {
     fireEvent.click(screen.getByRole('button', { name: '挤压动量' }));
     expect(screen.getByRole('button', { name: '挤压动量' })).toHaveAttribute('aria-pressed', 'true');
     expect(screen.getByTestId('stock-technical-squeeze').querySelectorAll('[data-histogram]')).toHaveLength(1);
-    expect(within(values).getByText('挤压解除')).toBeVisible();
+    expect(within(values).getByText('本根刚解除挤压')).toBeVisible();
     expect(screen.getByTestId('stock-technical-chart').querySelector('[data-signal]')).not.toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: 'TSI / RSI' }));

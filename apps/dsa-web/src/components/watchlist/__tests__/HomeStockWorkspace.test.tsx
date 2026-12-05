@@ -1,5 +1,5 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { earningsCalendarApi } from '../../../api/earningsCalendar';
 import { watchlistQuotesApi } from '../../../api/watchlistQuotes';
 import { UiLanguageProvider } from '../../../contexts/UiLanguageContext';
@@ -14,6 +14,13 @@ vi.mock('../../../api/watchlistQuotes', () => ({
 vi.mock('../../../api/earningsCalendar', () => ({
   earningsCalendarApi: { getSnapshot: vi.fn() },
 }));
+
+const WATCHLIST_SORT_STORAGE_KEY = 'dsa.watchlist.sort';
+
+function renderedWatchlistOrder() {
+  return within(screen.getByTestId('home-stock-workspace-scroll')).getAllByRole('listitem')
+    .map((row) => row.dataset.testid?.replace(/^watchlist-row-/, ''));
+}
 
 function renderWorkspace({
   watchlistRows,
@@ -79,17 +86,21 @@ function renderWorkspace({
     onRefreshWatchlist,
     onAnalyzeWatchlist,
     onRemoveFromWatchlist,
+    unmount: view.unmount,
     rerenderWatchlistRows: (rows: HomeWatchlistRow[]) => view.rerender(renderView(rows)),
   };
 }
 
 describe('HomeStockWorkspace', () => {
   beforeEach(() => {
+    window.localStorage.removeItem(WATCHLIST_SORT_STORAGE_KEY);
     vi.mocked(watchlistQuotesApi.getSnapshot).mockReset();
     vi.mocked(watchlistQuotesApi.getSnapshot).mockImplementation(() => new Promise(() => undefined));
     vi.mocked(earningsCalendarApi.getSnapshot).mockReset();
     vi.mocked(earningsCalendarApi.getSnapshot).mockImplementation(() => new Promise(() => undefined));
   });
+
+  afterEach(() => window.localStorage.removeItem(WATCHLIST_SORT_STORAGE_KEY));
 
   it('shows the latest saved advice beside the symbol and preserves explicit missing advice', () => {
     const stockDate = '2026-12-04T09:15:00-05:00';
@@ -110,7 +121,7 @@ describe('HomeStockWorkspace', () => {
     const microsoft = within(screen.getByTestId('watchlist-row-MSFT'));
     expect(microsoft.getByText('MSFT').parentElement).toContainElement(microsoft.getByText('观望'));
     expect(microsoft.getByText('观望')).toHaveAttribute('title', expect.stringMatching(/^上次报告建议：观望 · \d{4}/));
-    expect(microsoft.getByRole('button')).toHaveAccessibleDescription(expect.stringContaining('上次报告建议：观望'));
+    expect(microsoft.getByRole('button', { pressed: false })).toHaveAccessibleDescription(expect.stringContaining('上次报告建议：观望'));
     expect(within(screen.getByTestId('watchlist-row-BRK-B')).getByText('减仓')).toHaveAttribute('data-previous', 'true');
     const nvidia = within(screen.getByTestId('watchlist-row-NVDA'));
     expect(nvidia.getByText('暂无建议')).toBeVisible();
@@ -259,8 +270,118 @@ describe('HomeStockWorkspace', () => {
     expect(breadth.getByText('Up 1')).toBeVisible();
     expect(breadth.getByText('Flat 1')).toBeVisible();
     expect(breadth.getByText('Down 1')).toBeVisible();
-    expect(within(screen.getByTestId('watchlist-row-NVDA')).getByRole('button')).toHaveAccessibleDescription(/Daily change 0\.00% · Flat/);
+    expect(within(screen.getByTestId('watchlist-row-NVDA')).getByRole('button', { pressed: false })).toHaveAccessibleDescription(/Daily change 0\.00% · Flat/);
     expect(within(screen.getByTestId('watchlist-row-AMD')).queryByText(/NaN/)).not.toBeInTheDocument();
+  });
+
+  it('offers native symbol sorting before quotes arrive, saves the preference and restores the original order', () => {
+    const codes = ['TSLA', 'MSFT', 'AAPL', 'NVDA'];
+    const watchlistRows = codes.map((code) => ({ code, analyzedToday: false }));
+    const first = renderWorkspace({ watchlistRows });
+    const sort = screen.getByRole('combobox', { name: '排序' });
+
+    expect(sort.tagName).toBe('SELECT');
+    expect(sort).toBeEnabled();
+    expect(sort).toHaveValue('original');
+    expect(renderedWatchlistOrder()).toEqual(codes);
+    fireEvent.change(sort, { target: { value: 'symbol-asc' } });
+    expect(renderedWatchlistOrder()).toEqual(['AAPL', 'MSFT', 'NVDA', 'TSLA']);
+    fireEvent.change(sort, { target: { value: 'symbol-desc' } });
+    expect(renderedWatchlistOrder()).toEqual(['TSLA', 'NVDA', 'MSFT', 'AAPL']);
+    expect(window.localStorage.getItem(WATCHLIST_SORT_STORAGE_KEY)).toBe('symbol-desc');
+    first.unmount();
+
+    renderWorkspace({ watchlistRows, language: 'en' });
+    const restored = screen.getByRole('combobox', { name: 'Sort by' });
+    expect(restored).toHaveValue('symbol-desc');
+    expect(renderedWatchlistOrder()).toEqual(['TSLA', 'NVDA', 'MSFT', 'AAPL']);
+    fireEvent.change(restored, { target: { value: 'original' } });
+    expect(renderedWatchlistOrder()).toEqual(codes);
+  });
+
+  it('sorts displayed prices and changes with stable ties and unavailable values last in both directions', async () => {
+    const fetchedAt = '2026-03-09T14:31:00Z';
+    vi.mocked(watchlistQuotesApi.getSnapshot).mockResolvedValue({
+      marketState: 'open', updatedAt: fetchedAt, nextRefreshAt: null,
+      quotes: [
+        { stockCode: 'AMD', currentPrice: 120, changePercent: 0, fetchedAt, stale: false },
+        { stockCode: 'META', currentPrice: Number.POSITIVE_INFINITY, changePercent: 19, fetchedAt, stale: false },
+        { stockCode: 'MSFT', currentPrice: 200, changePercent: -1.1, fetchedAt, stale: true },
+        { stockCode: 'AAPL', currentPrice: 120, changePercent: Number.NaN, fetchedAt, stale: false },
+        { stockCode: 'TSLA', currentPrice: 0, changePercent: 9, fetchedAt, stale: false },
+        { stockCode: 'AMZN', currentPrice: 180, changePercent: 2.22, fetchedAt, stale: false },
+        { stockCode: 'NVDA', currentPrice: 300, changePercent: 2.22, fetchedAt, stale: false },
+      ],
+    });
+    const codes = ['TSLA', 'NVDA', 'AAPL', 'AMD', 'MSFT', 'META', 'GOOG', 'AMZN'];
+    renderWorkspace({ language: 'en', watchlistRows: codes.map((code) => ({ code, analyzedToday: false })) });
+    await screen.findByText('$300.00');
+    const sort = screen.getByRole('combobox', { name: 'Sort by' });
+
+    fireEvent.change(sort, { target: { value: 'price-desc' } });
+    expect(renderedWatchlistOrder()).toEqual(['NVDA', 'MSFT', 'AMZN', 'AAPL', 'AMD', 'TSLA', 'META', 'GOOG']);
+    fireEvent.change(sort, { target: { value: 'price-asc' } });
+    expect(renderedWatchlistOrder()).toEqual(['AAPL', 'AMD', 'AMZN', 'MSFT', 'NVDA', 'TSLA', 'META', 'GOOG']);
+    fireEvent.change(sort, { target: { value: 'change-desc' } });
+    expect(renderedWatchlistOrder()).toEqual(['NVDA', 'AMZN', 'AMD', 'MSFT', 'TSLA', 'AAPL', 'META', 'GOOG']);
+    fireEvent.change(sort, { target: { value: 'change-asc' } });
+    expect(renderedWatchlistOrder()).toEqual(['MSFT', 'AMD', 'NVDA', 'AMZN', 'TSLA', 'AAPL', 'META', 'GOOG']);
+  });
+
+  it('switches ranking, values and coverage to the selected trading session', async () => {
+    const fetchedAt = '2026-12-04T23:30:00Z';
+    const sessionDate = '2026-12-04';
+    const pre = { price: 145, changePercent: 2, providerTimestamp: '2026-12-04T13:00:00Z', sessionDate, source: 'alpaca_iex' };
+    const post = { ...pre, price: 140, changePercent: null, providerTimestamp: fetchedAt };
+    vi.mocked(watchlistQuotesApi.getSnapshot).mockResolvedValue({
+      marketState: 'closed', sessionDate, updatedAt: fetchedAt, nextRefreshAt: null,
+      quotes: [
+        { stockCode: 'AAPL', currentPrice: 150, changePercent: 5, fetchedAt, stale: false, postMarket: post,
+          preMarket: { ...pre, sessionDate: '2026-12-03', price: 999 } },
+        { stockCode: 'NVDA', currentPrice: null, changePercent: null, fetchedAt, stale: true,
+          preMarket: pre, postMarket: { ...post, price: 138, changePercent: -1 } },
+      ],
+    });
+    renderWorkspace({ language: 'en', watchlistRows: ['AAPL', 'NVDA'].map((code) => ({ code, analyzedToday: false })) });
+    await screen.findByText('$150.00');
+    fireEvent.change(screen.getByRole('combobox', { name: 'Sort by' }), { target: { value: 'change-desc' } });
+    expect(renderedWatchlistOrder()).toEqual(['AAPL', 'NVDA']);
+    fireEvent.click(screen.getByRole('button', { name: 'Pre-market' }));
+    expect(renderedWatchlistOrder()).toEqual(['NVDA', 'AAPL']);
+    expect(screen.getByText('$145.00')).toBeVisible();
+    expect(screen.getByText('Alpaca IEX')).toBeVisible();
+    expect(screen.getByText('No quote for this session')).toBeVisible();
+    expect(screen.queryByText('$999.00')).not.toBeInTheDocument();
+    expect(screen.queryByText('$150.00')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'After hours' }));
+    expect(renderedWatchlistOrder()).toEqual(['NVDA', 'AAPL']);
+    expect(screen.getByText('$140.00')).toBeVisible();
+    expect(within(screen.getByTestId('watchlist-row-AAPL')).queryByText('0.00%')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'View NVDA chart' })).toBeEnabled();
+    expect(watchlistQuotesApi.getSnapshot).toHaveBeenCalledOnce();
+  });
+
+  it('reorders rows when new quotes arrive without changing the selected ordering', async () => {
+    const fetchedAt = '2026-03-09T14:31:00Z';
+    const market = { marketState: 'open', updatedAt: fetchedAt, nextRefreshAt: null } as const;
+    const apple = { stockCode: 'AAPL', currentPrice: 101, changePercent: null, fetchedAt, stale: false };
+    const microsoft = { stockCode: 'MSFT', currentPrice: 180, changePercent: null, fetchedAt, stale: false };
+    vi.mocked(watchlistQuotesApi.getSnapshot)
+      .mockResolvedValueOnce({ ...market, quotes: [apple, microsoft] })
+      .mockResolvedValueOnce({ ...market, quotes: [{ ...apple, currentPrice: 220 }, microsoft] });
+    const { onRefreshWatchlist } = renderWorkspace({
+      language: 'en', watchlistRows: ['AAPL', 'MSFT'].map((code) => ({ code, analyzedToday: false })),
+    });
+    await screen.findByText('$180.00');
+    const sort = screen.getByRole('combobox', { name: 'Sort by' });
+    fireEvent.change(sort, { target: { value: 'price-desc' } });
+    expect(renderedWatchlistOrder()).toEqual(['MSFT', 'AAPL']);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh watchlist items' }));
+    await screen.findByText('$220.00');
+    expect(renderedWatchlistOrder()).toEqual(['AAPL', 'MSFT']);
+    expect(sort).toHaveValue('price-desc');
+    expect(onRefreshWatchlist).toHaveBeenCalledOnce();
   });
 
   it('shows all rows and batch actions before watchlist management is opened', async () => {

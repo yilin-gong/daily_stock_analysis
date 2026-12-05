@@ -194,4 +194,4 @@ def test_scheduler_checks_active_holdings_and_watchlist_gaps_without_earnings_or
 
     monkeypatch.setattr(refill, "schedule_home_daily_backfill", schedule)
     assert refresh_home_daily_coverage(store, ["AAPL", "BRK-B.US", "600519"], now=SATURDAY)
-    assert calls == [(["BRK.B"], dates, SATURDAY)]
+    assert calls == [(["AAPL", "BRK.B"], dates, SATURDAY)]

@@ -12,13 +12,13 @@
 """
 
 import logging
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from typing import Optional
 import re
 
 from fastapi import APIRouter, File, HTTPException, Query, Request, UploadFile, Depends
 
-from api.deps import get_config_dep, get_system_config_service
+from api.deps import get_config_dep, get_database_manager, get_system_config_service
 
 from api.v1.schemas.stocks import (
     AnalystPriceTargetsResponse,
@@ -31,7 +31,7 @@ from api.v1.schemas.stocks import (
     StockProfileResponse,
     StockQuote,
 )
-from api.v1.schemas.history import WatchlistRequest, WatchlistResponse
+from api.v1.schemas.history import ReportTechnicalChartSession, StockSessionChart, WatchlistRequest, WatchlistResponse
 from api.v1.schemas.common import ErrorResponse
 from src.config import Config
 from src.core.trading_calendar import get_market_now
@@ -53,6 +53,7 @@ from src.services.us_analyst_price_targets import get_us_analyst_price_targets
 from src.services.us_earnings_calendar import earnings_symbol, get_tracked_us_earnings, summarize_tracked_earnings
 from src.services.watchlist_quotes import WatchlistQuotesResponse, read_watchlist_quotes
 from src.services.watchlist_service import edit_watchlist, watchlist_match_key
+from src.storage import DatabaseManager
 from data_provider.base import normalize_stock_code
 from data_provider.us_index_mapping import is_us_stock_code
 
@@ -330,6 +331,18 @@ def get_watchlist(
 @router.get("/watchlist/quotes", response_model=WatchlistQuotesResponse, summary="获取自选美股行情快照")
 def get_watchlist_quotes(service: SystemConfigService = Depends(get_system_config_service)) -> WatchlistQuotesResponse:
     return read_watchlist_quotes(_read_watchlist_codes(service))
+
+
+@router.get("/watchlist/session-chart", response_model=StockSessionChart, summary="获取美股所选时段的 5 分钟行情")
+def get_watchlist_session_chart(
+    code: str = Query(..., min_length=1, max_length=32),
+    session: ReportTechnicalChartSession = Query("regular"),
+    session_date: date | None = Query(None, description="美东交易日期，默认纽约今日"),
+    db_manager: DatabaseManager = Depends(get_database_manager),
+) -> StockSessionChart:
+    from src.services.us_session_chart import load_stock_session_chart
+
+    return StockSessionChart.model_validate(load_stock_session_chart(db_manager, code, session=session, session_date=session_date))
 
 
 @router.post("/earnings-calendar", response_model=EarningsCalendarResponse, summary="Filter upcoming US earnings")

@@ -76,6 +76,7 @@ def test_watchlist_worker_schedules_cold_daily_sync_once_across_quote_ticks(monk
     calls = []
     monkeypatch.setattr(watchlist_quotes, "_refresh_completed_daily_coverage", lambda: calls.append("daily"))
     monkeypatch.setattr(watchlist_quotes, "_refresh_due", lambda: calls.append("quote"))
+    monkeypatch.setattr(watchlist_quotes, "_refresh_extended_due", lambda: calls.append("extended"))
 
     async def tick(_delay):
         if calls.count("quote") == 2:
@@ -84,4 +85,4 @@ def test_watchlist_worker_schedules_cold_daily_sync_once_across_quote_ticks(monk
     monkeypatch.setattr(asyncio, "sleep", tick)
     with pytest.raises(asyncio.CancelledError):
         asyncio.run(watchlist_quotes.run_watchlist_quote_worker())
-    assert calls == ["daily", "quote", "quote"]
+    assert calls == ["daily", "quote", "extended", "quote", "extended"]

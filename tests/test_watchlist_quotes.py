@@ -1,12 +1,13 @@
 """US watchlist session boundaries and persisted quote refresh behavior."""
 
 import json
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from types import SimpleNamespace
 
 import pytest
 
 from src.services import watchlist_quotes as quotes
+from src.services import watchlist_extended_quotes as extended
 
 
 @pytest.mark.parametrize(
@@ -160,7 +161,7 @@ def test_hourly_refresh_uses_current_us_watchlist_and_retains_last_good_quote(tm
 
 @pytest.mark.parametrize(
     "provider_date, provider_timestamp",
-    [("2026-12-03", None), (None, "2026-12-04T01:00:00Z")],
+    [("2026-12-03", None), (None, "2026-12-03T21:00:00Z")],
 )
 def test_last_sessions_quote_is_stale_when_fetched_this_session(provider_date, provider_timestamp):
     manager = SimpleNamespace(get_realtime_quote=lambda *args, **kwargs: SimpleNamespace(
@@ -171,6 +172,160 @@ def test_last_sessions_quote_is_stale_when_fetched_this_session(provider_date, p
     assert quote.stale is True
     assert quote.fetched_at.isoformat() == "2026-12-04T14:30:00+00:00"
     assert quote.provider_timestamp is None if provider_timestamp is None else quote.provider_timestamp is not None
+
+
+@pytest.mark.parametrize("observed", ["2026-12-04T13:00:00Z", "2026-12-04T22:30:00Z"])
+def test_regular_refresh_excludes_explicit_extended_hours_timestamps(observed):
+    manager = SimpleNamespace(get_realtime_quote=lambda *args, **kwargs: SimpleNamespace(
+        price=230.0, change_pct=1.4, provider_timestamp=observed,
+    ))
+    assert quotes._fetch_quote(manager, "AAPL", date(2026, 12, 4)) is None
+
+
+def _extended_row(code, session, *, price=110.0, timestamp=None, phase=None, reference_date=None):
+    time = timestamp if timestamp is not None else session.starts_at + timedelta(minutes=7)
+    return SimpleNamespace(
+        stock_code=code, session_date=session.session_date, phase=phase or session.phase,
+        current_price=price, change_percent=900.0, provider_timestamp=time, observed_through=time,
+        source="alpaca_iex", price_kind="trade", reference_price=100.0,
+        reference_date=reference_date or session.reference_session_date, reference_source="yfinance",
+    )
+
+
+def _extended_test_config(monkeypatch, symbols):
+    from src import config
+    from src.services import alpaca_volume_data
+
+    cfg = SimpleNamespace(stock_list=symbols, refresh_stock_list=lambda: None)
+    monkeypatch.setattr(config, "get_config", lambda: cfg)
+    monkeypatch.setattr(alpaca_volume_data, "alpaca_volume_configured", lambda: False)
+    return cfg
+
+
+def test_weekend_cold_backfill_is_durable_coalesced_and_dated(tmp_path, monkeypatch):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from api.deps import get_system_config_service
+    from api.v1.endpoints import stocks
+
+    weekend = "2026-12-05T16:00:00+00:00"
+    now = datetime.fromisoformat(weekend)
+    _freeze_schedule(monkeypatch, tmp_path, weekend)
+    _extended_test_config(monkeypatch, ["AAPL.US", "MSFT", "^GSPC", "600519"])
+    calls = []
+
+    def fetch(symbols, *, session, now, config):
+        calls.append((session.phase, session.session_date, symbols))
+        if "AAPL" not in symbols:
+            return {}
+        timestamp = session.ends_at - timedelta(minutes=1)
+        return {"AAPL": _extended_row("AAPL", session, timestamp=timestamp)}
+
+    monkeypatch.setattr(extended, "fetch_extended_watchlist_quotes", fetch)
+    snapshot = quotes.read_watchlist_quotes(["AAPL", "MSFT"])
+    assert snapshot.session_date == date(2026, 12, 4)
+    assert snapshot.extended_market_phase is None
+    assert snapshot.quotes == []
+    assert snapshot.next_extended_refresh_at == now + timedelta(seconds=30)
+    assert calls == []
+
+    quotes._refresh_extended_due(now)
+    assert calls == [
+        ("premarket", date(2026, 12, 4), ("AAPL", "MSFT")),
+        ("postmarket", date(2026, 12, 4), ("AAPL", "MSFT")),
+    ]
+    quotes._refresh_extended_due(now + timedelta(minutes=1))
+    assert len(calls) == 2
+    app = FastAPI()
+    app.include_router(stocks.router, prefix="/api/v1/stocks")
+    app.dependency_overrides[get_system_config_service] = lambda: SimpleNamespace(
+        get_watchlist_snapshot=lambda: (["AAPL", "MSFT"], "test"),
+    )
+    with TestClient(app) as client:
+        response = client.get("/api/v1/stocks/watchlist/quotes")
+    assert response.status_code == 200
+    snapshot = response.json()
+    row, = snapshot["quotes"]
+    assert row["current_price"] is None and row["change_percent"] is None and row["stale"]
+    assert row["fetched_at"] == "2026-12-05T16:00:00Z"
+    assert row["pre_market"]["provider_timestamp"] == "2026-12-04T14:29:00Z"
+    assert row["post_market"]["provider_timestamp"] == "2026-12-05T00:59:00Z"
+    assert row["post_market"]["session_date"] == "2026-12-04"
+    assert row["pre_market"]["reference_date"] == "2026-12-03"
+    assert row["post_market"]["reference_date"] == "2026-12-04"
+    assert row["post_market"]["change_percent"] == pytest.approx(10)
+    assert snapshot["next_extended_refresh_at"] == "2026-12-05T16:30:00Z"
+    assert len(calls) == 2
+
+    # Both retry counters were persisted. Only the missing symbol retries,
+    # and there is no third attempt after another half hour.
+    quotes._refresh_extended_due(now + timedelta(minutes=30))
+    quotes._refresh_extended_due(now + timedelta(hours=1))
+    assert calls[-2:] == [
+        ("premarket", date(2026, 12, 4), ("MSFT",)),
+        ("postmarket", date(2026, 12, 4), ("MSFT",)),
+    ]
+    assert len(calls) == 4
+    _freeze_schedule(monkeypatch, tmp_path, "2026-12-07T05:05:00+00:00")
+    monday = quotes.read_watchlist_quotes(["AAPL", "MSFT"])
+    assert monday.session_date == date(2026, 12, 7)
+    assert monday.quotes == []
+    assert monday.next_extended_refresh_at == datetime.fromisoformat("2026-12-07T09:00:00+00:00")
+
+
+def test_extended_worker_keeps_regular_slot_and_fills_new_symbols_in_same_phase_slot(tmp_path, monkeypatch):
+    at = "2026-11-27T18:09:00+00:00"
+    now = datetime.fromisoformat(at)
+    _freeze_schedule(monkeypatch, tmp_path, at)
+    cfg = _extended_test_config(monkeypatch, ["AAPL"])
+    calls = []
+
+    def fetch(symbols, *, session, now, config):
+        calls.append((session.phase, symbols))
+        return {
+            code: _extended_row(
+                code, session,
+                reference_date=date(2026, 11, 24) if code == "MSFT" else None,
+                phase="regular" if code == "BAD" else session.phase,
+            ) for code in symbols
+        }
+
+    monkeypatch.setattr(extended, "fetch_extended_watchlist_quotes", fetch)
+    quotes._save_snapshot(tmp_path / "quotes.json", {
+        "quotes": {
+            "AAPL": {
+                "stock_code": "AAPL", "current_price": 100, "change_percent": 2,
+                "fetched_at": "2026-11-27T18:01:00Z", "provider_timestamp": "2026-11-27T18:00:00Z",
+                "stale": False,
+            },
+            "MSFT": {
+                "stock_code": "MSFT", "current_price": 999, "change_percent": 9,
+                "fetched_at": "2026-11-27T18:02:00Z", "provider_timestamp": "2026-11-27T18:01:00Z",
+                "stale": False,
+            },
+        },
+    })
+    quotes._refresh_extended_due(now)
+    quotes._refresh_extended_due(now + timedelta(seconds=10))
+    cfg.stock_list = ["AAPL", "MSFT", "BAD"]
+    quotes._refresh_extended_due(now + timedelta(seconds=20))
+    assert calls == [
+        ("premarket", ("AAPL",)), ("postmarket", ("AAPL",)),
+        ("premarket", ("MSFT", "BAD")), ("postmarket", ("MSFT", "BAD")),
+    ]
+    # Move the HTTP read forward past actual retrieval of the added symbols.
+    _freeze_schedule(monkeypatch, tmp_path, "2026-11-27T18:09:21+00:00")
+    snapshot = quotes.read_watchlist_quotes(cfg.stock_list).model_dump(mode="json")
+    assert snapshot["market_state"] == "closed"
+    assert snapshot["extended_market_phase"] == "postmarket"
+    assert snapshot["next_extended_refresh_at"] == "2026-11-27T13:10:00-05:00"
+    assert snapshot["next_refresh_at"] == "2026-11-30T14:30:00Z"
+    aapl, msft = snapshot["quotes"]
+    assert aapl["current_price"] == 100 and aapl["post_market"]["price"] == 110
+    assert msft["current_price"] is None and msft["post_market"]["price"] == 110
+    assert msft["post_market"]["change_percent"] is None and msft["post_market"]["reference_date"] is None
+    assert len(calls) == 4
 
 
 def test_worker_records_actual_us_equity_retrieval_by_provider_without_schema_changes(tmp_path, monkeypatch):

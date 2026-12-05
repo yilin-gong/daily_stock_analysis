@@ -6,7 +6,7 @@ import asyncio
 import json
 import logging
 from concurrent.futures import Future, ThreadPoolExecutor, TimeoutError
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta, timezone
 from hashlib import sha256
 from threading import Lock
@@ -20,6 +20,7 @@ from src.services.report_chart_price_cache import (
     CachedChartPrices, claim_chart_prices, finish_chart_prices, read_chart_prices,
 )
 from src.services.report_technical_chart import SNAPSHOT_KEY, _aware_time, _identity, _mapping, _value
+from src.services.us_chart_archive import ArchivedUsBar, chart_archive_bar, chart_archive_editions, read_us_chart_bars, save_us_chart_bars
 from src.storage import DatabaseManager
 
 logger = logging.getLogger(__name__)
@@ -37,9 +38,14 @@ _YAHOO = "Yahoo Finance"
 _ALPACA = "Alpaca SIP"
 _BASIS = "provider_adjusted"
 _SOURCES = {_YAHOO, _ALPACA}
+_ADJUSTMENTS = {_YAHOO: "split_dividend", _ALPACA: "split"}
+_VALID_ADJUSTMENTS = {"split", "split_dividend", "unadjusted"}
 _FIELDS = ("open", "high", "low", "close", "volume")
 _MAX_DOWNLOADS = 2
 _POOL = ThreadPoolExecutor(max_workers=_MAX_DOWNLOADS, thread_name_prefix="report-hourly")
+_WATCHLIST_POOL = ThreadPoolExecutor(max_workers=1, thread_name_prefix="watchlist-hourly")
+_WATCHLIST_JOB_KEY = "us-watchlist-hourly-archive-v1"
+_MAX_WATCHLIST_SYMBOLS = 48
 _LOCK = Lock()
 
 
@@ -56,9 +62,19 @@ class _Edition:
     queried_through: datetime
     fetched_at: datetime
     price_cache: str | None = None
+    adjustment: str | None = None
+
+    @property
+    def effective_adjustment(self) -> str | None:
+        return self.adjustment or _ADJUSTMENTS.get(self.source)
+
+    @property
+    def price_basis(self) -> str:
+        return "unadjusted" if self.effective_adjustment == "unadjusted" else _BASIS
 
 
 _JOBS: dict[tuple[DatabaseManager, str], Future[tuple[_Edition | None, bool]]] = {}
+_WATCHLIST_JOBS: dict[DatabaseManager, Future[None]] = {}
 
 
 def _slots(report_at: datetime) -> tuple[_Slot, ...]:
@@ -124,10 +140,97 @@ def _yahoo_bars(symbol: str, slots: tuple[_Slot, ...]) -> tuple[dict[str, Any], 
         start=slots[0].start, end=slots[-1].end, interval="60m",
         prepost=False, auto_adjust=True, actions=False, timeout=3,
     )
+    return _yahoo_frame_bars(frame, slots)
+
+
+def _yahoo_frame_bars(frame, slots: tuple[_Slot, ...]) -> tuple[dict[str, Any], ...]:
     return _bars([
         (timestamp, {field: row.get(field.capitalize()) for field in _FIELDS})
         for stamp, row in frame.iterrows() if (timestamp := _aware_time(stamp)) is not None
     ], slots)
+
+
+def _yahoo_watchlist_bars(codes: tuple[str, ...], slots: tuple[_Slot, ...]) -> dict[str, tuple[dict[str, Any], ...]]:
+    import pandas as pd
+    import yfinance as yf
+
+    symbols = {code: code.replace(".", "-") for code in codes}
+    frame = yf.download(
+        list(symbols.values()), start=slots[0].start, end=slots[-1].end, interval="60m", prepost=False,
+        auto_adjust=True, actions=False, ignore_tz=False, group_by="ticker", threads=6, timeout=4, progress=False,
+    )
+    if frame is None or frame.empty:
+        return {}
+    multi = isinstance(frame.columns, pd.MultiIndex)
+    returned = set(frame.columns.get_level_values(0)) if multi else set()
+    return {
+        code: _yahoo_frame_bars(frame[ticker] if multi else frame, slots)
+        for code, ticker in symbols.items() if ticker in returned or (not multi and len(symbols) == 1)
+    }
+
+
+def _archive_hourly_bars(
+    candles: Sequence[Mapping[str, Any]], source: str, fetched_at: datetime,
+) -> tuple[ArchivedUsBar, ...]:
+    return tuple(bar for row in candles if (bar := chart_archive_bar(
+        row["timestamp"], row["ended_at"], row, source=source, fetched_at=fetched_at,
+        adjustment=_ADJUSTMENTS[source],
+    )))
+
+
+def _watchlist_attempted(cached: CachedChartPrices | None, through: datetime) -> set[str]:
+    receipt = _mapping(cached.payload) if cached else {}
+    codes = receipt.get("attempted")
+    if _aware_time(receipt.get("through")) != through or not isinstance(codes, list):
+        return set()
+    return {code for code in codes if isinstance(code, str)}
+
+
+def _fill_watchlist_archive(db: DatabaseManager, codes: tuple[str, ...], slots: tuple[_Slot, ...]) -> None:
+    through = slots[-1].end
+    cached = read_chart_prices(db, _WATCHLIST_JOB_KEY)
+    attempted = _watchlist_attempted(cached, through)
+    missing = tuple(code for code in codes if code not in attempted)[:_MAX_WATCHLIST_SYMBOLS]
+    if not missing:
+        return
+    claim = claim_chart_prices(db, _WATCHLIST_JOB_KEY, invalid_saved_at=cached.saved_at if cached else None)
+    if not claim.token:
+        return
+    try:
+        try:
+            returned = _yahoo_watchlist_bars(missing, slots)
+            fetched_at = datetime.now(timezone.utc)
+            saved = save_us_chart_bars(db, "1h", {
+                code: _archive_hourly_bars(bars, _YAHOO, fetched_at) for code, bars in returned.items() if code in missing
+            })
+        except Exception as exc:
+            logger.info("Watchlist hourly history batch unavailable (%s)", type(exc).__name__)
+            saved = False
+
+        finish_chart_prices(db, _WATCHLIST_JOB_KEY, claim.token, payload=json.dumps({
+            "through": through.isoformat(), "attempted": sorted(attempted | set(missing)),
+        }), complete=saved)
+    except Exception:
+        finish_chart_prices(db, _WATCHLIST_JOB_KEY, claim.token, payload=None, complete=False)
+        raise
+
+
+def schedule_watchlist_hourly_archive(db: DatabaseManager, watchlist: Sequence[str], *, now: datetime) -> None:
+    """At most one active batch and one attempt per symbol and completed slot."""
+    codes = tuple(dict.fromkeys(symbol for code in watchlist if (symbol := alpaca_volume_symbol(code))))
+    if not codes or now.utcoffset() is None:
+        return
+    slots = _slots(now - _PUBLICATION_DELAY)
+    if not slots:
+        return
+    cached = read_chart_prices(db, _WATCHLIST_JOB_KEY)
+    if set(codes) <= _watchlist_attempted(cached, slots[-1].end):
+        return
+    with _LOCK:
+        for old in [key for key, job in _WATCHLIST_JOBS.items() if job.done()]:
+            del _WATCHLIST_JOBS[old]
+        if not _WATCHLIST_JOBS:
+            _WATCHLIST_JOBS[db] = _WATCHLIST_POOL.submit(_fill_watchlist_archive, db, codes, slots)
 
 
 async def _alpaca_half_hours(symbol: str, slots: tuple[_Slot, ...]) -> list[Mapping[str, Any]]:
@@ -188,6 +291,38 @@ def _quality(edition: _Edition, slots: tuple[_Slot, ...]) -> tuple[int, int, int
     return latest_contiguous, len(observed), sum(row["volume"] is not None for row in observed.values())
 
 
+def _prefer_edition(candidate: _Edition, current: _Edition | None, slots: tuple[_Slot, ...]) -> bool:
+    if current is None:
+        return True
+    offered, available = _quality(candidate, slots), _quality(current, slots)
+    if (
+        offered[:2] == available[:2] and candidate.source == current.source
+        and candidate.effective_adjustment == current.effective_adjustment
+        and candidate.fetched_at != current.fetched_at
+        and tuple(bar["timestamp"] for bar in candidate.bars) == tuple(bar["timestamp"] for bar in current.bars)
+    ):
+        # For the same dated coverage from one provider, a newer correction
+        # supersedes the cached edition even when it withdraws volume.
+        return candidate.fetched_at > current.fetched_at
+    return offered > available
+
+
+def _archived_edition(db: DatabaseManager, symbol: str, slots: tuple[_Slot, ...], now: datetime) -> _Edition | None:
+    saved = read_us_chart_bars(db, symbol, "1h", slots[0].start.date(), slots[-1].start.date())
+    expected = {slot.start: slot.end for slot in slots}
+    previous = None
+    eligible = (bar for bar in saved if bar.source in _SOURCES and bar.fetched_at <= now
+                and expected.get(bar.timestamp) == bar.ended_at)
+    for cohort in chart_archive_editions(eligible):
+        bars = _bars([(bar.timestamp, bar.values()) for bar in cohort], slots)
+        if bars:
+            edition = _Edition(bars, cohort[0].source, slots[-1].end, max(bar.fetched_at for bar in cohort),
+                               "reused", adjustment=cohort[0].adjustment)
+            if _prefer_edition(edition, previous, slots):
+                previous = edition
+    return previous
+
+
 def _download(symbol: str, slots: tuple[_Slot, ...]) -> _Edition:
     sources = ((_YAHOO, _yahoo_bars), (_ALPACA, _alpaca_bars))
     best = _Edition((), None, slots[-1].end, datetime.now(timezone.utc))
@@ -218,11 +353,13 @@ def _cached(
         return None
     payload = _mapping(cached.payload)
     source, raw = payload.get("source"), payload.get("bars")
+    adjustment = payload.get("adjustment")
     fetched = _aware_time(payload.get("fetched_at"))
     through = _aware_time(payload.get("queried_through"))
     if (
         payload.get("key") != key or (source is not None and (not isinstance(source, str) or source not in _SOURCES))
-        or payload.get("price_basis") != _BASIS or fetched is None or through not in {slot.end for slot in slots}
+        or (adjustment is not None and (not isinstance(adjustment, str) or adjustment not in _VALID_ADJUSTMENTS))
+        or fetched is None or through not in {slot.end for slot in slots}
         or not isinstance(raw, list) or len(raw) > len(slots) or bool(raw) != bool(source)
     ):
         return None
@@ -234,12 +371,14 @@ def _cached(
     bars = _bars(rows, tuple(slot for slot in slots if slot.end <= through))
     if len(bars) != len(raw):
         return None
-    return _Edition(bars, source, through, fetched, "reused" if bars else None)
+    edition = _Edition(bars, source, through, fetched, "reused" if bars else None, adjustment=adjustment)
+    return edition if payload.get("price_basis") == edition.price_basis else None
 
 
 def _encode(edition: _Edition, key: str) -> str:
     return json.dumps({
-        "key": key, "source": edition.source, "price_basis": _BASIS, "fetched_at": edition.fetched_at.isoformat(),
+        "key": key, "source": edition.source, "price_basis": edition.price_basis,
+        "adjustment": edition.effective_adjustment, "fetched_at": edition.fetched_at.isoformat(),
         "queried_through": edition.queried_through.isoformat(),
         "bars": [[bar["timestamp"], *(bar[field] for field in _FIELDS)] for bar in edition.bars],
     }, separators=(",", ":"), allow_nan=False)
@@ -256,21 +395,23 @@ def _fill(
     if claim.cached:
         current = _cached(claim.cached, key, slots)
         if current is not None and current.queried_through == mature[-1].end:
-            return current, False
+            return current if _prefer_edition(current, previous, mature) else previous, False
         claim = claim_chart_prices(db, key, invalid_saved_at=claim.cached.saved_at)
         if claim.pending:
             return previous, True
         if (current := _cached(claim.cached, key, slots)) is not None and current.queried_through == mature[-1].end:
-            return current, False
+            return current if _prefer_edition(current, previous, mature) else previous, False
     selected = _download(symbol, mature)
-    if previous is not None and _quality(previous, mature) >= _quality(selected, mature):
+    if selected.bars and selected.source:
+        save_us_chart_bars(db, "1h", {symbol: _archive_hourly_bars(selected.bars, selected.source, selected.fetched_at)})
+    if previous is not None and not _prefer_edition(selected, previous, mature):
         # Refresh the partial cooldown without changing original price provenance.
-        selected = _Edition(previous.bars, previous.source, mature[-1].end, previous.fetched_at, previous.price_cache)
+        selected = replace(previous, queried_through=mature[-1].end)
     if claim.token:
         complete = _quality(selected, slots) == (len(slots),) * 3
         saved = finish_chart_prices(db, key, claim.token, payload=_encode(selected, key), complete=complete)
         if saved and selected.bars and selected.price_cache is None:
-            selected = _Edition(selected.bars, selected.source, selected.queried_through, selected.fetched_at, "saved")
+            selected = replace(selected, price_cache="saved")
     return selected, False
 
 
@@ -286,6 +427,11 @@ def _resolve(
         return None, True
     if previous is not None and previous.queried_through > mature[-1].end:
         previous = None
+    archived = _archived_edition(db, symbol, mature, now)
+    if archived is not None and _prefer_edition(archived, previous, mature):
+        previous = archived
+        if _quality(archived, mature) == (len(mature),) * 3:
+            return archived, settling
     if entry and previous and entry.is_fresh() and previous.queried_through == mature[-1].end:
         return previous, settling
     with _LOCK:
@@ -367,7 +513,7 @@ def load_report_hourly_chart(
         reason = None
     return {
         **result, "status": "partial" if reason else "available", "reason": reason,
-        "source": edition.source, "price_basis": _BASIS, "data_mode": "provider_reconstruction",
+        "source": edition.source, "price_basis": edition.price_basis, "data_mode": "provider_reconstruction",
         "price_cache": edition.price_cache, "provider_fetched_at": edition.fetched_at.isoformat(),
         "bars": selected, "warmup_bars": list(edition.bars), "expected_timestamps": expected,
     }

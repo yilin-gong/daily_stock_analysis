@@ -23,6 +23,7 @@ from src.services.report_chart_price_cache import (
     CachedChartPrices, claim_chart_prices, finish_chart_prices, read_chart_prices,
 )
 from src.services.stock_code_utils import DailyStockIdentity, resolve_daily_stock_identity
+from src.services.us_chart_archive import chart_archive_editions, daily_chart_archive_bars, read_us_chart_bars, save_us_chart_bars
 from src.storage import DatabaseManager
 
 logger = logging.getLogger(__name__)
@@ -113,7 +114,7 @@ def _identity(code: str, market: str | None) -> DailyStockIdentity | None:
     identity = resolve_daily_stock_identity(code, market_hint=market)
     if identity is None and market in (None, "us"):
         share_class = code.strip().upper().removesuffix(".US")
-        if re.fullmatch(r"[A-Z]{1,5}-[A-Z]", share_class):
+        if re.fullmatch(r"[A-Z]{1,5}[.-][A-Z]", share_class):
             identity = resolve_daily_stock_identity(share_class.replace("-", "."), market_hint="us")
             if identity is not None:
                 aliases = tuple(dict.fromkeys((code, *identity.code_candidates)))
@@ -260,6 +261,21 @@ def _local_window(
     return best
 
 
+def _archived_daily_window(db: DatabaseManager, identity: DailyStockIdentity, anchor: _Anchor, limit: int) -> _Window | None:
+    if identity.market != "us":
+        return None
+    archived = read_us_chart_bars(db, identity.refill_code, "1d", anchor.sessions[0], anchor.sessions[-1])
+    now = datetime.now(timezone.utc)
+    best = None
+    for cohort in chart_archive_editions(bar for bar in archived if bar.fetched_at <= now):
+        bars = _ordered_candles([{"date": bar.session, **bar.values()} for bar in cohort], anchor.sessions)
+        candidate = _Window(bars, cohort[0].source, "unadjusted" if cohort[0].adjustment == "unadjusted" else "provider_adjusted",
+                            "provider_reconstruction", "reused")
+        if _window_quality(candidate, anchor, limit) > _window_quality(best, anchor, limit):
+            best = candidate
+    return best
+
+
 def capture_report_technical_chart(
     *, stock_code: str, market_phase_summary: Any, db_manager: DatabaseManager,
 ) -> dict[str, Any] | None:
@@ -375,15 +391,33 @@ def _download_window(identity: DailyStockIdentity, anchor: _Anchor) -> _Window |
 
         if (symbol := _yahoo_symbol(identity)) is None:
             return alpaca
+        verify_splits = identity.market == "us"
         frame = yf.Ticker(symbol).history(
             start=anchor.sessions[0].isoformat(), end=(anchor.session + timedelta(days=1)).isoformat(),
-            interval="1d", auto_adjust=True, actions=False, timeout=3,
+            interval="1d", auto_adjust=True, actions=verify_splits, timeout=3,
         )
-        rows = [
-            {"date": stamp, "open": row.get("Open"), "high": row.get("High"), "low": row.get("Low"),
-             "close": row.get("Close"), "volume": row.get("Volume")}
-            for stamp, row in frame.iterrows()
-        ]
+        rows = []
+        splits = {}
+        for stamp, row in frame.iterrows():
+            day = _day(stamp)
+            if day is None:
+                continue
+            rows.append({"date": day, "open": row.get("Open"), "high": row.get("High"), "low": row.get("Low"),
+                         "close": row.get("Close"), "volume": row.get("Volume")})
+            if verify_splits:
+                action = _value(row.get("Stock Splits"), allow_zero=True)
+                if splits.setdefault(day, action) != action:
+                    splits[day] = None
+        if verify_splits:
+            from src.services.home_daily_backfill import yahoo_volume_unverified_through
+
+            # Yahoo adjusts OHLC but does not establish comparable share
+            # volume across a split, missing action metadata or price gap.
+            uncertain_through = yahoo_volume_unverified_through(anchor.sessions, splits)
+            if uncertain_through is not None:
+                for row in rows:
+                    if row["date"] <= uncertain_through:
+                        row["volume"] = None
         bars = _ordered_candles(rows, anchor.sessions)
         yahoo = _Window(bars, "Yahoo Finance", "provider_adjusted", "provider_reconstruction") if bars else None
         return yahoo if (
@@ -407,8 +441,8 @@ def _provider_identity(identity: DailyStockIdentity) -> str:
 
 def _price_cache_key(identity: DailyStockIdentity, anchor: _Anchor) -> str:
     # The entire calendar vector is part of the identity. Changing a calendar
-    # or requesting a different cutoff must not reuse a retroactively adjusted
-    # series from another edition, even if most day labels overlap.
+    # or requesting a different cutoff keeps the exact provider window separate
+    # from date-prefix reconstruction out of a single verified archive cohort.
     parts = ("v1", identity.market, _provider_identity(identity), *(day.isoformat() for day in anchor.sessions))
     return sha256("\0".join(parts).encode()).hexdigest()
 
@@ -479,6 +513,15 @@ def _fetch_and_cache_window(
     payload = None
     try:
         window = _download_window(identity, anchor)
+        if db is not None and window is not None and identity.market == "us" and window.source in {"Yahoo Finance", "Alpaca SIP"}:
+            fetched_at = datetime.now(timezone.utc)
+            candles = daily_chart_archive_bars(
+                ((day, row) for row in window.bars if (day := _day(row.get("date"))) in anchor.sessions),
+                source=window.source, adjustment="split_dividend" if window.source == "Yahoo Finance" else "split",
+                fetched_at=fetched_at, publication_delay=_SESSION_SETTLEMENT_DELAY,
+            )
+            # A forming/settling candle must never alternate with completed daily rows in the archive.
+            save_us_chart_bars(db, "1d", {identity.refill_code: candles})
         if previous and _window_quality(window, anchor, MAX_VISIBLE_BARS) < _window_quality(previous, anchor, MAX_VISIBLE_BARS):
             window = None
         payload = _provider_payload(window, key, anchor)
@@ -645,11 +688,16 @@ def load_report_technical_chart(
     report_id: int,
     *,
     limit: int = DEFAULT_VISIBLE_BARS,
-    interval: Literal["1d", "1h"] = "1d",
+    interval: Literal["1d", "1h", "5m"] = "1d",
+    session: Literal["pre", "regular", "post"] = "regular",
 ) -> dict[str, Any] | None:
     """Read exactly one report and reconstruct only its eligible window when needed."""
     if interval == "1h":
         return _load_hourly_technical_chart(db_manager, report_id, limit)
+    if interval == "5m":
+        from src.services.us_session_chart import load_report_session_chart
+
+        return load_report_session_chart(db_manager, report_id, session=session)
     record = db_manager.get_analysis_history_by_id(report_id)
     if record is None:
         return None
@@ -693,6 +741,15 @@ def load_report_technical_chart(
     window = _frozen_window(frozen, code, identity, anchor)
     if window is None and isinstance(record.created_at, datetime):
         window = _local_window(db_manager, identity, anchor, legacy_saved_at=record.created_at)
+    if identity.market == "us" and _coverage(window, anchor, with_volume=True)[0] < limit + _WARMUP_BARS:
+        key = _price_cache_key(identity, anchor)
+        exact = _cached_window(read_chart_prices(db_manager, key), key, anchor)
+        if _window_quality(exact, anchor, limit) > _window_quality(window, anchor, limit):
+            window = exact
+    if _coverage(window, anchor, with_volume=True)[0] < limit + _WARMUP_BARS:
+        saved = _archived_daily_window(db_manager, identity, anchor, limit)
+        if _window_quality(saved, anchor, limit) > _window_quality(window, anchor, limit):
+            window = saved
     pending = False
     if _coverage(window, anchor, with_volume=True)[0] < limit + _WARMUP_BARS:
         provider, pending = _provider_window(identity, anchor, db_manager=db_manager)

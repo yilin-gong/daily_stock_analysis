@@ -2,12 +2,15 @@ import { CandlestickChart } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { historyApi } from '../../api/history';
+import type { WatchlistMarketSession } from '../../api/watchlistSessionChart';
+import { useUiLanguage } from '../../contexts/UiLanguageContext';
 import type { ReportMeta } from '../../types/analysis';
 import type { StockTechnicalChartData, StockTechnicalChartLoadPhase, StockTechnicalInterval } from '../../types/stockTechnicalChart';
 import { getReportText, normalizeReportLanguage } from '../../utils/reportLanguage';
 import { areStockCodesEquivalent } from '../../utils/stockCode';
 import { chartBarKey, easternSessionDate, hourTimestamp, NEW_YORK, sessionTimestamp } from '../../utils/stockTechnicalTime';
 import { Button, Drawer } from '../common';
+import { SessionCandlestickPanel } from './SessionCandlestickPanel';
 import { StockTechnicalPanel } from './StockTechnicalPanel';
 
 interface ChartIdentity {
@@ -111,6 +114,15 @@ function ReportTechnicalDrawer({
 }) {
   const { interval, revision } = selection;
   const { recordId, stockCode, market, reportSession, reportAt, limit } = identity;
+  const { language: uiLanguage } = useUiLanguage();
+  const [showSessions, setShowSessions] = useState(false);
+  const [marketSession, setMarketSession] = useState<WatchlistMarketSession>(() => {
+    const phase = meta.marketPhaseSummary?.phase;
+    return phase === 'premarket' ? 'pre' : phase === 'postmarket' ? 'post' : 'regular';
+  });
+  const views = uiLanguage === 'zh'
+    ? { label: 'K线视图', report: '日线 / 小时线', sessions: '5 分钟时段' }
+    : { label: 'Candlestick view', report: 'Daily / hourly', sessions: '5-minute sessions' };
   const [request, setRequest] = useState(0);
   const [result, setResult] = useState<ChartRequest | null>(null);
   const scope = `${revision}:${request}`;
@@ -120,7 +132,7 @@ function ReportTechnicalDrawer({
   const text = getReportText(language);
 
   useEffect(() => {
-    if (cachedChart) return;
+    if (cachedChart || showSessions) return;
 
     const controller = new AbortController();
     const requestIdentity = { recordId, stockCode, market, reportSession, reportAt, limit };
@@ -151,20 +163,30 @@ function ReportTechnicalDrawer({
       controller.abort();
       if (timer !== undefined) window.clearTimeout(timer);
     };
-  }, [cachedChart, recordId, stockCode, market, reportSession, reportAt, limit, interval, scope, onCache]);
+  }, [cachedChart, recordId, stockCode, market, reportSession, reportAt, limit, interval, scope, onCache, showSessions]);
 
   return createPortal(
     <Drawer isOpen onClose={onClose} title={`${text.technicalChart} · ${stockCode}`} width="max-w-6xl" zIndex={100}>
-      <StockTechnicalPanel
-        stockCode={stockCode}
-        data={cachedChart ?? response?.data ?? null}
-        phase={phase}
-        interval={interval}
-        playbackScope={revision}
-        onIntervalChange={onIntervalChange}
-        onRetry={() => setRequest((value) => value + 1)}
-        language={language}
-      />
+      {onIntervalChange ? <div role="group" aria-label={views.label} className="mb-4 flex flex-wrap gap-2">
+        <Button variant={showSessions ? 'ghost' : 'secondary'} size="sm" className="min-h-11"
+          aria-pressed={!showSessions} onClick={() => setShowSessions(false)}>{views.report}</Button>
+        <Button variant={showSessions ? 'secondary' : 'ghost'} size="sm" className="min-h-11"
+          aria-pressed={showSessions} onClick={() => setShowSessions(true)}>{views.sessions}</Button>
+      </div> : null}
+      {showSessions ? <SessionCandlestickPanel
+        stockCode={stockCode} session={marketSession} sessionDate={easternSessionDate(hourTimestamp(reportAt)) || null}
+        onSessionChange={setMarketSession} report={{ id: recordId, cutoff: reportAt }} /> : (
+        <StockTechnicalPanel
+          stockCode={stockCode}
+          data={cachedChart ?? response?.data ?? null}
+          phase={phase}
+          interval={interval}
+          playbackScope={revision}
+          onIntervalChange={onIntervalChange}
+          onRetry={() => setRequest((value) => value + 1)}
+          language={language}
+        />
+      )}
     </Drawer>,
     document.body,
   );

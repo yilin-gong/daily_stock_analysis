@@ -21,6 +21,7 @@ from src.core.trading_calendar import get_trading_dates
 from src.services import report_chart_price_cache as durables
 from src.services import report_hourly_chart as hourly
 from src.services import report_technical_chart as charts
+from src.services.us_chart_archive import read_us_chart_bars
 from src.storage import AnalysisHistory, DatabaseManager, ReportChartPriceWindow, StockDaily
 
 
@@ -164,9 +165,10 @@ def test_provider_reconstruction_keeps_only_chosen_report_sessions(db, monkeypat
     def history(**options):
         assert options["end"] == "2026-11-28"
         assert options["auto_adjust"] is True
+        assert options["actions"] is True
         frame = rows.rename(columns={key: key.capitalize() for key in ("open", "high", "low", "close", "volume")})
-        frame = frame.set_index("date")
-        frame.loc[date(2026, 11, 30)] = [500.0, 505.0, 499.0, 504.0, 1000.0]
+        frame = frame.set_index("date").assign(**{"Stock Splits": 0})
+        frame.loc[date(2026, 11, 30)] = [500.0, 505.0, 499.0, 504.0, 1000.0, 0]
         return frame
 
     monkeypatch.setattr(charts, "_alpaca_rows", no_alpaca)
@@ -181,6 +183,30 @@ def test_provider_reconstruction_keeps_only_chosen_report_sessions(db, monkeypat
     assert result["source"] == "Yahoo Finance"
     assert result["price_basis"] == "provider_adjusted"
     assert result["bars"][-1]["ai_score"] is not None
+
+
+@pytest.mark.parametrize("split", [4, None])
+def test_yahoo_report_archives_only_share_volume_after_the_last_unverified_action(db, monkeypatch, split):
+    record_id = _report(db, phase_time=AFTER_CLOSE)
+    raw = _price_rows().set_index("date")
+    frame = raw.rename(columns=str.capitalize).assign(**{"Stock Splits": 0.0})
+    frame.loc[PREVIOUS_CLOSE, "Stock Splits"] = split
+
+    async def no_alpaca(*_):
+        return []
+
+    def history(**options):
+        assert options["actions"] is True
+        return frame
+
+    monkeypatch.setattr(charts, "_alpaca_rows", no_alpaca)
+    monkeypatch.setattr("yfinance.Ticker", lambda code: SimpleNamespace(history=history))
+    result = charts.load_report_technical_chart(db, record_id)
+    previous, latest = result["bars"][-2:]
+    assert previous["date"] == PREVIOUS_CLOSE.isoformat() and previous["volume"] is None
+    assert latest["date"] == EARLY_CLOSE.isoformat() and latest["volume"] == raw.loc[EARLY_CLOSE, "volume"]
+    archived = read_us_chart_bars(db, "AAPL", "1d", PREVIOUS_CLOSE, EARLY_CLOSE)
+    assert [(bar.session, bar.volume) for bar in archived] == [(PREVIOUS_CLOSE, None), (EARLY_CLOSE, latest["volume"])]
 
 
 def test_legacy_database_does_not_use_post_report_revisions_or_partials(db, monkeypatch):
@@ -445,7 +471,9 @@ def test_saved_prices_survive_restart_and_reuse_across_aliases_and_limits(db, mo
         record = session.get(AnalysisHistory, first)
         assert charts.SNAPSHOT_KEY not in json.loads(record.context_snapshot)
         assert session.query(StockDaily).count() == 0
-        saved_window = session.query(ReportChartPriceWindow).one()
+        saved_window = session.query(ReportChartPriceWindow).filter(
+            ~ReportChartPriceWindow.cache_key.startswith("us-bar-archive-v1:"),
+        ).one()
         assert saved_window.expires_at is None
         stored_payload = json.loads(saved_window.payload)
         assert set(stored_payload) == {"key", "source", "price_basis", "bars"}
@@ -470,8 +498,9 @@ def test_saved_prices_survive_restart_and_reuse_across_aliases_and_limits(db, mo
     prior_view = charts.load_report_technical_chart(reopened, other_day)
     detached = charts.load_report_technical_chart(reopened, another_symbol)
     assert prior_view["bars"][-1]["date"] == PREVIOUS_CLOSE.isoformat()
+    assert prior_view["price_cache"] == "reused"
     assert detached["bars"][-1]["close"] == 121
-    assert calls == [("AAPL", EARLY_CLOSE), ("AAPL", PREVIOUS_CLOSE), ("MSFT", EARLY_CLOSE)]
+    assert calls == [("AAPL", EARLY_CLOSE), ("MSFT", EARLY_CLOSE)]
 
 
 def test_expired_partial_refresh_does_not_replace_a_better_window(db, monkeypatch):

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type KeyboardEvent, type PointerEvent } from 'react';
-import type { StockTechnicalBar, StockTechnicalMomentumPoint } from '../../types/stockTechnicalChart';
+import type { StockTechnicalBar, StockTechnicalInterval, StockTechnicalMomentumPoint } from '../../types/stockTechnicalChart';
 import { chartBarKey } from '../../utils/stockTechnicalTime';
 import styles from './StockTechnicalPanel.module.css';
 import layersCss from './StockTechnicalLayers.module.css';
@@ -184,6 +184,7 @@ interface ChartLabels {
 
 interface StockTechnicalChartProps {
   bars: StockTechnicalBar[];
+  interval?: StockTechnicalInterval | '5m';
   index: number;
   inspect: (index: number | null) => void;
   pin: (index: number, toggle?: boolean) => void;
@@ -197,7 +198,7 @@ interface StockTechnicalChartProps {
   labels: ChartLabels;
 }
 
-export function StockTechnicalChart({ bars, index, inspect, pin, clearInspection, inspectLabel, hintId, layers, momentum, priceAxis, dateAxis, labels }: StockTechnicalChartProps) {
+export function StockTechnicalChart({ bars, interval, index, inspect, pin, clearInspection, inspectLabel, hintId, layers, momentum, priceAxis, dateAxis, labels }: StockTechnicalChartProps) {
   const { container, width } = useChartWidth();
   if (!bars.length) return null;
 
@@ -282,7 +283,7 @@ export function StockTechnicalChart({ bars, index, inspect, pin, clearInspection
         const index = pointerIndex(event);
         if (index !== null) pin(index, true);
       }}>
-      <svg data-testid="stock-technical-chart" data-chart-interval={bars[0].timestamp ? '1h' : '1d'} role="img" aria-label={labels.price}
+      <svg data-testid="stock-technical-chart" data-chart-interval={interval ?? (bars[0].timestamp ? '1h' : '1d')} role="img" aria-label={labels.price}
         width="100%" height={chartBottom + 4} viewBox={`0 0 ${width} ${chartBottom + 4}`}>
         <ScaleGuides ticks={priceTicks} y={y} plot={plot} format={priceAxis} />
         <BollingerBand upper={bbUpper} lower={bbLower} plot={plot} y={y} />

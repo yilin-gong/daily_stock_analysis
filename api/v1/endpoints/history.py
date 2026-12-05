@@ -30,6 +30,7 @@ from api.v1.schemas.history import (
     ReportDetails,
     ReportTechnicalChart,
     ReportTechnicalChartInterval,
+    ReportTechnicalChartSession,
     MarkdownReportResponse,
     RunDiagnosticSummaryResponse,
     StockBarItem,
@@ -716,10 +717,13 @@ def get_history_detail(
 def get_history_technical_chart(
     record_id: int = Path(..., gt=0, description="已保存报告的数值主键"),
     limit: int = Query(DEFAULT_VISIBLE_BARS, ge=MIN_VISIBLE_BARS, le=MAX_VISIBLE_BARS),
-    interval: ReportTechnicalChartInterval = Query("1d", description="日线 1d 或常规交易时段小时线 1h"),
+    interval: ReportTechnicalChartInterval = Query("1d", description="日线 1d、常规交易时段小时线 1h 或所选时段 5m"),
+    session: ReportTechnicalChartSession = Query("regular", description="5m 图使用的美股交易时段"),
     db_manager: DatabaseManager = Depends(get_database_manager),
 ) -> ReportTechnicalChart:
-    payload = load_report_technical_chart(db_manager, record_id, limit=limit, interval=interval)
+    payload = load_report_technical_chart(
+        db_manager, record_id, limit=limit, interval=interval, **({"session": session} if interval == "5m" else {}),
+    )
     if payload is None:
         raise HTTPException(status_code=404, detail={"error": "not_found", "message": "未找到该分析报告"})
     return ReportTechnicalChart.model_validate(payload)

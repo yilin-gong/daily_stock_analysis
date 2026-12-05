@@ -9,12 +9,12 @@ const COPY = {
   zh: {
     us: '纽约时间', cn: '上海时间', eastern: '美东', schedule: '下次自动更新', loading: '正在读取计划…',
     unavailable: '暂时无法确认时间', disabled: '自动更新已关闭', expired: '已到计划时间，等待读取新计划',
-    job: { quotes: '行情', analysis: '自选分析', review: '收盘复盘' }, join: '、',
+    job: { quotes: '行情', extended: '盘前盘后行情', analysis: '自选分析', review: '收盘复盘' }, join: '、',
   },
   en: {
     us: 'New York time', cn: 'Shanghai time', eastern: 'ET', schedule: 'Next automatic update', loading: 'Loading schedule…',
     unavailable: 'Time unavailable', disabled: 'Automatic updates are off', expired: 'Scheduled time reached. Waiting for the updated schedule.',
-    job: { quotes: 'Quotes', analysis: 'Watchlist analysis', review: 'Closing review' }, join: ', ',
+    job: { quotes: 'Quotes', extended: 'Extended-hours quotes', analysis: 'Watchlist analysis', review: 'Closing review' }, join: ', ',
   },
 } as const;
 

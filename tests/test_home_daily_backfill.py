@@ -13,6 +13,9 @@ from sqlalchemy import select
 
 from src.services import home_daily_backfill as daily
 from src.services import report_chart_price_cache
+from src.services.home_attention import refresh_home_daily_coverage
+from src.services.home_daily_evidence import read_home_daily_evidence
+from src.services.us_chart_archive import read_us_chart_bars
 from src.storage import DatabaseManager, StockDaily
 
 
@@ -145,6 +148,55 @@ def test_yahoo_splits_and_partial_supply_fall_back_as_an_entire_alpaca_window(st
     assert alpaca_requests == [("AAPL", "BRK.B")]
     assert yahoo.call_args.kwargs["end"] == "2026-11-28"
     assert yahoo.call_args.kwargs["auto_adjust"] and yahoo.call_args.kwargs["actions"]
+
+
+def test_scheduler_archives_real_ohlcv_even_with_complete_local_daily_evidence(store, monkeypatch):
+    db, url, clock = store
+    clock[0] += timedelta(days=1)  # Weekend startup after the early Friday close.
+    sessions = daily.home_daily_sessions(clock[0])
+    with db.get_session() as session:
+        session.add_all(StockDaily(
+            code="AAPL", date=day, close=100, volume=200, data_source="YfinanceFetcher",
+            updated_at=clock[0].astimezone().replace(tzinfo=None),
+        ) for day in sessions)
+        session.commit()
+    existing = read_home_daily_evidence(db, ["AAPL"], now=clock[0]).by_symbol["AAPL"]
+    assert existing.prices and existing.volumes
+    assert not read_us_chart_bars(db, "AAPL", "1d", sessions[0], sessions[-1])
+
+    frame = pd.DataFrame({"Open": 99, "High": 102, "Low": 98, "Close": 100, "Volume": 200, "Stock Splits": 0},
+                         index=pd.to_datetime(sessions))
+    yahoo = Mock(return_value=frame)
+    monkeypatch.setattr("yfinance.download", yahoo)
+    assert refresh_home_daily_coverage(db, ["AAPL"], now=clock[0])
+    _wait(db)
+
+    DatabaseManager.reset_instance()
+    restarted = DatabaseManager(url)
+    archived = read_us_chart_bars(restarted, "AAPL", "1d", sessions[0], sessions[-1])
+    assert tuple(bar.session for bar in archived) == sessions
+    assert archived[-1].values() == {"open": 99, "high": 102, "low": 98, "close": 100, "volume": 200}
+    assert not refresh_home_daily_coverage(restarted, ["AAPL"], now=clock[0])
+    yahoo.assert_called_once()
+
+
+@pytest.mark.parametrize("action", [4, None])
+def test_yahoo_archived_volume_excludes_split_and_unverified_windows(store, monkeypatch, action):
+    db, _, clock = store
+    sessions = daily.home_daily_sessions(clock[0])
+    frame = pd.DataFrame({"Open": 99, "High": 102, "Low": 98, "Close": 100, "Volume": 200, "Stock Splits": 0.0},
+                         index=pd.to_datetime(sessions))
+    frame.loc[pd.Timestamp(sessions[7]), "Stock Splits"] = action
+    monkeypatch.setattr("yfinance.download", lambda *a, **k: frame)
+    assert daily.schedule_home_daily_backfill(db, ["AAPL"], sessions, now=clock[0])
+    _wait(db)
+
+    archived = read_us_chart_bars(db, "AAPL", "1d", sessions[0], sessions[-1])
+    assert tuple(bar.session for bar in archived) == sessions
+    assert all(bar.close == 100 for bar in archived)
+    assert [bar.volume for bar in archived] == [None] * 8 + [200] * (len(sessions) - 8)
+    window = daily.read_home_daily_windows(db, ["AAPL"], sessions, now=clock[0]).by_symbol["AAPL"]
+    assert all(bar.volume is None for bar in window.bars.values())
 
 
 def test_partial_volume_can_retry_without_overwriting_better_edition(store, monkeypatch):

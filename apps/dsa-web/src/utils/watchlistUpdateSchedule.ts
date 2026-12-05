@@ -1,6 +1,6 @@
 import type { WatchlistQuotesSnapshot } from '../api/watchlistQuotes';
 
-type UpdateKind = 'quotes' | 'analysis' | 'review';
+type UpdateKind = 'quotes' | 'extended' | 'analysis' | 'review';
 type ScheduledUpdate = { kind: UpdateKind; at: number };
 
 export function getWatchlistUpdates(snapshot: WatchlistQuotesSnapshot): ScheduledUpdate[] {
@@ -11,7 +11,10 @@ export function getWatchlistUpdates(snapshot: WatchlistQuotesSnapshot): Schedule
     if (Number.isFinite(at)) updates.push({ kind, at });
   };
 
-  if (snapshot.autoQuotesEnabled !== false) add('quotes', snapshot.nextRefreshAt);
+  if (snapshot.autoQuotesEnabled !== false) {
+    add('quotes', snapshot.nextRefreshAt);
+    add('extended', snapshot.nextExtendedRefreshAt);
+  }
   if (snapshot.hourlyAnalysisEnabled !== false) add('analysis', snapshot.nextAnalysisAt);
   if (snapshot.afterCloseReviewDelayMinutes !== null) add('review', snapshot.nextReviewAt);
   return updates.sort((left, right) => left.at - right.at);

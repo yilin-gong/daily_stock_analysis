@@ -383,7 +383,7 @@ describe('HomePage', () => {
       expect(screen.getByTestId('home-update-schedule').querySelector('time')).toHaveAttribute('datetime', next);
       const row = within(await screen.findByTestId('watchlist-row-AAPL'));
       expect(await row.findByText('US$154.32')).toBeVisible();
-      expect(row.getByRole('button')).toHaveAccessibleDescription(/报价 US\$154\.32/);
+      expect(row.getByRole('button', { pressed: false })).toHaveAccessibleDescription(/报价 US\$154\.32/);
       expect(watchlistQuotesApi.getSnapshot).toHaveBeenCalledOnce();
     } finally {
       vi.unstubAllEnvs();

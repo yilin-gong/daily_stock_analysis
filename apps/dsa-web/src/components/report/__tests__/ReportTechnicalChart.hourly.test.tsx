@@ -5,9 +5,10 @@ import type { ReportMeta } from '../../../types/analysis';
 import type { StockTechnicalBar, StockTechnicalChartData } from '../../../types/stockTechnicalChart';
 import { ReportTechnicalChart } from '../ReportTechnicalChart';
 
-vi.mock('../../../api/history', () => ({ historyApi: { getTechnicalChart: vi.fn() } }));
+vi.mock('../../../api/history', () => ({ historyApi: { getTechnicalChart: vi.fn(), getSessionTechnicalChart: vi.fn() } }));
 
 const request = vi.mocked(historyApi.getTechnicalChart);
+const sessionRequest = vi.mocked(historyApi.getSessionTechnicalChart);
 const day = '2026-11-27'; // U.S. exchange early close.
 const time = (hour: string) => `${day}T${hour}:00-05:00`;
 const meta: ReportMeta = {
@@ -64,8 +65,46 @@ function openChart() {
 }
 
 describe('hourly report technical chart', () => {
-  beforeEach(() => request.mockReset());
+  beforeEach(() => {
+    request.mockReset();
+    sessionRequest.mockReset();
+  });
   afterEach(() => vi.useRealTimers());
+
+  it('opens a report’s fixed 5-minute sessions and excludes candles after the archived observation', async () => {
+    request.mockResolvedValue(daily);
+    sessionRequest.mockResolvedValueOnce({
+      reportId: 71, reportAt: time('13:15'), stockCode: 'AAPL', market: 'us', interval: '5m', marketSession: 'post',
+      sessionDate: day, sessionStartsAt: time('13:00'), sessionEndsAt: time('17:00'), asOfAt: time('13:15'),
+      sessionTimezone: 'America/New_York', status: 'available', reason: null, source: 'Yahoo Finance', priceBasis: 'provider_adjusted',
+      bars: [
+        { ...candle(day, 110), timestamp: time('13:00'), endedAt: time('13:05') },
+        { ...candle(day, 500), timestamp: time('13:15'), endedAt: time('13:20') },
+      ],
+    }).mockResolvedValueOnce({
+      reportId: 71, reportAt: time('13:15'), stockCode: 'AAPL', market: 'us', interval: '5m', marketSession: 'pre',
+      sessionDate: day, sessionStartsAt: time('04:00'), sessionEndsAt: time('09:30'), asOfAt: time('09:30'),
+      sessionTimezone: 'America/New_York', status: 'available', reason: null, source: 'Yahoo Finance', priceBasis: 'provider_adjusted',
+      bars: [{ ...candle(day, 105), timestamp: time('04:00'), endedAt: time('04:05') }],
+    });
+    render(<ReportTechnicalChart meta={meta} />);
+    openChart();
+    fireEvent.click(screen.getByRole('button', { name: '5 分钟时段' }));
+    const panel = await screen.findByTestId('report-session-chart');
+    const plot = await within(panel).findByTestId('stock-technical-chart');
+    expect(plot).toHaveAttribute('data-chart-interval', '5m');
+    expect(sessionRequest).toHaveBeenNthCalledWith(1, 71, 'post', expect.any(AbortSignal));
+    expect(candles()).toHaveLength(1);
+    expect(candles()[0]).toHaveAttribute('data-candle-ended-at', time('13:05'));
+    expect(within(panel).getByText(/报告观测时间/)).toHaveTextContent('报告观测时间 13:15 美东');
+    expect(within(panel).queryByLabelText('交易日期（美东）')).not.toBeInTheDocument();
+
+    fireEvent.click(within(panel).getByRole('button', { name: '盘前' }));
+    expect(await within(panel).findByText('04:00–04:05 美东', { selector: 'time' })).toBeVisible();
+    expect(sessionRequest).toHaveBeenNthCalledWith(2, 71, 'pre', expect.any(AbortSignal));
+    fireEvent.click(screen.getByRole('button', { name: '日线 / 小时线' }));
+    expect(await screen.findByRole('button', { name: '1小时' })).toBeVisible();
+  });
 
   it('preserves same-day hours, aligned indicators and playback scope while caching both intervals', async () => {
     vi.useFakeTimers();

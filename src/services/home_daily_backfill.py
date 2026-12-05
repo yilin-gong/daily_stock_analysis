@@ -20,6 +20,7 @@ from src.core.trading_calendar import get_market_now, get_trading_dates, get_tra
 from src.services.alpaca_volume_data import _credentials, alpaca_volume_symbol
 from src.services.report_chart_price_cache import _write, claim_chart_prices, finish_chart_prices
 from src.services.screening_scorecard_prices import _alpaca_day, _request_alpaca
+from src.services.us_chart_archive import ArchivedUsBar, daily_chart_archive_bars, save_us_chart_bars
 from src.storage import DatabaseManager, ReportChartPriceWindow
 
 logger = logging.getLogger(__name__)
@@ -52,6 +53,7 @@ class HomeDailyWindow:
     fetched_at: datetime
     volume_status: str
     price_basis: str = _BASIS
+    archive_bars: tuple[ArchivedUsBar, ...] = field(default=(), compare=False)
 
 
 @dataclass(frozen=True)
@@ -66,6 +68,7 @@ class _Edition:
     attempts: int
     attempted_at: float
     retry_at: float | None
+    archive_attempted: bool
 
 
 def _now() -> datetime:
@@ -109,6 +112,11 @@ def _positive(value: object) -> float | None:
     return value if isfinite(value) and value > 0 else None
 
 
+def yahoo_volume_unverified_through(sessions: Sequence[date], splits: Mapping[date, float | None]) -> date | None:
+    """Only share volume after the last split or unverified session is comparable."""
+    return max((day for day in sessions if splits.get(day) not in (0, 1)), default=None)
+
+
 def _complete(window: HomeDailyWindow | None) -> bool:
     return window is not None and len(window.bars) == _SESSIONS and all(
         bar.volume is not None for bar in window.bars.values()
@@ -123,8 +131,9 @@ def _decode(row: ReportChartPriceWindow, sessions: tuple[date, ...]) -> _Edition
         attempts = content["attempts"]
         if type(attempts) is not int or not 1 <= attempts <= len(_RETRY_AFTER_SECONDS) + 1:
             return None
+        archive_attempted = content.get("archive_attempted") is True
         if not content["bars"]:
-            return _Edition(None, attempts, row.saved_at or 0, row.expires_at)
+            return _Edition(None, attempts, row.saved_at or 0, row.expires_at, archive_attempted)
         source, volume_status = content["source"], content["volume_status"]
         if source not in (_YAHOO, _ALPACA) or content["price_basis"] != _BASIS or volume_status not in _VOLUME_STATUSES:
             return None
@@ -139,7 +148,8 @@ def _decode(row: ReportChartPriceWindow, sessions: tuple[date, ...]) -> _Edition
             if day not in expected or day in bars or price is None or (raw_volume is not None and volume is None):
                 return None
             bars[day] = HomeDailyBar(price, volume)
-        return _Edition(HomeDailyWindow(bars, source, fetched, volume_status), attempts, row.saved_at or 0, row.expires_at)
+        return _Edition(HomeDailyWindow(bars, source, fetched, volume_status), attempts, row.saved_at or 0,
+                        row.expires_at, archive_attempted)
     except (KeyError, TypeError, ValueError):
         return None
 
@@ -169,7 +179,9 @@ def _read_cache(
 
 
 def _fillable(edition: _Edition | None, now: datetime) -> bool:
-    if edition is None:
+    # The earlier Home cache stores close and volume only. Permit one archive
+    # attempt after upgrade even when that summary still has complete coverage.
+    if edition is None or not edition.archive_attempted:
         return True
     return (not _complete(edition.window) and edition.attempts <= len(_RETRY_AFTER_SECONDS)
             and edition.retry_at is not None and edition.retry_at <= now.timestamp())
@@ -197,6 +209,7 @@ def read_home_daily_windows(
 
 def _parse_window(
     items, sessions: tuple[date, ...], source: str, fetched_at: datetime, *, verify_yahoo_splits: bool,
+    candles=(),
 ) -> HomeDailyWindow | None:
     expected = set(sessions)
     observed: dict[date, tuple[HomeDailyBar, float | None]] = {}
@@ -213,11 +226,13 @@ def _parse_window(
     if not observed:
         return None
     status = "available"
+    unverifiable_volume_through = None
     if verify_yahoo_splits:
-        splits = [value for _, value in observed.values()]
-        if any(value is not None and value not in (0, 1) for value in splits):
+        splits = {day: value for day, (_, value) in observed.items()}
+        unverifiable_volume_through = yahoo_volume_unverified_through(sessions, splits)
+        if any(value is not None and value not in (0, 1) for value in splits.values()):
             status = "split_in_window"
-        elif len(observed) != len(sessions) or any(value is None for value in splits):
+        elif unverifiable_volume_through is not None:
             status = "split_history_unavailable"
     bars = {
         day: bar if status == "available" else HomeDailyBar(bar.close, None)
@@ -225,7 +240,13 @@ def _parse_window(
     }
     if status == "available" and (len(bars) != len(sessions) or any(bar.volume is None for bar in bars.values())):
         status = "missing_volume"
-    return HomeDailyWindow(bars, source, fetched_at, status)
+    verified_candles = (
+        (day, {**row, "volume": observed[day][0].volume if unverifiable_volume_through is None
+               or day > unverifiable_volume_through else None}) for day, row in candles if day in observed
+    )
+    archive_bars = daily_chart_archive_bars(verified_candles, source="Yahoo Finance" if source == _YAHOO else "Alpaca SIP",
+                                          adjustment="split_dividend", fetched_at=fetched_at)
+    return HomeDailyWindow(bars, source, fetched_at, status, archive_bars=archive_bars)
 
 
 def _yahoo_windows(codes: tuple[str, ...], sessions: tuple[date, ...]) -> dict[str, HomeDailyWindow]:
@@ -251,9 +272,11 @@ def _yahoo_windows(codes: tuple[str, ...], sessions: tuple[date, ...]) -> dict[s
             data = frame[ticker] if multi else frame
             if "Close" not in data:
                 continue
-            items = ((label.date() if isinstance(label, datetime) else label, row.get("Close"),
-                      row.get("Volume"), row.get("Stock Splits")) for label, row in data.iterrows())
-            window = _parse_window(items, sessions, _YAHOO, fetched, verify_yahoo_splits=True)
+            readings = [((label.date() if isinstance(label, datetime) else label), row) for label, row in data.iterrows()]
+            items = ((day, row.get("Close"), row.get("Volume"), row.get("Stock Splits")) for day, row in readings)
+            candles = ((day, {field: row.get(field.capitalize()) for field in ("open", "high", "low", "close", "volume")})
+                       for day, row in readings)
+            window = _parse_window(items, sessions, _YAHOO, fetched, verify_yahoo_splits=True, candles=candles)
             if window is not None:
                 windows[code] = window
         return windows
@@ -279,9 +302,12 @@ def _alpaca_windows(
             if not isinstance(rows.get(code), list):
                 continue
             # Alpaca SIP adjustment=all normalizes both price and volume for splits.
-            items = ((_alpaca_day(row.get("t"), close), row.get("c"), row.get("v"), None)
-                     for row in rows[code] if isinstance(row, Mapping))
-            window = _parse_window(items, sessions, _ALPACA, fetched, verify_yahoo_splits=False)
+            readings = [(_alpaca_day(row.get("t"), close), row) for row in rows[code] if isinstance(row, Mapping)]
+            items = ((day, row.get("c"), row.get("v"), None) for day, row in readings)
+            candles = ((day, dict(zip(("open", "high", "low", "close", "volume"),
+                                      (row.get(key) for key in ("o", "h", "l", "c", "v")), strict=True)))
+                       for day, row in readings)
+            window = _parse_window(items, sessions, _ALPACA, fetched, verify_yahoo_splits=False, candles=candles)
             if window is not None:
                 windows[code] = window
         return windows
@@ -329,9 +355,9 @@ def _publish(
             window = observed.get(code)
             if old is not None and _quality(old.window) >= _quality(window):
                 window = old.window
-            attempts = (old.attempts if old else 0) + 1
+            attempts = min((old.attempts if old else 0) + 1, len(_RETRY_AFTER_SECONDS) + 1)
             row.payload = json.dumps({
-                "sessions": labels, "attempts": attempts,
+                "sessions": labels, "attempts": attempts, "archive_attempted": True,
                 "source": window.source if window else None, "price_basis": _BASIS,
                 "fetched_at": window.fetched_at.isoformat() if window else None,
                 "volume_status": window.volume_status if window else None,
@@ -369,6 +395,7 @@ def _fill(
         for code, window in _alpaca_windows(fallback, sessions, close).items():
             if _quality(window) > _quality(observed.get(code)):
                 observed[code] = window
+        save_us_chart_bars(db, "1d", {code: window.archive_bars for code, window in observed.items()})
         _publish(db, claim.token, sessions, requested, previous, observed)
     except Exception as exc:
         logger.info("Home daily backfill unavailable (%s)", type(exc).__name__)

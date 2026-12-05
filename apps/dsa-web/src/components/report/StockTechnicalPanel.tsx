@@ -418,6 +418,7 @@ export function StockTechnicalPanel({
             {groupParams && (
               <>
                 <p><strong>{text.squeeze}</strong> · BB {groupParams.squeeze.bbLength} × {groupParams.squeeze.bbStddevMultiplier} · KC {groupParams.squeeze.kcLength} × {groupParams.squeeze.kcTrueRangeMultiplier} · {text.momentum} {groupParams.momentum.length}</p>
+                <p>{text.squeezeMethod}</p>
                 <p><strong>{text.strength}</strong> · TSI ({groupParams.tsi.longPeriod}, {groupParams.tsi.shortPeriod}, {groupParams.tsi.signalPeriod}) · RSI ({groupParams.rsi.period})</p>
               </>
             )}
