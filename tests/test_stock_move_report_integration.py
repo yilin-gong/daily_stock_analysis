@@ -39,9 +39,15 @@ def test_normal_pipeline_feeds_price_evidence_and_returns_details_without_requir
         provider_timestamp="2026-12-04T13:14:00-05:00",
     )
     pipeline.analyzer.analyze.return_value = AnalysisResult("MSFT", "Microsoft", 58, "Neutral", "Hold")
+
+    def load_saved_issuer_news(*, code, stock_name, market, symbol_links):
+        assert (code, stock_name, market) == ("MSFT", "Microsoft", "us")
+        symbol_links.add("https://example.com/microsoft-azure-expansion")
+        return _NEWS
+
     with (
         patch.object(pipeline, "_collect_us_volume_profile", return_value=None),
-        patch.object(pipeline, "_load_report_intelligence_context", return_value=(_NEWS, ["Local intelligence"])),
+        patch.object(pipeline, "_load_persisted_intelligence_context", side_effect=load_saved_issuer_news),
         patch("src.services.report_technical_chart.capture_report_technical_chart", return_value=None),
     ):
         result = pipeline.analyze_stock("MSFT", ReportType.FULL, "why-move", current_time=_REPORT_AT)
