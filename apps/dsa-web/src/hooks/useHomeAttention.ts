@@ -80,3 +80,5 @@ export function useHomeAttention(active: boolean, refreshTick: number) {
 
   return { snapshot, hasError, canRecheckPending, refresh };
 }
+
+export type HomeAttentionState = ReturnType<typeof useHomeAttention>;

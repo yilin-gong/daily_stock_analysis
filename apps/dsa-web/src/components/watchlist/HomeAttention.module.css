@@ -36,17 +36,34 @@
 .coverageFacts div { display: flex; justify-content: space-between; align-items: baseline; gap: .3rem; }
 .coverageFacts dd { color: hsl(var(--foreground)); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .coverageDate { margin: .18rem 0 0; color: hsl(var(--secondary-text)); font-size: .72rem; }
-.keyDates { min-width: 0; padding: .65rem .85rem; border-top: 1px solid var(--border-subtle); }
-.keyDateLists { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1rem; margin-top: .35rem; }
+.keyDates {
+  container: home-key-dates / inline-size;
+  min-width: 0;
+  padding: .75rem .85rem;
+  border: 1px solid var(--border-subtle);
+  border-radius: .78rem;
+  background: hsl(var(--card));
+}
+.keyDateLists { display: grid; grid-template-columns: minmax(0, 1fr); gap: .65rem; margin-top: .45rem; }
 .keyDateRange { min-width: 0; }
+.keyDateRange + .keyDateRange { border-top: 1px solid var(--border-subtle); padding-block-start: .65rem; }
 .keyDateRange h3 { color: hsl(var(--foreground)); font-size: .78rem; font-weight: 650; }
-.keyDateRow { display: grid; grid-template-columns: minmax(4.55rem, auto) minmax(0, 1fr) auto; align-items: center; gap: .15rem .55rem; padding-top: .2rem; min-height: 2.75rem; }
-.keyDateWhen { font-size: .75rem; font-variant-numeric: tabular-nums; }
+.keyDateRange > .header { gap: .2rem .55rem; }
+.keyDateRow {
+  display: grid;
+  grid-template: 'when identity' auto '. source' auto / minmax(3.7rem, 25%) minmax(0, 1fr);
+  align-items: start;
+  gap: 0 .5rem;
+  min-height: 2.75rem;
+  padding-block: .45rem .15rem;
+}
+.keyDateWhen { grid-area: when; overflow-wrap: anywhere; font-size: .75rem; font-variant-numeric: tabular-nums; }
 .keyDateWhen > :last-child:not(:first-child) { display: block; color: hsl(var(--secondary-text)); font-size: .69rem; }
-.keyDateIdentity { min-width: 0; overflow-wrap: anywhere; font-size: .78rem; }
-.keyDateSource { display: inline-flex; align-items: center; justify-content: flex-end; gap: .2rem; min-height: 2.75rem; color: var(--research-accent); text-align: right; font-size: .72rem; }
+.keyDateIdentity { grid-area: identity; min-width: 0; overflow-wrap: anywhere; color: hsl(var(--foreground)); font-size: .78rem; }
+.keyDateSource { grid-area: source; display: inline-flex; align-items: center; justify-self: start; gap: .25rem; min-height: 2.25rem; color: var(--research-accent); font-size: .72rem; }
 .keyDateSource svg { flex: none; }
 .keyDateSource:hover, .factLinks a:hover, .factDisclosure a:hover { text-decoration: underline; }
+.keyDateSource:focus-visible { outline: 2px solid var(--research-accent); outline-offset: 2px; }
 .keyDates .coverage { margin-top: .3rem; padding-inline: 0; }
 .keyDateCoverage { padding-block: .25rem; }
 .keyDateCoverage li { display: flex; flex-wrap: wrap; justify-content: space-between; gap: .2rem .65rem; padding: .25rem 0; font-size: .72rem; color: hsl(var(--secondary-text)); }
@@ -70,6 +87,13 @@
   .sections { grid-template-columns: minmax(0, 1fr); }
   .section + .section { border-inline-start: 0; border-top: 1px solid var(--border-subtle); }
   .coverageBody { grid-template-columns: minmax(0, 1fr); }
-  .keyDateLists { grid-template-columns: minmax(0, 1fr); gap: .65rem; }
-  .keyDateRow { grid-template-columns: minmax(3.6rem, auto) minmax(0, 1fr) auto; column-gap: .35rem; }
+}
+
+@media (pointer: coarse) {
+  .keyDateSource { min-height: 2.75rem; }
+}
+
+@container home-key-dates (min-width: 36rem) {
+  .keyDateLists { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1rem; }
+  .keyDateRange + .keyDateRange { border-top: 0; border-inline-start: 1px solid var(--border-subtle); padding-block-start: 0; padding-inline-start: 1rem; }
 }

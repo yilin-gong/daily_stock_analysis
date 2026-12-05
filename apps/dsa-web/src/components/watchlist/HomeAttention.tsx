@@ -2,13 +2,12 @@ import { useId, useState } from 'react';
 import { ArrowRight, ArrowUpRight } from 'lucide-react';
 import type { HomeAttentionEvent, HomeAttentionSnapshot, HomeEventSection } from '../../api/homeAttention';
 import { useUiLanguage } from '../../contexts/UiLanguageContext';
-import { useHomeAttention } from '../../hooks/useHomeAttention';
+import type { HomeAttentionState } from '../../hooks/useHomeAttention';
 import type { UiLanguage } from '../../i18n/uiText';
 import type { DecisionAction } from '../../types/analysis';
 import { buildDecisionActionLabelMap, type DecisionActionLabelMap } from '../../utils/decisionAction';
 import { HomeAttentionCoverage } from './HomeAttentionCoverage';
 import { HomeEventFacts } from './HomeEventEvidence';
-import { HomeKeyDates } from './HomeKeyDates';
 import styles from './HomeAttention.module.css';
 
 const ITEM_LIMIT = 3;
@@ -298,10 +297,10 @@ function AttentionSection({ section, skipIds, title, type, hasError, footer, cop
   );
 }
 
-export function HomeAttention({ active, refreshTick, onReport }: { active: boolean; refreshTick: number; onReport: (id: number) => void }) {
+export function HomeAttention({ state, onReport }: { state: HomeAttentionState; onReport: (id: number) => void }) {
   const { language, t } = useUiLanguage();
   const copy = COPY[language];
-  const { snapshot, hasError, canRecheckPending, refresh } = useHomeAttention(active, refreshTick);
+  const { snapshot, hasError, canRecheckPending, refresh } = state;
   const formatter = new Intl.DateTimeFormat(language === 'zh' ? 'zh-CN' : 'en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' });
   const actions = buildDecisionActionLabelMap(t);
   const weeklyIds = new Set(distinctEvents(snapshot?.weeklyEvents.items).map((item) => item.id));
@@ -317,8 +316,6 @@ export function HomeAttention({ active, refreshTick, onReport }: { active: boole
           copy={copy} actions={actions} formatter={formatter} onReport={onReport} language={language}
           onEarningsRecheck={canRecheckPending && !hasError ? () => refresh(true) : undefined} />
       </div>
-      {!snapshot || snapshot.keyDates ? <HomeKeyDates section={snapshot?.keyDates} language={language} hasError={hasError}
-        canRecheckPending={canRecheckPending} refresh={() => refresh(true)} /> : null}
       {snapshot ? <HomeAttentionCoverage snapshot={snapshot} language={language}
         onRecheck={canRecheckPending && !hasError && !unavailable ? () => refresh(true) : undefined} /> : null}
       {hasError || unavailable ? (

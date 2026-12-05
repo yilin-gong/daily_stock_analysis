@@ -15407,10 +15407,28 @@
             ],
             "title": "Next Refresh At"
           },
+          "auto_quotes_enabled": {
+            "type": "boolean",
+            "title": "Auto Quotes Enabled",
+            "default": false
+          },
           "hourly_analysis_enabled": {
             "type": "boolean",
             "title": "Hourly Analysis Enabled",
             "default": false
+          },
+          "next_analysis_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Analysis At",
+            "description": "Next nominal US hourly analysis kickoff, excluding retries."
           },
           "after_close_review_delay_minutes": {
             "anyOf": [
@@ -15422,6 +15440,19 @@
               }
             ],
             "title": "After Close Review Delay Minutes"
+          },
+          "next_review_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Review At",
+            "description": "Next nominal US market review kickoff, excluding retries."
           },
           "quotes": {
             "items": {

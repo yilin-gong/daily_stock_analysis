@@ -2,8 +2,10 @@ import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { homeAttentionApi, type HomeAttentionEvent, type HomeAttentionSnapshot, type HomeEventCoverage, type HomeKeyDateEvent } from '../../../api/homeAttention';
 import { toCamelCase } from '../../../api/utils';
+import { useHomeAttention } from '../../../hooks/useHomeAttention';
 import { HomeAttention } from '../HomeAttention';
 import { HomeEventFacts } from '../HomeEventEvidence';
+import { HomeKeyDates } from '../HomeKeyDates';
 
 vi.mock('../../../api/homeAttention', () => ({ homeAttentionApi: { getSnapshot: vi.fn() } }));
 
@@ -47,6 +49,14 @@ const completeEarnings: HomeEventCoverage = {
   reasonCounts: { confirmedNoEvent: 3, notApplicable: 1 },
 };
 
+function AttentionDashboard({ active, refreshTick, onReport }: { active: boolean; refreshTick: number; onReport: (id: number) => void }) {
+  const state = useHomeAttention(active, refreshTick);
+  return <>
+    <HomeAttention state={state} onReport={onReport} />
+    <HomeKeyDates state={state} language="zh" />
+  </>;
+}
+
 function attentionRegion() {
   return within(screen.getByRole('region', { name: '现在需要看' }));
 }
@@ -65,7 +75,7 @@ describe('Home attention and holding events', () => {
       weeklyEvents: { ...empty.weeklyEvents, status: 'ready', items: [earnings, earnings] },
     });
     const onReport = vi.fn();
-    render(<HomeAttention active refreshTick={0} onReport={onReport} />);
+    render(<AttentionDashboard active refreshTick={0} onReport={onReport} />);
 
     const signal = await attentionRegion().findByRole('button', { name: /AAPL.*自选.*持有 → 减仓/ });
     expect(signal).toHaveTextContent('已保存分析');
@@ -93,7 +103,7 @@ describe('Home attention and holding events', () => {
         { source: 'holdings', status: 'checked', checkedCount: 1, requestedCount: null, reason: null },
       ] },
     });
-    render(<HomeAttention active refreshTick={0} onReport={vi.fn()} />);
+    render(<AttentionDashboard active refreshTick={0} onReport={vi.fn()} />);
 
     expect(await attentionRegion().findByText('还没有可比较的分析记录。')).toBeVisible();
     expect(attentionRegion().getByText('部分数据暂不可用 · 日线')).toBeVisible();
@@ -104,7 +114,7 @@ describe('Home attention and holding events', () => {
   it('names the Nasdaq source and opens its earnings detail for a verified event', async () => {
     const item = { ...earnings, stockCode: 'AAPL', source: 'nasdaq' };
     getSnapshot.mockResolvedValue({ ...empty, weeklyEvents: { ...empty.weeklyEvents, status: 'ready', items: [item] } });
-    render(<HomeAttention active refreshTick={0} onReport={vi.fn()} />);
+    render(<AttentionDashboard active refreshTick={0} onReport={vi.fn()} />);
 
     const link = await weeklyRegion().findByRole('link', { name: /AAPL.*Nasdaq/ });
     expect(link).toHaveAttribute('href', 'https://www.nasdaq.com/market-activity/stocks/aapl/earnings');
@@ -133,7 +143,7 @@ describe('Home attention and holding events', () => {
       ] },
     });
     getSnapshot.mockResolvedValue(snapshot);
-    render(<HomeAttention active refreshTick={0} onReport={vi.fn()} />);
+    render(<AttentionDashboard active refreshTick={0} onReport={vi.fn()} />);
 
     const disclosure = await screen.findByTestId('home-attention-coverage');
     expect(disclosure).not.toHaveAttribute('open');
@@ -163,7 +173,7 @@ describe('Home attention and holding events', () => {
       dateCertainty: 'estimated', stale: true, sourceUrl: 'https://www.nasdaq.com/market-activity/earnings?date=2026-12-07',
     } };
     getSnapshot.mockResolvedValue({ ...empty, weeklyEvents: { ...empty.weeklyEvents, status: 'partial', items: [item] } });
-    render(<HomeAttention active refreshTick={0} onReport={vi.fn()} />);
+    render(<AttentionDashboard active refreshTick={0} onReport={vi.fn()} />);
 
     const link = await weeklyRegion().findByRole('link', { name: /AAPL.*预计日期.*日历缓存已过期.*Nasdaq/ });
     expect(link).toHaveAttribute('href', item.details.sourceUrl);
@@ -182,7 +192,7 @@ describe('Home attention and holding events', () => {
     for (const [index, message] of [
       '已核实，所示时段没有持仓财报。', '仍有持仓的财报日期待核实。', '财报数据源暂不可用，本周日期仍待核实。',
     ].entries()) {
-      const view = render(<HomeAttention active refreshTick={0} onReport={vi.fn()} />);
+      const view = render(<AttentionDashboard active refreshTick={0} onReport={vi.fn()} />);
       expect(await weeklyRegion().findByText(message)).toBeVisible();
       if (index === 1) expect(weeklyRegion().getByText('已核实 1 / 3 只持仓')).toBeVisible();
       view.unmount();
@@ -214,7 +224,7 @@ describe('Home attention and holding events', () => {
         { key: 'eps', consensus: 1.7, unit: 'per_share' },
       ] } }] },
     });
-    render(<HomeAttention active refreshTick={0} onReport={vi.fn()} />);
+    render(<AttentionDashboard active refreshTick={0} onReport={vi.fn()} />);
 
     const future = within(await screen.findByRole('region', { name: '未来 30 天' }));
     const recent = within(screen.getByRole('region', { name: '近 7 天' }));
@@ -275,7 +285,7 @@ describe('Home attention and holding events', () => {
         coverage: [{ source: 'macro_bls', status: 'unavailable', reason: 'refresh_pending', refreshPending: true, checkedCount: null, requestedCount: null }],
       } };
       getSnapshot.mockResolvedValue(snapshot);
-      await act(async () => { render(<HomeAttention active refreshTick={0} onReport={vi.fn()} />); });
+      await act(async () => { render(<AttentionDashboard active refreshTick={0} onReport={vi.fn()} />); });
       const keyDates = within(screen.getByRole('region', { name: '关键日期' }));
       expect(keyDates.getByText('正在核对部分来源…')).toBeVisible();
       await act(async () => vi.advanceTimersByTimeAsync(6_500));
@@ -299,7 +309,7 @@ describe('Home attention and holding events', () => {
       navigation: { kind: 'report', reportId: 71 + i },
     }));
     getSnapshot.mockResolvedValue({ ...empty, attention: { status: 'ready', items } });
-    render(<HomeAttention active refreshTick={0} onReport={vi.fn()} />);
+    render(<AttentionDashboard active refreshTick={0} onReport={vi.fn()} />);
 
     const more = await attentionRegion().findByRole('button', { name: '查看其余 2 条' });
     expect(attentionRegion().getAllByRole('listitem')).toHaveLength(3);
@@ -314,16 +324,44 @@ describe('Home attention and holding events', () => {
     getSnapshot.mockRejectedValueOnce(new Error('fixture transport failure'));
     getSnapshot.mockResolvedValueOnce({ ...empty, weeklyEvents: { ...empty.weeklyEvents, status: 'unavailable' } });
     getSnapshot.mockResolvedValueOnce(empty);
-    render(<HomeAttention active refreshTick={0} onReport={vi.fn()} />);
+    render(<AttentionDashboard active refreshTick={0} onReport={vi.fn()} />);
 
     expect(weeklyRegion().getByText('正在检查已记录的数据…')).toBeVisible();
     expect(await weeklyRegion().findByText('暂时无法读取事件。')).toBeVisible();
-    fireEvent.click(screen.getByRole('button', { name: '重试' }));
+    const dates = within(screen.getByRole('region', { name: '关键日期' }));
+    expect(dates.getByText('关键日期暂时无法核实。')).toBeVisible();
+    fireEvent.click(dates.getByRole('button', { name: '重新检查关键日期' }));
     expect(await weeklyRegion().findByText('本周持仓事件暂不可用。')).toBeVisible();
     expect(attentionRegion().getByText('已取得的数据中暂无新变化。')).toBeVisible();
     fireEvent.click(screen.getByRole('button', { name: '重试' }));
     expect(await weeklyRegion().findByText('目前没有已记录的即将发生事件。')).toBeVisible();
     expect(screen.queryByRole('button', { name: '重试' })).not.toBeInTheDocument();
+    expect(getSnapshot).toHaveBeenCalledTimes(3);
+  });
+
+  it('keeps the last calendar evidence and passes retry results to both dashboard panels', async () => {
+    const keyDates = {
+      status: 'partial', windowStart: '2026-12-05', windowEnd: '2027-01-03', timezone: 'America/New_York',
+      items: [cpi], coverage: [{ source: 'macro_bls', status: 'partial', reason: 'stale_source', checkedCount: null, requestedCount: null }],
+    } satisfies NonNullable<HomeAttentionSnapshot['keyDates']>;
+    getSnapshot.mockResolvedValueOnce({ ...empty, keyDates });
+    getSnapshot.mockRejectedValueOnce(new Error('fixture refresh failure'));
+    getSnapshot.mockResolvedValueOnce({
+      ...empty, keyDates: { ...keyDates, status: 'ready', coverage: [] },
+      attention: { status: 'ready', items: [changed] },
+    });
+    render(<AttentionDashboard active refreshTick={0} onReport={vi.fn()} />);
+
+    const dates = within(screen.getByRole('region', { name: '关键日期' }));
+    const retry = await dates.findByRole('button', { name: '重新检查关键日期' });
+    fireEvent.click(retry);
+    expect(await dates.findByText('刷新失败，显示上次核对的关键日期。')).toBeVisible();
+    expect(dates.getByText(cpi.title)).toBeVisible();
+    fireEvent.click(dates.getByRole('button', { name: '重新检查关键日期' }));
+    expect(await attentionRegion().findByRole('button', { name: /AAPL.*持有 → 减仓/ })).toBeVisible();
+    expect(dates.getByText(cpi.title)).toBeVisible();
+    expect(dates.queryByRole('button', { name: '重新检查关键日期' })).not.toBeInTheDocument();
+    expect(getSnapshot).toHaveBeenCalledTimes(3);
   });
 
   it('does one bounded re-read for a pending public calendar before returning to the market schedule', async () => {
@@ -336,7 +374,7 @@ describe('Home attention and holding events', () => {
       });
       const onReport = vi.fn();
       let view: ReturnType<typeof render>;
-      await act(async () => { view = render(<HomeAttention active refreshTick={0} onReport={onReport} />); });
+      await act(async () => { view = render(<AttentionDashboard active refreshTick={0} onReport={onReport} />); });
       expect(weeklyRegion().getByText('正在核实财报日期…')).toBeVisible();
       expect(weeklyRegion().queryByText('目前没有已记录的即将发生事件。')).not.toBeInTheDocument();
       expect(getSnapshot).toHaveBeenCalledTimes(1);
@@ -346,7 +384,7 @@ describe('Home attention and holding events', () => {
       await act(async () => vi.advanceTimersByTimeAsync(1));
       expect(getSnapshot).toHaveBeenCalledTimes(2);
       await act(async () => vi.advanceTimersByTimeAsync(60_000));
-      view!.rerender(<HomeAttention active refreshTick={2} onReport={onReport} />);
+      view!.rerender(<AttentionDashboard active refreshTick={2} onReport={onReport} />);
       expect(getSnapshot).toHaveBeenCalledTimes(2);
     } finally {
       vi.useRealTimers();
@@ -365,7 +403,7 @@ describe('Home attention and holding events', () => {
         ...empty, attention: { status: 'partial', items: [], coverage: [daily, pending] },
         weeklyEvents: { ...empty.weeklyEvents, status: 'partial', coverage: [pending] },
       });
-      const show = (refreshTick: number) => <HomeAttention active refreshTick={refreshTick} onReport={vi.fn()} />;
+      const show = (refreshTick: number) => <AttentionDashboard active refreshTick={refreshTick} onReport={vi.fn()} />;
       let view: ReturnType<typeof render>;
       await act(async () => { view = render(show(0)); });
       expect(attentionRegion().getByText('正在补齐美股日线…')).toBeVisible();
@@ -398,7 +436,7 @@ describe('Home attention and holding events', () => {
       getSnapshot.mockResolvedValueOnce(cold).mockResolvedValueOnce(cold);
       let finish: (result: HomeAttentionSnapshot) => void = () => {};
       getSnapshot.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
-      await act(async () => { render(<HomeAttention active refreshTick={0} onReport={vi.fn()} />); });
+      await act(async () => { render(<AttentionDashboard active refreshTick={0} onReport={vi.fn()} />); });
 
       const disclosure = screen.getByTestId('home-attention-coverage');
       fireEvent.click(within(disclosure).getByText('数据覆盖与缺口'));
@@ -435,7 +473,7 @@ describe('Home attention and holding events', () => {
         attention: { status: 'ready', items: [changed] },
       });
       getSnapshot.mockImplementationOnce(() => new Promise(() => {}));
-      const show = (refreshTick: number, active = true) => <HomeAttention active={active} refreshTick={refreshTick} onReport={vi.fn()} />;
+      const show = (refreshTick: number, active = true) => <AttentionDashboard active={active} refreshTick={refreshTick} onReport={vi.fn()} />;
       let view: ReturnType<typeof render>;
       await act(async () => { view = render(show(0)); });
 

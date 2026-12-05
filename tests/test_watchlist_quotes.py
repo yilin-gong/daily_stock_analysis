@@ -38,6 +38,74 @@ def test_missing_calendar_is_fail_closed(monkeypatch):
     assert slot.next is None
 
 
+def _freeze_schedule(monkeypatch, tmp_path, when, *, quotes_enabled=True, hourly=True, delay=16):
+    from src.services import us_session_scheduler
+
+    class FrozenDateTime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            stamp = datetime.fromisoformat(when)
+            return stamp.astimezone(tz) if tz else stamp.replace(tzinfo=None)
+
+    monkeypatch.setattr(quotes, "datetime", FrozenDateTime)
+    monkeypatch.setattr(quotes, "_snapshot_path", lambda: tmp_path / "quotes.json")
+    monkeypatch.setenv("DSA_WATCHLIST_AUTO_QUOTES_ENABLED", str(quotes_enabled))
+    monkeypatch.setattr(us_session_scheduler, "us_session_report_schedule", lambda _config: (hourly, delay))
+
+
+@pytest.mark.parametrize(
+    "when, next_hourly, next_review",
+    [
+        ("2026-12-04T14:29:59+00:00", "2026-12-04T14:30:00+00:00", "2026-12-04T21:16:00+00:00"),
+        ("2026-12-04T14:30:00+00:00", "2026-12-04T15:30:00+00:00", "2026-12-04T21:16:00+00:00"),
+        ("2026-12-04T20:45:00+00:00", "2026-12-07T14:30:00+00:00", "2026-12-04T21:16:00+00:00"),
+        ("2026-12-04T21:15:59+00:00", "2026-12-07T14:30:00+00:00", "2026-12-04T21:16:00+00:00"),
+        ("2026-12-04T21:16:00+00:00", "2026-12-07T14:30:00+00:00", "2026-12-07T21:16:00+00:00"),
+        ("2026-12-05T16:45:00+00:00", "2026-12-07T14:30:00+00:00", "2026-12-07T21:16:00+00:00"),
+        ("2026-11-26T16:00:00+00:00", "2026-11-27T14:30:00+00:00", "2026-11-27T18:16:00+00:00"),
+        ("2026-11-27T18:00:00+00:00", "2026-11-30T14:30:00+00:00", "2026-11-27T18:16:00+00:00"),
+        ("2026-11-27T18:16:00+00:00", "2026-11-30T14:30:00+00:00", "2026-11-30T21:16:00+00:00"),
+    ],
+)
+def test_public_watchlist_schedule_reports_only_future_nominal_kickoffs(when, next_hourly, next_review, tmp_path, monkeypatch):
+    _freeze_schedule(monkeypatch, tmp_path, when)
+
+    response = quotes.read_watchlist_quotes(["AAPL.US"])
+    assert response.auto_quotes_enabled and response.hourly_analysis_enabled
+    assert response.next_refresh_at == response.next_analysis_at
+    assert response.next_analysis_at.isoformat() == next_hourly
+    assert response.next_review_at.isoformat() == next_review
+    assert response.next_analysis_at > datetime.fromisoformat(when)
+    assert response.next_review_at > datetime.fromisoformat(when)
+
+
+def test_public_watchlist_schedule_respects_independent_jobs_and_eligible_symbols(tmp_path, monkeypatch):
+    now = "2026-12-04T14:45:00+00:00"
+    _freeze_schedule(monkeypatch, tmp_path, now, quotes_enabled=False, delay=None)
+    response = quotes.read_watchlist_quotes(["MSFT"])
+    assert not response.auto_quotes_enabled and response.hourly_analysis_enabled
+    assert response.next_refresh_at is None and response.next_review_at is None
+    assert response.next_analysis_at is not None
+
+    _freeze_schedule(monkeypatch, tmp_path, now, hourly=False)
+    response = quotes.read_watchlist_quotes(["MSFT"])
+    assert response.auto_quotes_enabled and not response.hourly_analysis_enabled
+    assert response.next_refresh_at is not None and response.next_review_at is not None
+    assert response.next_analysis_at is None
+
+    _freeze_schedule(monkeypatch, tmp_path, now)
+    response = quotes.read_watchlist_quotes(["600519"])
+    assert response.next_refresh_at is None and response.next_analysis_at is None
+    assert response.next_review_at is not None
+    index_only = quotes.read_watchlist_quotes(["^GSPC"])
+    assert index_only.next_refresh_at is not None and index_only.next_analysis_at is None
+
+    monkeypatch.setattr(quotes.trading_calendar, "_XCALS_AVAILABLE", False)
+    response = quotes.read_watchlist_quotes(["MSFT"])
+    assert response.market_state == "unknown"
+    assert response.next_refresh_at is None and response.next_analysis_at is None and response.next_review_at is None
+
+
 def test_us_symbols_keep_order_and_canonicalize_ticker_aliases():
     assert quotes._us_symbols(["aapl.us", "BRK-B", "AAPL", "BRK.B", "600519.SH", "^GSPC", "700.HK"]) == [
         "AAPL", "BRK.B", "^GSPC",

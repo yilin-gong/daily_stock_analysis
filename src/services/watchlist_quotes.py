@@ -17,7 +17,7 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Iterator, Literal, Optional
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from data_provider.us_index_mapping import is_us_stock_code
 from src.core import trading_calendar
@@ -49,8 +49,11 @@ class WatchlistQuotesResponse(BaseModel):
     market_state: _MarketState
     updated_at: Optional[datetime] = None
     next_refresh_at: Optional[datetime] = None
+    auto_quotes_enabled: bool = False
     hourly_analysis_enabled: bool = False
+    next_analysis_at: Optional[datetime] = Field(None, description="Next nominal US hourly analysis kickoff, excluding retries.")
     after_close_review_delay_minutes: Optional[int] = None
+    next_review_at: Optional[datetime] = Field(None, description="Next nominal US market review kickoff, excluding retries.")
     quotes: list[WatchlistQuote]
 
 
@@ -65,6 +68,19 @@ class _SessionSlot:
     market_state: _MarketState
     current: Optional[datetime] = None
     next: Optional[datetime] = None
+    session_close: Optional[datetime] = None
+    next_session_close: Optional[datetime] = None
+
+    def next_review(self, now: datetime, delay_minutes: Optional[int]) -> Optional[datetime]:
+        if delay_minutes is None:
+            return None
+        delay = timedelta(minutes=delay_minutes)
+        for close in (self.session_close, self.next_session_close):
+            if close is not None:
+                scheduled_at = close + delay
+                if scheduled_at > now:
+                    return scheduled_at
+        return None
 
 
 def watchlist_quotes_enabled() -> bool:
@@ -80,22 +96,30 @@ def _session_slot(now: datetime) -> _SessionSlot:
         local_date = trading_calendar.get_market_now("us", current_time=now).date()
         if not calendar.is_session(local_date):
             next_session = calendar.date_to_session(local_date, direction="next")
-            return _SessionSlot("closed", next=calendar.session_open(next_session).to_pydatetime())
+            return _SessionSlot(
+                "closed", next=calendar.session_open(next_session).to_pydatetime(),
+                next_session_close=calendar.session_close(next_session).to_pydatetime(),
+            )
 
         session = calendar.date_to_session(local_date)
         opened_at = calendar.session_open(session).to_pydatetime()
         closes_at = calendar.session_close(session).to_pydatetime()
         if now < opened_at:
-            return _SessionSlot("closed", next=opened_at)
+            return _SessionSlot("closed", next=opened_at, session_close=closes_at)
         if now < closes_at:
             current = opened_at + ((now - opened_at) // _HOUR) * _HOUR
             if current + _HOUR < closes_at:
-                return _SessionSlot("open", current, current + _HOUR)
+                return _SessionSlot("open", current, current + _HOUR, session_close=closes_at)
             next_session = calendar.next_session(session)
-            return _SessionSlot("open", current, calendar.session_open(next_session).to_pydatetime())
+            return _SessionSlot(
+                "open", current, calendar.session_open(next_session).to_pydatetime(), session_close=closes_at,
+            )
 
         next_session = calendar.next_session(session)
-        return _SessionSlot("closed", next=calendar.session_open(next_session).to_pydatetime())
+        return _SessionSlot(
+            "closed", next=calendar.session_open(next_session).to_pydatetime(), session_close=closes_at,
+            next_session_close=calendar.session_close(next_session).to_pydatetime(),
+        )
     except Exception:
         # Fail closed if the exchange calendar cannot establish a session.
         return _SessionSlot("unknown")
@@ -355,8 +379,10 @@ def read_watchlist_quotes(stock_codes: list[str]) -> WatchlistQuotesResponse:
     now = datetime.now(timezone.utc)
     state = _session_slot(now)
     snapshot = _read_snapshot(_snapshot_path())
+    symbols = _us_symbols(stock_codes)
+    auto_quotes_enabled = watchlist_quotes_enabled()
     quotes = []
-    for code in _us_symbols(stock_codes):
+    for code in symbols:
         raw_quote = snapshot["quotes"].get(code)
         if not isinstance(raw_quote, dict):
             continue
@@ -372,8 +398,11 @@ def read_watchlist_quotes(stock_codes: list[str]) -> WatchlistQuotesResponse:
     return WatchlistQuotesResponse(
         market_state=state.market_state,
         updated_at=_as_utc(snapshot.get("updated_at")),
-        next_refresh_at=state.next if watchlist_quotes_enabled() else None,
+        next_refresh_at=state.next if auto_quotes_enabled and symbols else None,
+        auto_quotes_enabled=auto_quotes_enabled,
         hourly_analysis_enabled=hourly_analysis,
+        next_analysis_at=state.next if hourly_analysis and any(is_us_stock_code(code) for code in symbols) else None,
         after_close_review_delay_minutes=review_delay,
+        next_review_at=state.next_review(now, review_delay),
         quotes=quotes,
     )

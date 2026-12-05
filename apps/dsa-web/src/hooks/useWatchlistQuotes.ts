@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { watchlistQuotesApi, type WatchlistQuotesSnapshot } from '../api/watchlistQuotes';
+import { getWatchlistUpdates } from '../utils/watchlistUpdateSchedule';
 
 const READ_INTERVAL_MS = 60_000;
 const SLOT_GRACE_MS = 3_000;
@@ -7,13 +8,15 @@ const SLOT_RETRY_MS = 15_000;
 const MAX_TIMEOUT_MS = 2_147_483_647;
 
 function nextReadDelay(snapshot: WatchlistQuotesSnapshot): number {
-  const slot = Date.parse(snapshot.nextRefreshAt ?? '');
-  if (snapshot.marketState === 'unknown' || !Number.isFinite(slot)) return READ_INTERVAL_MS;
+  const next = getWatchlistUpdates(snapshot)[0];
+  if (!next) return READ_INTERVAL_MS;
 
-  const timeToSlot = slot - Date.now();
+  const timeToSlot = next.at - Date.now();
   const delay = timeToSlot < 0 ? SLOT_RETRY_MS : timeToSlot + SLOT_GRACE_MS;
-  return Math.min(delay, snapshot.marketState === 'open' ? READ_INTERVAL_MS : MAX_TIMEOUT_MS);
+  return Math.min(delay, snapshot.marketState !== 'closed' ? READ_INTERVAL_MS : MAX_TIMEOUT_MS);
 }
+
+export type WatchlistQuotesState = ReturnType<typeof useWatchlistQuotes>;
 
 export function useWatchlistQuotes(enabled: boolean, watchlistKey: string) {
   const [snapshot, setSnapshot] = useState<WatchlistQuotesSnapshot | null>(null);

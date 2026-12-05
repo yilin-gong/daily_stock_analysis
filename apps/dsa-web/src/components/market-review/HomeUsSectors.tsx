@@ -1,5 +1,5 @@
 import { useEffect, useId, useState } from 'react';
-import { ArrowDown, ArrowUp, ChevronDown } from 'lucide-react';
+import { ArrowDown, ArrowUp, ChevronDown, Minus } from 'lucide-react';
 import { usMarketSectorsApi, type UsMarketSector, type UsMarketSectorSnapshot } from '../../api/usMarketSectors';
 import { useUiLanguage } from '../../contexts/UiLanguageContext';
 import styles from './HomeUsSectors.module.css';
@@ -26,6 +26,10 @@ const TEXT = {
     title: '美股板块',
     close: '美东收盘',
     coverage: (count: number) => `${count} / ${SECTOR_COUNT} 个板块有行情`,
+    breadth: '板块涨跌分布',
+    rising: '上涨',
+    flat: '持平',
+    falling: '下跌',
     leading: '领涨',
     lagging: '领跌',
     noGainer: '所获行情中无上涨',
@@ -55,6 +59,10 @@ const TEXT = {
     title: 'US sectors',
     close: 'ET close',
     coverage: (count: number) => `${count} of ${SECTOR_COUNT} sectors with prices`,
+    breadth: 'Sector breadth',
+    rising: 'Up',
+    flat: 'Flat',
+    falling: 'Down',
     leading: 'Top gainer',
     lagging: 'Top decliner',
     noGainer: 'No gains among available prices',
@@ -103,6 +111,7 @@ function sessionDate(value?: string | null): Date | null {
 function sectorMove(sector: UsMarketSector, asOfDate: string | null): number | null {
   const move = sector.changePct;
   return sector.status === 'available' && asOfDate && sector.asOfDate === asOfDate
+    && [sector.close, sector.previousClose].every((price) => typeof price === 'number' && Number.isFinite(price) && price > 0)
     && typeof move === 'number' && Number.isFinite(move) ? move : null;
 }
 
@@ -110,6 +119,7 @@ export function HomeUsSectors({ active }: { active: boolean }) {
   const { language, t } = useUiLanguage();
   const text = TEXT[language];
   const headingId = useId();
+  const coverageId = useId();
   const listId = useId();
   const [state, setState] = useState<PanelState>({ status: 'loading' });
   const [retry, setRetry] = useState({ newsOnly: false });
@@ -176,6 +186,13 @@ export function HomeUsSectors({ active }: { active: boolean }) {
     move: closeDate ? sectorMove(sector, asOfDate) : null,
   })).sort((left, right) => (right.move ?? -Infinity) - (left.move ?? -Infinity));
   const available = rows.filter((row) => row.move !== null);
+  const rising = available.filter(({ move }) => (move ?? 0) > 0).length;
+  const falling = available.filter(({ move }) => (move ?? 0) < 0).length;
+  const breadth = [
+    { direction: 'up', label: text.rising, count: rising, Icon: ArrowUp },
+    { direction: 'flat', label: text.flat, count: available.length - rising - falling, Icon: Minus },
+    { direction: 'down', label: text.falling, count: falling, Icon: ArrowDown },
+  ];
   const leader = available[0];
   const laggard = available.at(-1);
   const stateMessage = state.status === 'loading' ? text.loading
@@ -199,7 +216,30 @@ export function HomeUsSectors({ active }: { active: boolean }) {
         <h2 id={headingId}>{text.title}</h2>
         {closeDate && <time dateTime={asOfDate ?? undefined}>{dateFormat.format(closeDate)} · {text.close}</time>}
       </header>
-      {snapshot && <p className={styles.coverage}>{text.coverage(available.length)}</p>}
+      {snapshot && <p id={coverageId} className={styles.coverage}>{text.coverage(available.length)}</p>}
+      {available.length > 0 && (
+        <div
+          role="group"
+          aria-label={text.breadth}
+          aria-describedby={coverageId}
+          className={styles.breadth}
+          data-testid="home-sector-breadth"
+        >
+          <dl className={styles.breadthCounts}>
+            {breadth.map(({ direction, label, count, Icon }) => (
+              <div key={direction} data-direction={direction}>
+                <dt><Icon size={12} aria-hidden="true" />{label}</dt>
+                <dd>{count}</dd>
+              </div>
+            ))}
+          </dl>
+          <div className={styles.breadthBar} aria-hidden="true">
+            {breadth.filter(({ count }) => count > 0).map(({ direction, count }) => (
+              <span key={direction} data-direction={direction} style={{ width: `${count / SECTOR_COUNT * 100}%` }} />
+            ))}
+          </div>
+        </div>
+      )}
       {available.length > 0 && (
         <dl className={styles.overview}>
           {[

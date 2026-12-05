@@ -7,6 +7,7 @@ import { historyApi } from '../../api/history';
 import { homeAttentionApi } from '../../api/homeAttention';
 import { systemConfigApi } from '../../api/systemConfig';
 import { usMarketSectorsApi } from '../../api/usMarketSectors';
+import { watchlistQuotesApi } from '../../api/watchlistQuotes';
 import { UiLanguageProvider } from '../../contexts/UiLanguageContext';
 import { useTaskStream } from '../../hooks/useTaskStream';
 import { useStockPoolStore } from '../../stores';
@@ -80,6 +81,7 @@ vi.mock('../../api/agent', () => ({
 
 vi.mock('../../api/usMarketSectors', () => ({ usMarketSectorsApi: { getSnapshot: vi.fn() } }));
 vi.mock('../../api/homeAttention', () => ({ homeAttentionApi: { getSnapshot: vi.fn() } }));
+vi.mock('../../api/watchlistQuotes', () => ({ watchlistQuotesApi: { getSnapshot: vi.fn() } }));
 
 vi.mock('../../hooks/useTaskStream', () => ({
   useTaskStream: vi.fn(),
@@ -289,6 +291,9 @@ describe('HomePage', () => {
       checkedAt: '2026-12-04T19:00:00Z', attention: { status: 'empty', items: [] },
       weeklyEvents: { status: 'empty', items: [], weekStart: '2026-11-30', weekEnd: '2026-12-04' },
     });
+    vi.mocked(watchlistQuotesApi.getSnapshot).mockReset().mockResolvedValue({
+      marketState: 'unknown', updatedAt: null, nextRefreshAt: null, quotes: [],
+    });
     vi.mocked(analysisApi.getTasks).mockResolvedValue({
       total: 0,
       pending: 0,
@@ -315,7 +320,7 @@ describe('HomePage', () => {
     });
   });
 
-  it('places the US sectors overview alongside the watchlist without requiring a report', async () => {
+  it('places the key dates below US sectors and uses one shared snapshot with the main dashboard', async () => {
     vi.stubEnv('VITE_DSA_DEFAULT_MARKET', 'us');
     try {
       vi.mocked(historyApi.getList).mockResolvedValue({ total: 0, page: 1, limit: 20, items: [] });
@@ -323,15 +328,63 @@ describe('HomePage', () => {
       vi.mocked(usMarketSectorsApi.getSnapshot).mockResolvedValue({
         market: 'us', status: 'unavailable', asOfDate: null, previousSessionDate: null, sectors: [],
       });
+      vi.mocked(homeAttentionApi.getSnapshot).mockResolvedValue({
+        checkedAt: '2026-12-04T19:00:00Z', attention: { status: 'empty', items: [] },
+        weeklyEvents: { status: 'empty', items: [], weekStart: '2026-11-30', weekEnd: '2026-12-04' },
+        keyDates: {
+          status: 'ready', windowStart: '2026-12-04', windowEnd: '2027-01-02', timezone: 'America/New_York',
+          items: [{ id: 'cpi:fixture', kind: 'cpi', title: 'Consumer Price Index', date: '2026-12-11',
+            timeOfDay: 'exact', occurredAt: '2026-12-11T13:30:00Z', source: 'bls', sourceUrl: 'https://www.bls.gov/schedule/',
+            scope: 'market', status: 'scheduled' }],
+        },
+      });
 
       render(<MemoryRouter><HomePage /></MemoryRouter>);
 
       const panel = screen.getByRole('region', { name: '美股板块' });
+      const keyDates = screen.getByRole('region', { name: '关键日期' });
+      const watchlist = screen.getByRole('region', { name: '自选股与报告' });
       expect(await within(panel).findByText('暂无板块行情')).toBeVisible();
-      expect(screen.getByRole('region', { name: '自选股与报告' })).toBeVisible();
+      expect(await within(keyDates).findByRole('link', { name: '美国劳工统计局' })).toHaveAttribute('href', 'https://www.bls.gov/schedule/');
+      expect(keyDates.closest('aside')).toBe(panel.closest('aside'));
+      expect(screen.getAllByRole('region', { name: '关键日期' })).toHaveLength(1);
+      expect(panel.compareDocumentPosition(keyDates) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      expect(watchlist.compareDocumentPosition(panel) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      expect(await within(screen.getByRole('region', { name: '现在需要看' })).findByText('已取得的数据中暂无新变化。')).toBeVisible();
+      expect(homeAttentionApi.getSnapshot).toHaveBeenCalledOnce();
       expect(screen.queryByRole('region', { name: '最近报告' })).not.toBeInTheDocument();
       expect(screen.queryByRole('region', { name: '分析报告' })).not.toBeInTheDocument();
       expect(historyApi.getDetail).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it('uses one quote snapshot for the next scheduled update and the watchlist price', async () => {
+    vi.stubEnv('VITE_DSA_DEFAULT_MARKET', 'us');
+    try {
+      vi.mocked(historyApi.getList).mockResolvedValue({ total: 0, page: 1, limit: 20, items: [] });
+      vi.mocked(systemConfigApi.getWatchlist).mockResolvedValue(['AAPL']);
+      vi.mocked(usMarketSectorsApi.getSnapshot).mockResolvedValue({
+        market: 'us', status: 'unavailable', asOfDate: null, previousSessionDate: null, sectors: [],
+      });
+      const next = new Date(Date.now() + 60 * 60_000).toISOString();
+      const fetchedAt = new Date().toISOString();
+      vi.mocked(watchlistQuotesApi.getSnapshot).mockResolvedValue({
+        marketState: 'open', updatedAt: fetchedAt, nextRefreshAt: next, autoQuotesEnabled: true,
+        hourlyAnalysisEnabled: true, nextAnalysisAt: next,
+        quotes: [{ stockCode: 'AAPL', currentPrice: 154.32, changePercent: 0.8, fetchedAt, stale: false }],
+      });
+
+      render(<MemoryRouter><HomePage /></MemoryRouter>);
+
+      const schedule = within(screen.getByTestId('home-update-schedule'));
+      expect(await schedule.findByText('行情、自选分析')).toBeVisible();
+      expect(screen.getByTestId('home-update-schedule').querySelector('time')).toHaveAttribute('datetime', next);
+      const row = within(await screen.findByTestId('watchlist-row-AAPL'));
+      expect(await row.findByText('US$154.32')).toBeVisible();
+      expect(row.getByRole('button')).toHaveAccessibleDescription(/报价 US\$154\.32/);
+      expect(watchlistQuotesApi.getSnapshot).toHaveBeenCalledOnce();
     } finally {
       vi.unstubAllEnvs();
     }
@@ -404,6 +457,8 @@ describe('HomePage', () => {
     expect(screen.getByRole('combobox', { name: '股票代码或名称' })).toBeVisible();
     const workspace = screen.getByRole('region', { name: '自选股与报告' });
     expect(await within(workspace).findByTestId('watchlist-row-600519')).toBeVisible();
+    expect(homeAttentionApi.getSnapshot).not.toHaveBeenCalled();
+    expect(screen.queryByRole('region', { name: '关键日期' })).not.toBeInTheDocument();
     expect(screen.queryByRole('region', { name: '最近报告' })).not.toBeInTheDocument();
     expect(screen.queryByRole('region', { name: '分析报告' })).not.toBeInTheDocument();
     expect(historyApi.getDetail).not.toHaveBeenCalled();
@@ -750,7 +805,7 @@ describe('HomePage', () => {
     await openWatchlistManagement();
 
     expect(await screen.findByRole('button', { description: /变化：今日已更新/ })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: '仅未分析' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: '补齐今日报告，仅分析今日未分析的股票' })).toBeDisabled();
     expect(analysisApi.analyzeAsync).not.toHaveBeenCalled();
   });
 
@@ -928,7 +983,7 @@ describe('HomePage', () => {
       expect(screen.queryByTestId('watchlist-row-000016.SH')).not.toBeInTheDocument();
     });
     expect(screen.queryByRole('button', { name: '管理自选' })).not.toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: '分析全部' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '分析全部自选' })).not.toBeInTheDocument();
     expect(vi.mocked(historyApi.getList).mock.calls.some(([parameters]) => (
       parameters?.stockCode === '000016.SH'
     ))).toBe(false);
@@ -951,8 +1006,7 @@ describe('HomePage', () => {
       expect.objectContaining({ stockCode: '000016.SH', limit: 1 }),
       expect.anything(),
     );
-    await openWatchlistManagement();
-    expect(screen.getByRole('button', { name: '分析全部' })).toBeEnabled();
+    expect(screen.getByRole('button', { name: '分析全部自选' })).toBeEnabled();
   });
 
   it('fails open to stock identity after the index registry load fails (PR #2312)', async () => {
@@ -992,7 +1046,7 @@ describe('HomePage', () => {
 
     const row = await screen.findByTestId('watchlist-row-000016.SH');
     expect(row).toHaveTextContent('深康佳A');
-    expect(screen.getByRole('button', { name: '分析全部' })).toBeEnabled();
+    expect(screen.getByRole('button', { name: '分析全部自选' })).toBeEnabled();
   });
 
   it('does not open details when removing a watchlist row', async () => {
@@ -1063,7 +1117,7 @@ describe('HomePage', () => {
       </MemoryRouter>,
     );
 
-    const rowButton = await screen.findByRole('button', { name: '暂无 AAPL 的分析详情，可先分析' });
+    const rowButton = await screen.findByRole('button', { name: '暂无 AAPL 的分析详情，可先分析' }, { timeout: 3000 });
     fireEvent.click(rowButton);
 
     expect(await screen.findByRole('alert')).toHaveTextContent('暂无分析详情，可先分析。');
@@ -1116,7 +1170,7 @@ describe('HomePage', () => {
 
     await openWatchlistManagement();
     expect(await screen.findByRole('button', { description: /状态：待更新/ })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: '仅未分析' })).toBeEnabled();
+    expect(screen.getByRole('button', { name: '补齐今日报告，仅分析今日未分析的股票' })).toBeEnabled();
 
     const taskStreamOptions = vi.mocked(useTaskStream).mock.calls.at(-1)?.[0];
     act(() => {
@@ -1132,7 +1186,7 @@ describe('HomePage', () => {
     });
 
     expect(await screen.findByRole('button', { description: /状态：待刷新/ })).toBeInTheDocument();
-    const analyzePendingButton = screen.getByRole('button', { name: '仅未分析' });
+    const analyzePendingButton = screen.getByRole('button', { name: '补齐今日报告，仅分析今日未分析的股票' });
     expect(analyzePendingButton).toBeDisabled();
     fireEvent.click(analyzePendingButton);
     expect(analysisApi.analyzeAsync).not.toHaveBeenCalled();
@@ -1198,7 +1252,7 @@ describe('HomePage', () => {
 
     await openWatchlistManagement();
     expect(await screen.findByRole('button', { description: /状态：待更新/ })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: '仅未分析' })).toBeEnabled();
+    expect(screen.getByRole('button', { name: '补齐今日报告，仅分析今日未分析的股票' })).toBeEnabled();
 
     const taskStreamOptions = vi.mocked(useTaskStream).mock.calls.at(-1)?.[0];
     act(() => {
@@ -1230,7 +1284,7 @@ describe('HomePage', () => {
     fireEvent.click(unavailableDetailButton);
     expect(await screen.findByRole('alert')).toHaveTextContent('最新分析详情暂时无法确认，请稍后重试。');
     expect(historyApi.getDetail).not.toHaveBeenCalled();
-    const analyzePendingButton = screen.getByRole('button', { name: '仅未分析' });
+    const analyzePendingButton = screen.getByRole('button', { name: '补齐今日报告，仅分析今日未分析的股票' });
     expect(analyzePendingButton).toBeDisabled();
     fireEvent.click(analyzePendingButton);
     expect(analysisApi.analyzeAsync).not.toHaveBeenCalled();
@@ -1456,7 +1510,7 @@ describe('HomePage', () => {
     await openWatchlistManagement();
 
     expect(await screen.findByRole('button', { description: /变化：今日已更新/ })).toBeInTheDocument();
-    const analyzePendingButton = screen.getByRole('button', { name: '仅未分析' });
+    const analyzePendingButton = screen.getByRole('button', { name: '补齐今日报告，仅分析今日未分析的股票' });
     expect(analyzePendingButton).toBeDisabled();
     fireEvent.click(analyzePendingButton);
     expect(analysisApi.analyzeAsync).not.toHaveBeenCalled();
@@ -1588,7 +1642,7 @@ describe('HomePage', () => {
     });
     expect(await screen.findByRole('button', { description: /状态：正在确认/ })).toBeInTheDocument();
 
-    const analyzePendingButton = screen.getByRole('button', { name: '仅未分析' });
+    const analyzePendingButton = screen.getByRole('button', { name: '补齐今日报告，仅分析今日未分析的股票' });
     expect(analyzePendingButton).toBeDisabled();
     fireEvent.click(analyzePendingButton);
     expect(analysisApi.analyzeAsync).not.toHaveBeenCalled();
@@ -1753,7 +1807,7 @@ describe('HomePage', () => {
 
     expect(await screen.findByRole('alert')).toHaveTextContent('正在查找最新分析详情，请稍候。');
     expect(screen.queryByText('暂无分析详情，可先分析。')).not.toBeInTheDocument();
-    expect(screen.getByRole('button', { name: '仅未分析' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: '补齐今日报告，仅分析今日未分析的股票' })).toBeDisabled();
 
     await act(async () => {
       resolveAaplHistory({
@@ -1986,7 +2040,7 @@ describe('HomePage', () => {
     await openWatchlistManagement();
 
     expect(await screen.findByRole('button', { description: /状态：待刷新/ })).toBeInTheDocument();
-    const analyzePendingButton = screen.getByRole('button', { name: '仅未分析' });
+    const analyzePendingButton = screen.getByRole('button', { name: '补齐今日报告，仅分析今日未分析的股票' });
     expect(analyzePendingButton).toBeDisabled();
     fireEvent.click(analyzePendingButton);
     expect(analysisApi.analyzeAsync).not.toHaveBeenCalled();
@@ -2513,11 +2567,11 @@ describe('HomePage', () => {
       </MemoryRouter>,
     );
 
-    await openWatchlistManagement();
+    const analyzeAll = await screen.findByRole('button', { name: '分析全部自选' });
     const taskRefreshCallsBeforeSubmit = vi.mocked(analysisApi.getTasks).mock.calls.length;
-    fireEvent.click(screen.getByRole('button', { name: '分析全部' }));
+    fireEvent.click(analyzeAll);
 
-    expect(await screen.findByText('已提交 51 个任务，0 个正在运行')).toBeInTheDocument();
+    expect(await screen.findByText('已提交 51 个任务，0 个正在运行')).toHaveAttribute('role', 'status');
     expect(analysisApi.analyzeAsync).toHaveBeenCalledTimes(2);
     expect(vi.mocked(analysisApi.analyzeAsync).mock.calls[0]?.[0].stockCodes).toHaveLength(50);
     expect(vi.mocked(analysisApi.analyzeAsync).mock.calls[1]?.[0].stockCodes).toHaveLength(1);
@@ -2579,7 +2633,7 @@ describe('HomePage', () => {
     );
 
     await openWatchlistManagement();
-    fireEvent.click(await screen.findByRole('button', { name: '分析全部' }));
+    fireEvent.click(await screen.findByRole('button', { name: '分析全部自选' }));
 
     await waitFor(() => expect(analysisApi.analyzeAsync).toHaveBeenCalledTimes(1));
     expect(vi.mocked(analysisApi.analyzeAsync).mock.calls[0]?.[0].stockCodes).toEqual([
@@ -2614,7 +2668,7 @@ describe('HomePage', () => {
 
     await openWatchlistManagement();
     const taskRefreshCallsBeforeSubmit = vi.mocked(analysisApi.getTasks).mock.calls.length;
-    fireEvent.click(screen.getByRole('button', { name: '分析全部' }));
+    fireEvent.click(screen.getByRole('button', { name: '分析全部自选' }));
 
     const status = await screen.findByText(/已确认提交 45 个任务，5 个正在运行；另有 1 只未确认/);
     expect(status).toHaveTextContent('已停止后续提交并刷新任务列表');
@@ -2643,7 +2697,7 @@ describe('HomePage', () => {
 
     await openWatchlistManagement();
     const taskRefreshCallsBeforeSubmit = vi.mocked(analysisApi.getTasks).mock.calls.length;
-    fireEvent.click(screen.getByRole('button', { name: '分析全部' }));
+    fireEvent.click(screen.getByRole('button', { name: '分析全部自选' }));
 
     const status = await screen.findByText(/已确认提交 40 个任务，0 个正在运行；另有 11 只未确认/);
     expect(status).toHaveTextContent('本组请求 50 只，仅确认 40 只');
@@ -2663,7 +2717,7 @@ describe('HomePage', () => {
 
     await openWatchlistManagement();
     const taskRefreshCallsBeforeSubmit = vi.mocked(analysisApi.getTasks).mock.calls.length;
-    fireEvent.click(screen.getByRole('button', { name: '分析全部' }));
+    fireEvent.click(screen.getByRole('button', { name: '分析全部自选' }));
 
     expect(await screen.findByText(/服务端访问外部依赖时超时/)).toBeInTheDocument();
     expect(screen.queryByText(/已确认提交/)).not.toBeInTheDocument();
@@ -2684,7 +2738,7 @@ describe('HomePage', () => {
     );
 
     await openWatchlistManagement();
-    fireEvent.click(screen.getByRole('button', { name: '分析全部' }));
+    fireEvent.click(screen.getByRole('button', { name: '分析全部自选' }));
 
     expect(await screen.findByText('已提交 0 个任务，1 个正在运行')).toBeInTheDocument();
     expect(analysisApi.analyzeAsync).toHaveBeenCalledTimes(1);
@@ -2728,7 +2782,7 @@ describe('HomePage', () => {
 
     await openWatchlistManagement();
     const taskRefreshCallsBeforeSubmit = vi.mocked(analysisApi.getTasks).mock.calls.length;
-    fireEvent.click(screen.getByRole('button', { name: '分析全部' }));
+    fireEvent.click(screen.getByRole('button', { name: '分析全部自选' }));
 
     // 40 accepted + 5 duplicates + 5 rejected = 50 = full chunk, so the next
     // chunk is submitted (2 analyzeAsync calls), not reported as incomplete.
@@ -3551,7 +3605,7 @@ describe('HomePage', () => {
 
     await openWatchlistManagement();
 
-    const analyzePendingButton = screen.getByRole('button', { name: '仅未分析' });
+    const analyzePendingButton = screen.getByRole('button', { name: '补齐今日报告，仅分析今日未分析的股票' });
     expect(analyzePendingButton).toBeEnabled();
     fireEvent.click(analyzePendingButton);
 

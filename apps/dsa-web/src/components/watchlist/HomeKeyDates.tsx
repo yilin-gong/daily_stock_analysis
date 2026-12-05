@@ -1,6 +1,7 @@
 import { ArrowUpRight, ChevronDown } from 'lucide-react';
 import { useId, useState } from 'react';
-import type { HomeEventStatus, HomeKeyDateEvent, HomeKeyDatesSection } from '../../api/homeAttention';
+import type { HomeEventStatus, HomeKeyDateEvent } from '../../api/homeAttention';
+import type { HomeAttentionState } from '../../hooks/useHomeAttention';
 import type { UiLanguage } from '../../i18n/uiText';
 import { HOME_KEY_DATES_TEXT } from '../../locales/homeKeyDates';
 import { dateOnlyLabel, safeHomeEventSource } from '../../utils/homeEventDisplay';
@@ -106,23 +107,25 @@ function DateRows({ items, status, start, end, limit, upcoming, hasPending, lang
   );
 }
 
-export function HomeKeyDates({ section, language, hasError, canRecheckPending, refresh }: {
-  section?: HomeKeyDatesSection | null;
+export function HomeKeyDates({ state, language }: {
+  state: HomeAttentionState;
   language: UiLanguage;
-  hasError: boolean;
-  canRecheckPending: boolean;
-  refresh: () => Promise<void>;
 }) {
   const copy = HOME_KEY_DATES_TEXT[language];
   const heading = useId();
+  const { snapshot, hasError, canRecheckPending, refresh } = state;
+  const section = snapshot?.keyDates;
+  if (snapshot && !section) return null;
+
   const coverage = section?.coverage ?? [];
   const pending = coverage.some(({ refreshPending }) => refreshPending);
-  const retryable = section && (canRecheckPending && pending || !pending && coverage.some(({ reason }) => [
+  const retryable = hasError || (pending ? canRecheckPending : coverage.some(({ reason }) => [
     'source_error', 'source_unavailable', 'provider_unavailable', 'stale_source',
   ].includes(reason ?? '')));
   return (
     <section className={styles.keyDates} aria-labelledby={heading} data-testid="home-key-dates">
       <header className={styles.header}><h2 id={heading}>{copy.title}</h2></header>
+      {section && hasError ? <p role="status" className={styles.status}>{copy.refreshFailed}</p> : null}
       {!section ? <p role="status" className={styles.status}>{hasError ? copy.unavailable : copy.loading}</p> : <>
         <div className={styles.keyDateLists}>
           <DateRows items={section.items} status={section.status} start={section.windowStart} end={section.windowEnd}
@@ -131,22 +134,22 @@ export function HomeKeyDates({ section, language, hasError, canRecheckPending, r
             start={section.recentWindowStart} end={section.recentWindowEnd}
             limit={RECENT_LIMIT} upcoming={false} hasPending={pending && section.recentStatus !== 'empty'} language={language} /> : null}
         </div>
-        {pending ? <p role="status" className={styles.status}>{canRecheckPending ? copy.stillPending : copy.pending}</p> : null}
-        {retryable ? <button type="button" className={styles.more} onClick={() => void refresh()}>{copy.retry}</button> : null}
-        {coverage.length ? <details className={styles.coverage} data-testid="home-key-date-coverage">
-          <summary>{copy.coverage}<ChevronDown size={14} aria-hidden="true" /></summary>
-          <p className={styles.status}>{copy.coverageNotes}</p>
-          <p className={styles.status}>{copy.coverageCadence}</p>
-          <ul className={styles.keyDateCoverage}>{coverage.map(({ source, status, reason, refreshPending }) => {
-            if (!Object.hasOwn(copy.coverageNames, source) || !Object.hasOwn(copy.coverageStatus, status)) return null;
-            const why = reason && Object.hasOwn(copy.coverageReasons, reason) ? copy.coverageReasons[reason as keyof typeof copy.coverageReasons] : null;
-            return <li key={source}>
-              <strong>{copy.coverageNames[source as keyof typeof copy.coverageNames]}</strong>
-              <span>{copy.coverageStatus[status]}{refreshPending ? ` · ${copy.coverageReasons.refresh_pending}` : why ? ` · ${why}` : ''}</span>
-            </li>;
-          })}</ul>
-        </details> : null}
+        {pending && !hasError ? <p role="status" className={styles.status}>{canRecheckPending ? copy.stillPending : copy.pending}</p> : null}
       </>}
+      {retryable ? <button type="button" className={styles.more} onClick={() => void refresh(true)}>{copy.retry}</button> : null}
+      {coverage.length ? <details className={styles.coverage} data-testid="home-key-date-coverage">
+        <summary>{copy.coverage}<ChevronDown size={14} aria-hidden="true" /></summary>
+        <p className={styles.status}>{copy.coverageNotes}</p>
+        <p className={styles.status}>{copy.coverageCadence}</p>
+        <ul className={styles.keyDateCoverage}>{coverage.map(({ source, status, reason, refreshPending }) => {
+          if (!Object.hasOwn(copy.coverageNames, source) || !Object.hasOwn(copy.coverageStatus, status)) return null;
+          const why = reason && Object.hasOwn(copy.coverageReasons, reason) ? copy.coverageReasons[reason as keyof typeof copy.coverageReasons] : null;
+          return <li key={source}>
+            <strong>{copy.coverageNames[source as keyof typeof copy.coverageNames]}</strong>
+            <span>{copy.coverageStatus[status]}{refreshPending ? ` · ${copy.coverageReasons.refresh_pending}` : why ? ` · ${why}` : ''}</span>
+          </li>;
+        })}</ul>
+      </details> : null}
     </section>
   );
 }

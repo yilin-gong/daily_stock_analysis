@@ -1,5 +1,5 @@
 .workspace {
-  overflow: hidden;
+  overflow: clip;
   border: 1px solid hsl(var(--border));
   border-radius: 12px;
   background: hsl(var(--card));
@@ -8,13 +8,6 @@
 .toolbar {
   padding: 12px;
   border-bottom: 1px solid hsl(var(--border));
-}
-
-.toolbarControls {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr));
-  gap: 8px;
-  align-items: start;
 }
 
 .marketSummary {
@@ -90,6 +83,23 @@
   container-type: inline-size;
 }
 
+.ledgerScroll {
+  max-block-size: 26rem;
+  max-block-size: min(26rem, 58svh);
+  overflow-y: auto;
+  scrollbar-gutter: stable;
+  scroll-padding-block-start: 2.25rem;
+}
+
+.ledgerScroll:focus-visible {
+  outline: 2px solid var(--ledger-accent);
+  outline-offset: -2px;
+}
+
+.ledgerScroll:focus-visible .columnHeader {
+  box-shadow: inset 0 2px var(--ledger-accent);
+}
+
 .columnHeader,
 .row {
   display: grid;
@@ -99,8 +109,11 @@
 }
 
 .columnHeader {
+  position: sticky;
+  inset-block-start: 0;
+  z-index: 1;
   border-bottom: 1px solid var(--ledger-line);
-  background: hsl(var(--secondary) / 0.35);
+  background: hsl(var(--secondary));
   color: hsl(var(--secondary-text));
   font-size: 11px;
   font-weight: 600;

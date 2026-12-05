@@ -17,7 +17,7 @@ import { DashboardPanelHeader, DashboardStateBlock } from '../dashboard';
 import { EarningsCalendar } from '../earnings/EarningsCalendar';
 import { StockBar } from '../history';
 import type { WatchlistQuote } from '../../api/watchlistQuotes';
-import { useWatchlistQuotes } from '../../hooks/useWatchlistQuotes';
+import { useWatchlistQuotes, type WatchlistQuotesState } from '../../hooks/useWatchlistQuotes';
 import type { StockBarItem, TaskInfo } from '../../types/analysis';
 import { buildDecisionActionLabelMap, getDecisionActionLabel, getDecisionActionTone, getLegacyDecisionAction } from '../../utils/decisionAction';
 import { formatDateTime } from '../../utils/format';
@@ -25,13 +25,12 @@ import { areAssetAwareCodesEquivalent, toAssetAwareCodeKey, type AssetAwareAsset
 import { truncateStockName } from '../../utils/stockName';
 import { useUiLanguage } from '../../contexts/UiLanguageContext';
 import type { UiTextKey, UiTextParams } from '../../i18n/uiText';
-import { isWatchlistRowPendingAnalysis } from './watchlistRowState';
+import { getUsQuoteKey, getUsWatchlistQuoteKeys, isWatchlistRowPendingAnalysis, US_INDEX_CODES } from './watchlistRowState';
 import { WATCHLIST_LEDGER_TEXT } from './watchlistLedgerText';
 import styles from './HomeStockWorkspace.module.css';
 
 export type HomeWorkspaceTab = 'watchlist' | 'today' | 'history';
 export type WatchlistAnalyzeMode = 'all' | 'pending';
-const INITIAL_LEDGER_ROWS = 6;
 
 const QUOTE_DIRECTIONS = [
   { direction: 'up', Icon: ArrowUp, color: 'hsl(var(--success))' },
@@ -40,16 +39,6 @@ const QUOTE_DIRECTIONS = [
 ] as const;
 
 type QuoteDirection = typeof QUOTE_DIRECTIONS[number]['direction'];
-
-const US_INDEX_CODES = new Set([
-  'SPX', '^GSPC', 'GSPC', 'DJI', '^DJI', 'DJIA', 'IXIC', '^IXIC', 'NASDAQ',
-  'NDX', '^NDX', 'VIX', '^VIX', 'RUT', '^RUT',
-]);
-
-function getUsQuoteKey(code: string): string {
-  const key = code.trim().toUpperCase().replace(/\.US$/, '').replace(/-([A-Z])$/, '.$1');
-  return US_INDEX_CODES.has(key) || /^[A-Z]{1,5}(?:\.[A-Z])?$/.test(key) ? key : '';
-}
 
 function formatEasternTime(value: string | null | undefined, locale: string): string | null {
   const date = new Date(value ?? '');
@@ -138,6 +127,7 @@ interface HomeStockWorkspaceProps {
   watchlistLoading: boolean;
   watchlistLoaded?: boolean;
   watchlistRefreshFailed?: boolean;
+  watchlistQuotes?: WatchlistQuotesState;
   watchlistActioning: boolean;
   watchlistMessage: string | null;
   onAddToWatchlist: (code: string) => Promise<void>;
@@ -514,6 +504,7 @@ export const HomeStockWorkspace: React.FC<HomeStockWorkspaceProps> = ({
   watchlistLoading,
   watchlistLoaded = true,
   watchlistRefreshFailed = false,
+  watchlistQuotes,
   watchlistActioning,
   watchlistMessage,
   onAddToWatchlist,
@@ -539,23 +530,22 @@ export const HomeStockWorkspace: React.FC<HomeStockWorkspaceProps> = ({
   const { language, t } = useUiLanguage();
   const ledgerText = WATCHLIST_LEDGER_TEXT[language];
   const [draftCode, setDraftCode] = useState('');
-  const [showAllRows, setShowAllRows] = useState(false);
   const [manageOpen, setManageOpen] = useState(false);
   const [scheduleOpen, setScheduleOpen] = useState(false);
-  const ledgerListId = useId();
   const controlsId = useId();
   const addPlaceholder = t('watchlist.addPlaceholder', {
     symbol: import.meta.env.VITE_DSA_DEFAULT_MARKET === 'us' ? 'AAPL' : '600519',
   });
   const quoteKeys = useMemo(() => (
-    Array.from(new Set(watchlistRows.map((row) => getUsQuoteKey(row.code)).filter(Boolean))).sort()
+    getUsWatchlistQuoteKeys(watchlistRows.map((row) => row.code))
   ), [watchlistRows]);
   const hasUsQuotes = quoteKeys.length > 0;
   const earningsStockCodes = useMemo(() => watchlistRows.flatMap((row) => {
     const code = getUsQuoteKey(row.code);
     return code && row.assetType !== 'index' && !US_INDEX_CODES.has(code) ? [code] : [];
   }), [watchlistRows]);
-  const quotesState = useWatchlistQuotes(activeTab === 'watchlist' && hasUsQuotes && !watchlistLoading, quoteKeys.join(','));
+  const standaloneQuotes = useWatchlistQuotes(!watchlistQuotes && activeTab === 'watchlist' && hasUsQuotes && !watchlistLoading, quoteKeys.join(','));
+  const quotesState = watchlistQuotes ?? standaloneQuotes;
   const quotesPending = !quotesState.snapshot && !quotesState.isError;
   const quotesByCode = useMemo(() => (
     new Map<string, WatchlistQuote>(quotesState.snapshot?.quotes.map((quote) => [getUsQuoteKey(quote.stockCode), quote]))
@@ -583,8 +573,6 @@ export const HomeStockWorkspace: React.FC<HomeStockWorkspaceProps> = ({
   const pendingWatchlistCount = watchlistRows.filter(isWatchlistRowPendingAnalysis).length;
   const isTodayStatusUnavailable = watchlistRows.some((row) => row.isTodayStatusLoading || row.isTodayStatusUnknown);
   const topTodayItem = todayItems[0];
-  const visibleRows = showAllRows ? watchlistRows : watchlistRows.slice(0, INITIAL_LEDGER_ROWS);
-  const hiddenRows = Math.max(0, watchlistRows.length - INITIAL_LEDGER_ROWS);
   const managedEmpty = watchlistLoaded && !watchlistLoading && watchlistRows.length === 0;
   const showManage = manageOpen || managedEmpty;
   const initialLoadFailed = !watchlistLoaded && !watchlistLoading && watchlistRefreshFailed;
@@ -693,7 +681,7 @@ export const HomeStockWorkspace: React.FC<HomeStockWorkspaceProps> = ({
   return (
     <aside
       data-testid="home-stock-workspace"
-      className={`${activeTab === 'watchlist' ? styles.workspace : 'glass-card'} home-stock-scroll-shell flex min-h-0 flex-1 flex-col ${className}`}
+      className={`${activeTab === 'watchlist' ? styles.workspace : 'glass-card home-stock-scroll-shell'} flex min-h-0 flex-1 flex-col ${className}`}
     >
       <div className={`space-y-2.5 ${activeTab === 'watchlist' ? styles.toolbar : 'border-b border-subtle px-3 py-3 sm:px-4'}`}>
         {activeTab !== 'watchlist' ? renderTabs : null}
@@ -756,59 +744,57 @@ export const HomeStockWorkspace: React.FC<HomeStockWorkspaceProps> = ({
                 {!quotesState.isError ? <WatchlistBreadth counts={breadth} eligible={quoteKeys.length} /> : null}
               </>
             ) : null}
-            <div id={controlsId} hidden={!showManage}>
-              <div className={styles.toolbarControls}>
-                {watchlistRows.length ? (
-                  <div className="flex flex-wrap gap-2">
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="secondary"
-                      className="min-h-11 flex-1 whitespace-nowrap px-2 text-xs sm:flex-none"
-                      disabled={watchlistLoading || isBatchAnalyzing}
-                      isLoading={isBatchAnalyzing}
-                      loadingText={t('watchlist.submitting')}
-                      onClick={() => void onAnalyzeWatchlist('all')}
-                    >
-                      <Play className="h-4 w-4" aria-hidden="true" />
-                      {t('watchlist.analyzeAll')}
-                    </Button>
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="secondary"
-                      aria-label={t('watchlist.analyzePending')}
-                      className="min-h-11 flex-1 whitespace-nowrap px-2 text-xs sm:flex-none"
-                      disabled={watchlistLoading || pendingWatchlistCount === 0 || isTodayStatusUnavailable || isBatchAnalyzing}
-                      onClick={() => void onAnalyzeWatchlist('pending')}
-                    >
-                      <CheckCircle2 className="h-4 w-4" aria-hidden="true" />
-                      {t('watchlist.analyzePending')}{pendingWatchlistCount > 0 ? ` (${pendingWatchlistCount})` : ''}
-                    </Button>
-                  </div>
-                ) : null}
-                <form className="grid grid-cols-[minmax(0,1fr)_auto] gap-2" onSubmit={handleAddSubmit}>
-                  <Input
-                    value={draftCode}
-                    onChange={(event) => setDraftCode(event.target.value)}
-                    placeholder={addPlaceholder}
-                    className="h-11 rounded-md px-3 text-xs"
-                    disabled={watchlistActioning}
-                    aria-label={addPlaceholder}
-                  />
-                  <Button
-                    type="submit"
-                    size="sm"
-                    variant="secondary"
-                    className="h-11 w-11 px-0"
-                    disabled={!draftCode.trim() || watchlistActioning}
-                    isLoading={watchlistActioning}
-                    aria-label={t('watchlist.add')}
-                  >
-                    <Plus className="h-4 w-4" aria-hidden="true" />
-                  </Button>
-                </form>
+            {watchlistLoaded && !watchlistLoading && watchlistRows.length > 0 ? (
+              <div role="group" aria-label={t('watchlist.batchActions')} className="grid grid-cols-2 gap-2 sm:flex sm:flex-wrap">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="home-action-ai"
+                  className="h-auto min-h-11 px-2 py-1.5 text-xs sm:px-3"
+                  disabled={isBatchAnalyzing}
+                  isLoading={isBatchAnalyzing}
+                  loadingText={t('watchlist.submitting')}
+                  onClick={() => void onAnalyzeWatchlist('all')}
+                >
+                  <Play className="h-4 w-4 shrink-0" aria-hidden="true" />
+                  {t('watchlist.analyzeAll')}
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="secondary"
+                  aria-label={t('watchlist.analyzePendingAria')}
+                  className="h-auto min-h-11 px-2 py-1.5 text-xs sm:px-3"
+                  disabled={pendingWatchlistCount === 0 || isTodayStatusUnavailable || isBatchAnalyzing}
+                  onClick={() => void onAnalyzeWatchlist('pending')}
+                >
+                  <CheckCircle2 className="h-4 w-4 shrink-0" aria-hidden="true" />
+                  <span>{t('watchlist.analyzePending')}{pendingWatchlistCount > 0 ? ` (${pendingWatchlistCount})` : ''}</span>
+                </Button>
               </div>
+            ) : null}
+            <div id={controlsId} hidden={!showManage}>
+              <form className="grid max-w-md grid-cols-[minmax(0,1fr)_auto] gap-2" onSubmit={handleAddSubmit}>
+                <Input
+                  value={draftCode}
+                  onChange={(event) => setDraftCode(event.target.value)}
+                  placeholder={addPlaceholder}
+                  className="h-11 rounded-md px-3 text-xs"
+                  disabled={watchlistActioning}
+                  aria-label={addPlaceholder}
+                />
+                <Button
+                  type="submit"
+                  size="sm"
+                  variant="secondary"
+                  className="h-11 w-11 px-0"
+                  disabled={!draftCode.trim() || watchlistActioning}
+                  isLoading={watchlistActioning}
+                  aria-label={t('watchlist.add')}
+                >
+                  <Plus className="h-4 w-4" aria-hidden="true" />
+                </Button>
+              </form>
               {watchlistRows.length ? (
                 <p className="mt-2 flex flex-wrap gap-x-3 text-xs text-secondary-text">
                   <span>{t('watchlist.todayCoverage')} {watchlistAnalyzedTodayCount}/{watchlistRows.length}</span>
@@ -816,11 +802,9 @@ export const HomeStockWorkspace: React.FC<HomeStockWorkspaceProps> = ({
                 </p>
               ) : null}
             </div>
-            {batchStatus ? (
-              <div className={`rounded-xl border px-3 py-2 text-xs ${statusClassName}`}>
-                {batchStatus.message}
-              </div>
-            ) : null}
+            <div role="status" className={batchStatus ? `rounded-xl border px-3 py-2 text-xs ${statusClassName}` : 'sr-only'}>
+              {batchStatus?.message}
+            </div>
             {watchlistMessage ? (
               <div className="rounded-xl border border-subtle bg-base/35 px-3 py-2 text-xs text-secondary-text">
                 {watchlistMessage}
@@ -855,28 +839,30 @@ export const HomeStockWorkspace: React.FC<HomeStockWorkspaceProps> = ({
         )}
       </div>
 
-      <ScrollArea
-        viewportClassName={`${activeTab === 'watchlist' ? 'pb-3' : 'px-3 py-3 sm:px-4'} overscroll-y-contain touch-pan-y`}
-        className="min-h-0 flex-1"
-        testId="home-stock-workspace-scroll"
-      >
-        {activeTab === 'watchlist' ? (
-          watchlistLoading ? (
-            <DashboardStateBlock loading compact title={t('watchlist.loading')} />
-          ) : initialLoadFailed ? (
-            <DashboardStateBlock compact title={ledgerText.loadFailed} action={(
-              <Button type="button" size="sm" variant="secondary" className="min-h-11" onClick={handleRefresh}>
-                {t('common.retry')}
-              </Button>
-            )} />
-          ) : watchlistRows.length === 0 ? (
-            <DashboardStateBlock
-              compact
-              title={t('watchlist.emptyTitle')}
-              description={t('watchlist.emptyDescription')}
-            />
-          ) : (
-            <div className={styles.ledger}>
+      {activeTab === 'watchlist' ? (
+        watchlistLoading ? (
+          <DashboardStateBlock loading compact title={t('watchlist.loading')} />
+        ) : initialLoadFailed ? (
+          <DashboardStateBlock compact title={ledgerText.loadFailed} action={(
+            <Button type="button" size="sm" variant="secondary" className="min-h-11" onClick={handleRefresh}>
+              {t('common.retry')}
+            </Button>
+          )} />
+        ) : watchlistRows.length === 0 ? (
+          <DashboardStateBlock
+            compact
+            title={t('watchlist.emptyTitle')}
+            description={t('watchlist.emptyDescription')}
+          />
+        ) : (
+          <div className={styles.ledger}>
+            <div
+              className={styles.ledgerScroll}
+              data-testid="home-stock-workspace-scroll"
+              role="region"
+              tabIndex={0}
+              aria-label={ledgerText.scrollRegion}
+            >
               <div className={styles.columnHeader} data-managing={showManage} aria-hidden="true">
                 <div className={styles.columnHeaderMain}>
                   <span>{ledgerText.security}</span>
@@ -884,91 +870,88 @@ export const HomeStockWorkspace: React.FC<HomeStockWorkspaceProps> = ({
                   {showManage ? <span className={styles.analysisHeading}>{ledgerText.analysis}</span> : null}
                 </div>
               </div>
-              <ul id={ledgerListId} aria-label={t('watchlist.title')}>
-                {visibleRows.map((row) => (
+              <ul aria-label={t('watchlist.title')}>
+                {watchlistRows.map((row) => (
                   <WatchlistRowItem
-                  key={row.code}
-                  row={row}
-                  showQuote={Boolean(getUsQuoteKey(row.code))}
-                  quote={quotesByCode.get(getUsQuoteKey(row.code))}
-                  quotesPending={quotesPending}
-                  quotesUnavailable={quotesState.isError}
-                  onRemove={async (code) => {
-                    setWorkspaceNotice(null);
-                    await onRemoveFromWatchlist(code);
-                  }}
-                  onOpenDetail={handleWatchlistRowOpen}
-                  managing={showManage}
-                  disabled={watchlistActioning}
-                  selected={
-                    (typeof selectedRecordId === 'number' && selectedRecordId === row.latestItem?.id)
-                    || (
-                      Boolean(selectedStockCode)
-                      && (
-                        rowHasSelectedIdentity(row, selectedStockCode, selectedAssetType)
-                        || areAssetAwareCodesEquivalent(selectedStockCode ?? '', selectedAssetType, row.latestItem?.stockCode ?? '', row.latestItem?.assetType)
+                    key={row.code}
+                    row={row}
+                    showQuote={Boolean(getUsQuoteKey(row.code))}
+                    quote={quotesByCode.get(getUsQuoteKey(row.code))}
+                    quotesPending={quotesPending}
+                    quotesUnavailable={quotesState.isError}
+                    onRemove={async (code) => {
+                      setWorkspaceNotice(null);
+                      await onRemoveFromWatchlist(code);
+                    }}
+                    onOpenDetail={handleWatchlistRowOpen}
+                    managing={showManage}
+                    disabled={watchlistActioning}
+                    selected={
+                      (typeof selectedRecordId === 'number' && selectedRecordId === row.latestItem?.id)
+                      || (
+                        Boolean(selectedStockCode)
+                        && (
+                          rowHasSelectedIdentity(row, selectedStockCode, selectedAssetType)
+                          || areAssetAwareCodesEquivalent(selectedStockCode ?? '', selectedAssetType, row.latestItem?.stockCode ?? '', row.latestItem?.assetType)
+                        )
                       )
-                    )
-                  }
+                    }
                   />
                 ))}
               </ul>
-              {hiddenRows ? (
-                <button
-                  type="button"
-                  className="min-h-11 w-full px-3 text-center text-xs font-medium text-secondary-text hover:bg-hover focus-visible:outline-2 focus-visible:outline-offset-[-3px] focus-visible:outline-primary"
-                  aria-controls={ledgerListId}
-                  aria-expanded={showAllRows}
-                  onClick={() => setShowAllRows((visible) => !visible)}
-                >
-                  {showAllRows ? ledgerText.showLess : ledgerText.showMore(hiddenRows)}
-                </button>
-              ) : null}
-              {hasUsQuotes ? (
-                <details className="px-3 text-xs text-secondary-text" open={scheduleOpen}
-                  onToggle={(event) => setScheduleOpen(event.currentTarget.open)}>
-                  <summary className="min-h-11 cursor-pointer py-3 font-medium focus-visible:outline-2 focus-visible:outline-primary">
-                    {ledgerText.schedule}
-                  </summary>
-                  <div className={`${styles.coverage} mb-2`}>
-                    {nextQuoteRefreshTime ? <span>{t('watchlist.quotesNextRefresh', { time: nextQuoteRefreshTime })}</span> : null}
-                    {nextQuoteRefreshTime ? <span>{ledgerText.regularSession}</span> : null}
-                  </div>
-                  {quotesState.snapshot?.hourlyAnalysisEnabled ? <p className="mb-2">{ledgerText.reportSchedule}</p> : null}
-                  {typeof quotesState.snapshot?.afterCloseReviewDelayMinutes === 'number' ? (
-                    <p className="mb-2">{ledgerText.marketReviewSchedule(quotesState.snapshot.afterCloseReviewDelayMinutes)}</p>
-                  ) : null}
-                  {scheduleOpen ? <EarningsCalendar stockCodes={earningsStockCodes} compact /> : null}
-                </details>
-              ) : null}
             </div>
-          )
-        ) : isLoadingTodayItems ? (
-          <DashboardStateBlock loading compact title={t('watchlist.loading')} />
-        ) : todayLoadError ? (
-          <DashboardStateBlock
-            compact
-            title={t('watchlist.todayLoadErrorTitle')}
-            description={t('watchlist.todayLoadErrorDescription')}
-          />
-        ) : todayItems.length === 0 ? (
-          <DashboardStateBlock
-            compact
-            title={t('watchlist.todayEmptyTitle')}
-            description={t('watchlist.todayEmptyDescription')}
-          />
-        ) : (
-          <div className="space-y-2">
-            <div className="flex items-center gap-2 text-[11px] text-muted-text">
-              <ArrowDownWideNarrow className="h-3.5 w-3.5" aria-hidden="true" />
-              {t('watchlist.todaySortHint')}
-            </div>
-            {todayItems.map((item) => (
-              <TodayItem key={`${item.stockCode}-${item.id}`} item={item} onClick={onHistoryItemClick} />
-            ))}
+            {hasUsQuotes ? (
+              <details className="px-3 text-xs text-secondary-text" open={scheduleOpen}
+                onToggle={(event) => setScheduleOpen(event.currentTarget.open)}>
+                <summary className="min-h-11 cursor-pointer py-3 font-medium focus-visible:outline-2 focus-visible:outline-primary">
+                  {ledgerText.schedule}
+                </summary>
+                <div className={`${styles.coverage} mb-2`}>
+                  {nextQuoteRefreshTime ? <span>{t('watchlist.quotesNextRefresh', { time: nextQuoteRefreshTime })}</span> : null}
+                  {nextQuoteRefreshTime ? <span>{ledgerText.regularSession}</span> : null}
+                </div>
+                {quotesState.snapshot?.hourlyAnalysisEnabled ? <p className="mb-2">{ledgerText.reportSchedule}</p> : null}
+                {typeof quotesState.snapshot?.afterCloseReviewDelayMinutes === 'number' ? (
+                  <p className="mb-2">{ledgerText.marketReviewSchedule(quotesState.snapshot.afterCloseReviewDelayMinutes)}</p>
+                ) : null}
+                {scheduleOpen ? <EarningsCalendar stockCodes={earningsStockCodes} compact /> : null}
+              </details>
+            ) : null}
           </div>
-        )}
-      </ScrollArea>
+        )
+      ) : (
+        <ScrollArea
+          viewportClassName="px-3 py-3 sm:px-4 overscroll-y-contain touch-pan-y"
+          className="min-h-0 flex-1"
+          testId="home-stock-workspace-scroll"
+        >
+          {isLoadingTodayItems ? (
+            <DashboardStateBlock loading compact title={t('watchlist.loading')} />
+          ) : todayLoadError ? (
+            <DashboardStateBlock
+              compact
+              title={t('watchlist.todayLoadErrorTitle')}
+              description={t('watchlist.todayLoadErrorDescription')}
+            />
+          ) : todayItems.length === 0 ? (
+            <DashboardStateBlock
+              compact
+              title={t('watchlist.todayEmptyTitle')}
+              description={t('watchlist.todayEmptyDescription')}
+            />
+          ) : (
+            <div className="space-y-2">
+              <div className="flex items-center gap-2 text-[11px] text-muted-text">
+                <ArrowDownWideNarrow className="h-3.5 w-3.5" aria-hidden="true" />
+                {t('watchlist.todaySortHint')}
+              </div>
+              {todayItems.map((item) => (
+                <TodayItem key={`${item.stockCode}-${item.id}`} item={item} onClick={onHistoryItemClick} />
+              ))}
+            </div>
+          )}
+        </ScrollArea>
+      )}
     </aside>
   );
 };

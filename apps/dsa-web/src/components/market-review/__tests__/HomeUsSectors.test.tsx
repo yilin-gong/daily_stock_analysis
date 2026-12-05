@@ -1,6 +1,8 @@
 import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { usMarketSectorsApi, type UsMarketSector, type UsMarketSectorSnapshot } from '../../../api/usMarketSectors';
+import { UiLanguageProvider } from '../../../contexts/UiLanguageContext';
+import { UI_LANGUAGE_STORAGE_KEY } from '../../../utils/uiLanguage';
 import { HomeUsSectors } from '../HomeUsSectors';
 
 vi.mock('../../../api/usMarketSectors', () => ({ usMarketSectorsApi: { getSnapshot: vi.fn() } }));
@@ -40,6 +42,7 @@ const pending: UsMarketSectorSnapshot = {
 describe('HomeUsSectors', () => {
   beforeEach(() => {
     vi.resetAllMocks();
+    window.localStorage.removeItem(UI_LANGUAGE_STORAGE_KEY);
   });
 
   it('shows leaders and laggards from the same close and distinguishes attributed coverage from background', async () => {
@@ -83,6 +86,60 @@ describe('HomeUsSectors', () => {
     fireEvent.click(screen.getByRole('button', { name: '重试' }));
     expect(await screen.findByText('所获行情中无下跌')).toBeVisible();
     expect(screen.getByText('1 / 11 个板块有行情')).toBeVisible();
+  });
+
+  it('counts only finite same-session returns and sizes segments against the full 11-sector universe', async () => {
+    const flat: UsMarketSector = {
+      ...tech, sectorId: 'real_estate', name: 'Real Estate', symbol: 'XLRE', close: 100, changePct: 0,
+    };
+    vi.mocked(usMarketSectorsApi.getSnapshot).mockResolvedValue({
+      ...sample,
+      sectors: [
+        ...sample.sectors,
+        flat,
+        { ...tech, sectorId: 'financials', changePct: Infinity },
+        { ...tech, sectorId: 'health_care', previousClose: null },
+        { ...tech, sectorId: 'industrials', status: 'missing' },
+      ],
+    });
+    render(<HomeUsSectors active />);
+
+    const group = await screen.findByRole('group', { name: '板块涨跌分布' });
+    expect(group).toHaveAccessibleDescription('3 / 11 个板块有行情');
+    for (const label of ['上涨', '持平', '下跌']) {
+      const entry = within(group).getByText(label).closest('div');
+      expect(entry).toHaveTextContent(`${label}1`);
+    }
+    const segments = group.querySelectorAll<HTMLSpanElement>('div[aria-hidden="true"] > span');
+    expect(segments).toHaveLength(3);
+    for (const segment of segments) {
+      expect(Number.parseFloat(segment.style.width)).toBeCloseTo(100 / 11);
+    }
+    expect(usMarketSectorsApi.getSnapshot).toHaveBeenCalledTimes(1);
+  });
+
+  it('omits the breadth distribution when no sector has a price for the displayed session', async () => {
+    vi.mocked(usMarketSectorsApi.getSnapshot).mockResolvedValue({
+      ...sample, status: 'unavailable', sectors: [utilities],
+    });
+    render(<HomeUsSectors active />);
+
+    expect(await screen.findByText('0 / 11 个板块有行情')).toBeVisible();
+    expect(screen.getByText('暂无板块行情')).toBeVisible();
+    expect(screen.queryByRole('group', { name: '板块涨跌分布' })).not.toBeInTheDocument();
+  });
+
+  it('shows each direction and the partial denominator in English even when two counts are zero', async () => {
+    window.localStorage.setItem(UI_LANGUAGE_STORAGE_KEY, 'en');
+    vi.mocked(usMarketSectorsApi.getSnapshot).mockResolvedValue({ ...sample, sectors: [energy] });
+    render(<UiLanguageProvider><HomeUsSectors active /></UiLanguageProvider>);
+
+    const group = await screen.findByRole('group', { name: 'Sector breadth' });
+    expect(group).toHaveAccessibleDescription('1 of 11 sectors with prices');
+    for (const [label, count] of [['Up', 0], ['Flat', 0], ['Down', 1]]) {
+      const entry = within(group).getByText(label).closest('div');
+      expect(entry).toHaveTextContent(`${label}${count}`);
+    }
   });
 
   it('updates pending evidence in place once it is ready and stops the automatic re-reads', async () => {

@@ -22,8 +22,7 @@ export const WATCHLIST_LEDGER_TEXT = {
     schedule: '更新安排与财报',
     loadFailed: '暂时无法读取自选股',
     refreshFailed: '刷新失败，显示上次自选列表',
-    showMore: (count: number) => `显示其余 ${count} 只`,
-    showLess: '收起列表',
+    scrollRegion: '自选股行情列表',
   },
   en: {
     security: 'Stock / symbol',
@@ -48,7 +47,6 @@ export const WATCHLIST_LEDGER_TEXT = {
     schedule: 'Refresh schedule and earnings',
     loadFailed: 'Unable to load the watchlist',
     refreshFailed: 'Refresh failed. Showing the saved watchlist.',
-    showMore: (count: number) => `Show ${count} more`,
-    showLess: 'Show fewer',
+    scrollRegion: 'Watchlist quotes',
   },
 } as const;

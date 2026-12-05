@@ -2,6 +2,7 @@ export const HOME_KEY_DATES_TEXT = {
   zh: {
     title: '关键日期', upcoming: '未来 30 天', recent: '近 7 天',
     loading: '正在核对官方日程…', unavailable: '关键日期暂时无法核实。',
+    refreshFailed: '刷新失败，显示上次核对的关键日期。',
     pending: '正在核对部分来源…', stillPending: '部分来源仍待核实。',
     partial: '仅显示已取得的记录，部分来源覆盖有限。',
     empty: '已核对的来源在该时段没有相关事件。',
@@ -46,6 +47,7 @@ export const HOME_KEY_DATES_TEXT = {
   en: {
     title: 'Key dates', upcoming: 'Next 30 days', recent: 'Past 7 days',
     loading: 'Checking official calendars…', unavailable: 'Key dates could not be verified.',
+    refreshFailed: 'Refresh failed. Showing dates from the last successful check.',
     pending: 'Checking some sources…', stillPending: 'Some sources still need verification.',
     partial: 'Showing available records. Some sources have limited coverage.',
     empty: 'The checked sources show no related events in this period.',

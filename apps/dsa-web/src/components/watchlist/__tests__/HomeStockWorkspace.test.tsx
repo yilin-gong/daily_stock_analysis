@@ -155,8 +155,8 @@ describe('HomeStockWorkspace', () => {
     expect(screen.getByText(/美股收盘 16 分钟后/)).toBeVisible();
   });
 
-  it('uses the mobile scroll-shell contract for watchlist and today content', () => {
-    renderWorkspace({ watchlistRows: [] });
+  it('preserves the existing scroll-shell contract for today content', () => {
+    renderWorkspace({ watchlistRows: [], activeTab: 'today' });
 
     const workspace = screen.getByTestId('home-stock-workspace');
     expect(workspace).toHaveClass('home-stock-scroll-shell');
@@ -263,30 +263,35 @@ describe('HomeStockWorkspace', () => {
     expect(within(screen.getByTestId('watchlist-row-AMD')).queryByText(/NaN/)).not.toBeInTheDocument();
   });
 
-  it('expands more rows and management only when requested, keeping batch and refresh actions', async () => {
-    const { onAddToWatchlist, onAnalyzeWatchlist, onRefreshWatchlist } = renderWorkspace({
+  it('shows all rows and batch actions before watchlist management is opened', async () => {
+    const { onAddToWatchlist, onAnalyzeWatchlist, onRefreshWatchlist, onRemoveFromWatchlist } = renderWorkspace({
       watchlistRows: ['AAPL', 'MSFT', 'NVDA', 'AMD', 'TSLA', 'META', 'GOOGL'].map((code) => ({ code, analyzedToday: false })),
     });
 
-    expect(within(screen.getByRole('list', { name: '自选股' })).getAllByRole('listitem')).toHaveLength(6);
-    expect(screen.queryByRole('button', { name: '分析全部' })).not.toBeInTheDocument();
+    const region = screen.getByRole('region', { name: '自选股行情列表' });
+    expect(region).toHaveAttribute('tabindex', '0');
+    expect(region).toContainElement(screen.getByTestId('watchlist-row-GOOGL'));
+    const list = within(region).getByRole('list', { name: '自选股' });
+    expect(within(list).getAllByRole('listitem')).toHaveLength(7);
+    expect(region).not.toHaveClass('overscroll-y-contain');
+    expect(region).not.toContainElement(screen.getByText('更新安排与财报'));
+    const batch = screen.getByRole('group', { name: '自选股批量分析' });
+    expect(region).not.toContainElement(batch);
+    fireEvent.click(within(batch).getByRole('button', { name: '分析全部自选' }));
+    fireEvent.click(within(batch).getByRole('button', { name: '补齐今日报告，仅分析今日未分析的股票' }));
+    expect(onAnalyzeWatchlist.mock.calls).toEqual([['all'], ['pending']]);
     expect(screen.queryByRole('button', { name: '从自选股移除 AAPL' })).not.toBeInTheDocument();
-    const expand = screen.getByRole('button', { name: '显示其余 1 只' });
-    fireEvent.click(expand);
-    expect(expand).toHaveAttribute('aria-expanded', 'true');
-    expect(screen.getByTestId('watchlist-row-GOOGL')).toBeVisible();
 
     const manage = screen.getByRole('button', { name: '管理自选' });
     fireEvent.click(manage);
     expect(manage).toHaveAttribute('aria-expanded', 'true');
-    expect(screen.getByRole('button', { name: '从自选股移除 AAPL' })).toBeVisible();
-    fireEvent.click(screen.getByRole('button', { name: '分析全部' }));
-    fireEvent.click(screen.getByRole('button', { name: '仅未分析' }));
+    fireEvent.click(within(region).getByRole('button', { name: '从自选股移除 GOOGL' }));
+    expect(screen.getAllByRole('button', { name: '分析全部自选' })).toHaveLength(1);
     const input = screen.getByRole('textbox');
     fireEvent.change(input, { target: { value: ' SPY ' } });
     fireEvent.click(screen.getByRole('button', { name: '添加自选股' }));
     fireEvent.click(screen.getByRole('button', { name: '刷新自选股列表' }));
-    expect(onAnalyzeWatchlist.mock.calls).toEqual([['all'], ['pending']]);
+    expect(onRemoveFromWatchlist).toHaveBeenCalledWith('GOOGL');
     expect(onAddToWatchlist).toHaveBeenCalledWith('SPY');
     expect(onRefreshWatchlist).toHaveBeenCalledTimes(1);
     await waitFor(() => expect(input).toHaveValue(''));

@@ -1,6 +1,6 @@
 import type React from 'react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowLeft, ArrowRight, BarChart3, CalendarDays, Check, ChevronDown, Search, SlidersHorizontal, X } from 'lucide-react';
+import { ArrowLeft, ArrowRight, BarChart3, Check, ChevronDown, Search, SlidersHorizontal, X } from 'lucide-react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { getParsedApiError, type ParsedApiError } from '../api/error';
 import { analysisApi, DuplicateTaskError } from '../api/analysis';
@@ -9,6 +9,7 @@ import { agentApi, type SkillInfo } from '../api/agent';
 import { systemConfigApi } from '../api/systemConfig';
 import { ApiErrorAlert, Button, Drawer, InlineAlert, Tooltip } from '../components/common';
 import { DashboardStateBlock } from '../components/dashboard';
+import { HomeMarketClock } from '../components/dashboard/HomeMarketClock';
 import { StockAutocomplete } from '../components/StockAutocomplete';
 import { StockHistoryTrendDrawer } from '../components/history';
 import './HomePage.css';
@@ -20,15 +21,18 @@ import { ReportSummary } from '../components/report/ReportSummary';
 import { RunFlowPanel } from '../components/run-flow';
 import { TaskPanel } from '../components/tasks';
 import { HomeAttention } from '../components/watchlist/HomeAttention';
+import { HomeKeyDates } from '../components/watchlist/HomeKeyDates';
 import {
   HomeStockWorkspace,
   type HomeWatchlistRow,
   type HomeWorkspaceTab,
   type WatchlistAnalyzeMode,
 } from '../components/watchlist/HomeStockWorkspace';
-import { isWatchlistRowPendingAnalysis } from '../components/watchlist/watchlistRowState';
+import { getUsWatchlistQuoteKeys, isWatchlistRowPendingAnalysis } from '../components/watchlist/watchlistRowState';
 import { useDashboardLifecycle, useHomeDashboardState } from '../hooks';
+import { useHomeAttention } from '../hooks/useHomeAttention';
 import { useWatchlist } from '../hooks/useWatchlist';
+import { useWatchlistQuotes } from '../hooks/useWatchlistQuotes';
 import { useUiLanguage } from '../contexts/UiLanguageContext';
 import type { SetupStatusResponse } from '../types/systemConfig';
 import { normalizeReportLanguage } from '../utils/reportLanguage';
@@ -350,6 +354,8 @@ const HomePage: React.FC = () => {
     ? Number(target) : null;
   const liveReviewOpen = location.state?.homeMarketReview === true;
   const readingReport = recordId !== null || liveReviewOpen;
+  const usEdition = import.meta.env.VITE_DSA_DEFAULT_MARKET === 'us';
+  const homeAttentionState = useHomeAttention(usEdition && !readingReport, todayAnalysisRefreshVersion);
   const strategyMenuRef = useRef<HTMLDivElement | null>(null);
   const strategyButtonRef = useRef<HTMLButtonElement | null>(null);
   const strategyItemRefs = useRef<Array<HTMLButtonElement | null>>([]);
@@ -743,6 +749,13 @@ const HomePage: React.FC = () => {
 
   const watchlistState = useWatchlist();
   const activeWorkspaceTab = sidebarWorkspaceTab ?? 'watchlist';
+  const watchlistQuoteKey = useMemo(() => getUsWatchlistQuoteKeys(watchlistState.watchlistCodes).join(','), [watchlistState.watchlistCodes]);
+  const watchlistQuotes = useWatchlistQuotes(
+    !readingReport && !watchlistState.isLoading && (usEdition || (
+      activeWorkspaceTab === 'watchlist' && Boolean(watchlistQuoteKey) && isStockIndexReady
+    )),
+    watchlistQuoteKey,
+  );
   const refreshWatchlist = watchlistState.refresh;
   const watchlistCodesByNormalized = useMemo(() => {
     const codesByNormalized = new Map<string, string>();
@@ -1526,22 +1539,15 @@ const HomePage: React.FC = () => {
     });
   }, [marketReviewHistoryItems, stockBarItems, t]);
 
-  const usEdition = import.meta.env.VITE_DSA_DEFAULT_MARKET === 'us';
-  const dateKey = usEdition ? todayNewYorkKey : todayDateKey;
-  const dateLabel = new Intl.DateTimeFormat(uiLanguage === 'zh' ? 'zh-CN' : 'en-US', {
-    month: 'long', day: 'numeric', weekday: 'short', timeZone: 'UTC',
-  }).format(new Date(`${dateKey}T12:00:00Z`));
-
   return (
     <div className="research-home" data-testid="home-dashboard">
       <div hidden={readingReport}>
         <header className="research-masthead">
           <h1 ref={overviewHeading} tabIndex={-1}>{t('home.workspaceTitle')}</h1>
-          <span className="research-date"><CalendarDays size={15} aria-hidden="true" />
-            <time dateTime={dateKey}>{dateLabel}</time><span>{t(usEdition ? 'home.newYork' : 'home.shanghai')}</span>
-          </span>
+          <HomeMarketClock market={usEdition ? 'us' : 'cn'} language={uiLanguage} active={!readingReport}
+            schedule={usEdition ? watchlistQuotes : undefined} />
         </header>
-        <div className="research-layout">
+        <div className={usEdition ? 'research-layout research-layout--us' : 'research-layout'}>
           <div className="research-main">
             <div
               role="group"
@@ -1691,7 +1697,7 @@ const HomePage: React.FC = () => {
             ) : null}
 
             {error ? <ApiErrorAlert error={error} onDismiss={clearError} /> : null}
-            {usEdition && <HomeAttention active={!readingReport} refreshTick={todayAnalysisRefreshVersion} onReport={handleHistoryItemClick} />}
+            {usEdition && <HomeAttention state={homeAttentionState} onReport={handleHistoryItemClick} />}
             <section ref={workspaceRef} tabIndex={-1} aria-label={t('home.stockPanelTitle')} className="research-workspace">
               <HomeStockWorkspace
                 activeTab={activeWorkspaceTab}
@@ -1700,6 +1706,7 @@ const HomePage: React.FC = () => {
                   workspaceRef.current?.focus({ preventScroll: true });
                 }}
                 watchlistRows={watchlistRows}
+                watchlistQuotes={watchlistQuotes}
                 watchlistLoading={watchlistState.isLoading || !isStockIndexReady}
                 watchlistActioning={watchlistState.isActioning}
                 watchlistMessage={watchlistState.actionMessage}
@@ -1726,7 +1733,7 @@ const HomePage: React.FC = () => {
               />
             </section>
           </div>
-          <aside className="research-rail" aria-label={t('home.reportsAndTools')}>
+          <aside className="research-rail" aria-label={t(usEdition ? 'home.marketAndCalendar' : 'home.reportsAndTools')}>
             {usEdition && <HomeUsSectors active={!readingReport} />}
             <TaskPanel
               tasks={activeTasks}
@@ -1734,6 +1741,7 @@ const HomePage: React.FC = () => {
               collapsed={isTaskPanelCollapsed}
               onCollapsedChange={handleTaskPanelCollapsedChange}
             />
+            {usEdition && <HomeKeyDates state={homeAttentionState} language={uiLanguage} />}
             <details className="research-tools">
               <summary><BarChart3 size={17} aria-hidden="true" />{t('home.marketReview')}<ChevronDown size={16} aria-hidden="true" /></summary>
               <div
