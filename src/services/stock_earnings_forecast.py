@@ -78,10 +78,11 @@ def _add_forward(grouped, rows, *, symbol, cutoff, latest):
         })
 
 
-def collect_earnings_forecasts(symbol, *, as_of, quarters, db_manager, config, missing_history):
+def collect_earnings_forecasts(symbol, *, as_of, quarters, db_manager, config, missing_history, history_pending=False):
     """Fill forward gaps with lower-priority sources and gather recent historical fallbacks."""
     from src.services.us_alpha_vantage_earnings_estimates import read_alpha_vantage_earnings_estimates
     from src.services.us_finnhub_earnings_estimates import get_finnhub_earnings_estimates
+    from src.services.us_tradytics_earnings import read_tradytics_earnings_consensus, read_tradytics_forward_estimates
     from src.services.us_yahoo_earnings_estimates import read_yahoo_earnings_estimates
 
     cutoff = _instant(as_of)
@@ -114,6 +115,28 @@ def collect_earnings_forecasts(symbol, *, as_of, quarters, db_manager, config, m
         historical.extend(row for row in rows if row.get("is_upcoming") is not True
                           and (row.get("period_end"), row.get("metric")) in missing_history)
         forward_pending |= bool(pending)
+
+    first_two = sorted(grouped)[:2]
+    complete = len(first_two) == 2 and all(_METRICS <= grouped[end]["estimates"].keys() for end in first_two)
+    if not complete:
+        try:
+            rows, pending = read_tradytics_forward_estimates(symbol, **common, live=not forward_pending)
+            _add_forward(grouped, rows, symbol=symbol, cutoff=datetime.now(timezone.utc), latest=latest)
+            forward_pending |= bool(pending)
+        except Exception as exc:
+            logger.warning("Tradytics forward estimates unavailable for %s (%s)", symbol, type(exc).__name__)
+
+    found_pairs = {(row.get("period_end"), row.get("metric")) for row in historical if row.get("actual") is not None}
+    missing = missing_history - found_pairs
+    if missing:
+        try:
+            rows, pending = read_tradytics_earnings_consensus(
+                symbol, **common, missing_metrics=missing, live=not (forward_pending or history_pending),
+            )
+            historical.extend(rows)
+            forward_pending |= bool(pending)
+        except Exception as exc:
+            logger.warning("Tradytics historical earnings unavailable for %s (%s)", symbol, type(exc).__name__)
 
     forward = [grouped[end] for end in sorted(grouped)[:2]]
     return forward, historical, forward_pending

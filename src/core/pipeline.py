@@ -63,6 +63,7 @@ from src.services.stock_move_report import (
     format_report_move,
     report_move_comparisons,
 )
+from src.services.us_tradytics_report_context import tradytics_report_context
 from src.market_phase_summary import MARKET_PHASE_SUMMARY_KEY, render_market_phase_summary
 from src.daily_market_context_guardrail import apply_daily_market_context_guardrail
 from src.agent.final_explanation import (
@@ -920,8 +921,12 @@ class StockAnalysisPipeline:
                     fundamental_context=fundamental_context,
                 )
             analysis_context_pack_used = bool(analysis_context_pack_summary)
-            if move_prompt := format_report_move(stock_move, report_language, for_prompt=True):
-                analysis_context_pack_summary = "\n\n".join(filter(None, (analysis_context_pack_summary, move_prompt)))
+            move_prompt = format_report_move(stock_move, report_language, for_prompt=True)
+            tradytics_prompt = None if is_index else tradytics_report_context(
+                code, market_phase_context_dict, config=self.config, db_manager=self.db,
+            )
+            if move_prompt or tradytics_prompt:
+                analysis_context_pack_summary = "\n\n".join(filter(None, (analysis_context_pack_summary, move_prompt, tradytics_prompt)))
             llm_progress_state = {"last_progress": 64}
 
             def _on_llm_stream(chars_received: int) -> None:
@@ -1763,8 +1768,12 @@ class StockAnalysisPipeline:
                     news_content=persisted_intelligence_context, fundamental_context=fundamental_context,
                 )
             analysis_context_pack_used = bool(analysis_context_pack_summary)
-            if move_prompt := format_report_move(stock_move, report_language, for_prompt=True):
-                analysis_context_pack_summary = "\n\n".join(filter(None, (analysis_context_pack_summary, move_prompt)))
+            move_prompt = format_report_move(stock_move, report_language, for_prompt=True)
+            tradytics_prompt = None if is_index else tradytics_report_context(
+                code, market_phase_context, config=self.config, db_manager=self.db,
+            )
+            if move_prompt or tradytics_prompt:
+                analysis_context_pack_summary = "\n\n".join(filter(None, (analysis_context_pack_summary, move_prompt, tradytics_prompt)))
             if analysis_context_pack_summary:
                 initial_context["analysis_context_pack_summary"] = analysis_context_pack_summary
 

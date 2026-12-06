@@ -161,6 +161,30 @@ def patch_stock_questions(source):
     )
     source = replace(
         source,
+        '    text = unicodedata.normalize("NFKC", message)\n    mentions = object_mentions(text, registry, lookup)\n',
+        '''\
+    from src.services.codex_ask import is_tradytics_subject_question, mask_tradytics_terms
+
+    text = unicodedata.normalize("NFKC", message)
+    mentions = object_mentions(mask_tradytics_terms(text), registry, lookup)
+''',
+    )
+    source = replace(
+        source,
+        '            if not re.fullmatch(r"\\s*(?:请问\\s*)?", text[:subject.start]):\n',
+        '''\
+            tradytics_question = (
+                subject.identity is not None and subject.identity.asset_type == "stock"
+                and is_us_stock_code(subject.identity.stock_code)
+                and is_tradytics_subject_question(text, subject.start, subject.end)
+            )
+            if tradytics_question:
+                return ObjectDecision("confirm", target=subject, changes_target=True)
+            if not re.fullmatch(r"\\s*(?:请问\\s*)?", text[:subject.start]):
+''',
+    )
+    source = replace(
+        source,
         "\ndef _qualification(text: str, operation) -> tuple[str, str]:\n",
         '''\
 _US_STOCK_EVIDENCE_QUESTION = re.compile(

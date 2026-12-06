@@ -180,15 +180,28 @@ def add_earnings_expectations(history, *, symbol, as_of, db_manager=None, live=F
     comparison_cutoff = datetime.now(timezone.utc) if live else cutoff
     forecasts_data = {}
     fallback_comparisons = {}
+    missing = {(end, metric) for end in periods for metric in _METRICS if (end, metric) not in selected}
+    historical = []
     if include_forward and live:
-        missing = {(end, metric) for end in periods for metric in _METRICS if (end, metric) not in selected}
         forward, historical, forward_pending = collect_earnings_forecasts(
             symbol, as_of=comparison_cutoff, quarters=quarters, db_manager=db_manager, config=config, missing_history=missing,
+            history_pending=bool(potential.difference(selected)),
         )
         comparison_cutoff = datetime.now(timezone.utc)
         forecasts_data = {"forward_estimates": forward, "forward_estimates_pending": forward_pending}
-        _add(historical, estimates, selected, symbol=symbol, cutoff=comparison_cutoff, periods=periods)
-        _add(historical, {}, fallback_comparisons, symbol=symbol, cutoff=comparison_cutoff, periods=periods)
+    elif missing:
+        from src.services.us_tradytics_earnings import read_tradytics_earnings_consensus
+
+        try:
+            historical, _ = read_tradytics_earnings_consensus(symbol, as_of=comparison_cutoff, quarters=quarters,
+                                                              missing_metrics=missing, db_manager=db_manager, config=config)
+        except Exception as exc:
+            logger.warning("Cached Tradytics earnings unavailable for %s (%s)", symbol, type(exc).__name__)
+    # Keep free-source forecasts and comparisons ahead of later Tradytics observations.
+    for tradytics in (False, True):
+        rows = [row for row in historical if (row.get("source") == "Tradytics") == tradytics]
+        _add(rows, estimates, selected, symbol=symbol, cutoff=comparison_cutoff, periods=periods)
+        _add(rows, {}, fallback_comparisons, symbol=symbol, cutoff=comparison_cutoff, periods=periods)
     for quarter in quarters:
         end = quarter["period_end"]
         forecasts = {metric: estimates[end, metric] for metric in ("revenue", "eps") if (end, metric) in estimates}

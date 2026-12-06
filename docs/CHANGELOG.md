@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+- [新功能] 支持按需查看 Tradytics 美股期权流、做市商 Gamma 和场外成交价位。已配置的 Tradytics 也可补充历史财报共识和问股中的市场结构数据。
+
 - [新功能] 美股历史财报的分析师视图补充可核实的历史共识，并按来源显示未来两季营收和 EPS 预估、可用的分析师人数、预估区间、EPS 修订与观测时间。Yahoo Finance 优先，Finnhub 和 Alpha Vantage 缓存补缺。
 
 <!-- 新条目格式：- [类型] 描述（类型取值：新功能/改进/修复/文档/测试/chore）-->

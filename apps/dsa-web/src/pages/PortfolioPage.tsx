@@ -10,6 +10,7 @@ import { PortfolioSignalSummary } from '../components/decision-signals/DecisionS
 import { EarningsCalendar } from '../components/earnings/EarningsCalendar';
 import { StockEarningsHistoryDrawer } from '../components/earnings/StockEarningsHistory';
 import { STOCK_EARNINGS_TEXT } from '../components/earnings/stockEarningsText';
+import { StockMarketStructureButton } from '../components/report/StockMarketStructure';
 import { PortfolioSectorDailyPnl } from '../components/portfolio/PortfolioSectorDailyPnl';
 import { ReportMarkdownDrawer } from '../components/report/ReportMarkdownDrawer';
 import { getUsQuoteKey, US_INDEX_CODES } from '../components/watchlist/watchlistRowState';
@@ -2120,9 +2121,10 @@ const PortfolioPage: React.FC = () => {
                       </td>
                       <td className="py-2 text-right">
                         <div className="inline-flex items-center gap-1 whitespace-nowrap">
-                          {snapshotMatchesAccountScope && usTicker && !US_INDEX_CODES.has(usTicker) ? (
-                            <PositionEarningsAction key={refreshViewKey} stockCode={row.symbol} />
-                          ) : null}
+                          {snapshotMatchesAccountScope && usTicker && !US_INDEX_CODES.has(usTicker) ? <>
+                            <PositionEarningsAction key={`${refreshViewKey}:earnings`} stockCode={row.symbol} />
+                            <StockMarketStructureButton key={`${refreshViewKey}:structure`} scope={{ stockCode: row.symbol }} compact />
+                          </> : null}
                           <button
                             type="button"
                             onClick={() => void handleAnalyzePosition(row)}
