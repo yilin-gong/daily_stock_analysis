@@ -31,8 +31,13 @@ describe('QuarterlyEarningsTrend', () => {
       selectedPeriodEnd={skipped.periodEnd} onSelectQuarter={selectQuarter} language="en" />);
 
     const buttons = within(screen.getByRole('group', { name: 'Select a fiscal quarter' })).getAllByRole('button');
+    expect(screen.getByTestId('quarterly-trend-plot')).toHaveAttribute('data-chart-view', 'reported');
+    expect(screen.getByRole('button', { name: 'Actual vs estimate' })).toBeDisabled();
+    expect(screen.getByText(/No comparable actuals and estimates to plot/)).toBeVisible();
     expect(buttons.map((button) => button.getAttribute('data-quarter'))).toEqual([earlier.periodEnd, skipped.periodEnd, later.periodEnd]);
     expect(buttons[1]).toHaveAttribute('aria-pressed', 'true');
+    expect(buttons[1].querySelector('[data-chart-outcome="missing"]')).toHaveTextContent('No comparable estimate');
+    expect(signal(buttons[1])).toHaveAttribute('data-trend-direction', 'up');
     expect(signal(buttons[2])).toHaveAttribute('data-trend-direction', 'missing');
     expect(container.querySelectorAll('[data-quarter-gap="true"]')).toHaveLength(1);
     expect(buttons[1].querySelector('[data-quarter-gap="true"]')).toBeInTheDocument();
@@ -53,7 +58,7 @@ describe('QuarterlyEarningsTrend', () => {
     const sameCurrency = { ...later, currency: 'USD' };
     const { rerender } = render(<QuarterlyEarningsTrend quarters={[earlier, skipped, sameCurrency]}
       selectedPeriodEnd={skipped.periodEnd} onSelectQuarter={vi.fn()} language="zh" />);
-    const form = screen.getByRole('combobox', { name: '趋势指标' });
+    const form = screen.getByRole('combobox', { name: '其他指标' });
     const buttons = within(screen.getByRole('group', { name: '选择财季' })).getAllByRole('button');
     fireEvent.change(form, { target: { value: 'netIncome' } });
     const [down, zero, up] = buttons.map(signal);
@@ -92,6 +97,14 @@ describe('QuarterlyEarningsTrend', () => {
     expect(states).toEqual([['beat', 'miss'], ['met', 'missing'], ['missing', 'beat']]);
     expect(buttons[0]).toHaveAccessibleName(/Revenue · Beat.*EPS · Miss/);
     expect(buttons[1]).toHaveAccessibleName(/Revenue · Met.*EPS · No comparable estimate/);
+    const plot = screen.getByTestId('quarterly-trend-plot');
+    expect(plot).toHaveAttribute('data-chart-view', 'expectations');
+    expect(within(buttons[0]).getByText('Beat')).toBeVisible();
+    expect(within(buttons[1]).getByText('Met')).toBeVisible();
+    expect(within(buttons[2]).getByText('No comparable estimate')).toBeVisible();
+    expect(buttons[0].querySelector('[data-expectation-series="actual"]')).toHaveAttribute('data-value', '100');
+    expect(buttons[0].querySelector('[data-expectation-series="estimate"]')).toHaveAttribute('data-value', '95');
+    expect(buttons[2].querySelector('[data-expectation-series]')).not.toBeInTheDocument();
 
     const detail = screen.getByTestId('stock-earnings-expectations-detail');
     expect(detail).toHaveAttribute('data-inspected-quarter', earlier.periodEnd);
@@ -103,7 +116,18 @@ describe('QuarterlyEarningsTrend', () => {
     expect(eps.getByText('$5.00')).toBeVisible();
     expect(eps.getByText('-$0.80')).toBeVisible();
     expect(eps.getByRole('link', { name: 'Nasdaq' })).toHaveAttribute('href', source);
-    fireEvent.change(screen.getByRole('combobox', { name: 'Trend metric' }), { target: { value: 'dilutedEps' } });
+    fireEvent.click(screen.getByRole('button', { name: 'EPS' }));
+    expect(within(buttons[0]).getByText('Miss')).toBeVisible();
+    expect(buttons[0].querySelector('[data-expectation-series="actual"]')).toHaveAttribute('data-value', '4.2');
+    expect(buttons[0].querySelector('[data-expectation-series="estimate"]')).toHaveAttribute('data-value', '5');
+    expect(within(buttons[2]).getByText('Beat')).toBeVisible();
+    expect(within(buttons[2]).getByText('Own scale')).toBeVisible();
+    expect(buttons[2].querySelector('[data-chart-scale="independent"] [data-expectation-series="actual"]')).toHaveAttribute('data-value', '0.04');
+    expect(buttons[2].querySelector('[data-expectation-series="estimate"]')).toHaveAttribute('data-value', '0');
+    fireEvent.click(screen.getByRole('button', { name: 'Company filings' }));
+    expect(plot).toHaveAttribute('data-chart-view', 'reported');
+    expect(plot.querySelector('[data-expectation-series]')).not.toBeInTheDocument();
+    expect(within(buttons[0]).getByText('Miss')).toBeVisible();
     expect(buttons[0]).toHaveAccessibleName(/\$0\.20/);
     expect(parseFloat(signal(buttons[0]).style.height)).toBeCloseTo(25);
     expect(signal(buttons[2]).style.height).toBe('100%');
@@ -140,8 +164,46 @@ describe('QuarterlyEarningsTrend', () => {
 
     const detail = screen.getByTestId('stock-earnings-expectations-detail');
     const revenue = within(detail.querySelector<HTMLElement>('[data-expectation-detail-metric="revenue"]')!);
+    expect(within(screen.getByTestId('quarterly-trend-plot')).getByText('Miss')).toBeVisible();
     expect(revenue.getByText('低于预期')).toBeVisible();
     expect(revenue.getByText('-0.0356%')).toBeVisible();
     expect(revenue.queryByText('0%')).not.toBeInTheDocument();
+  });
+
+  it('preserves outcomes while separating currencies and reported accounting standards', () => {
+    const periods: EarningsQuarter[] = [
+      { ...earlier, accountingBasis: 'ifrs', expectations: { revenue: expectation({ actual: 1_000, estimate: 500, delta: 500 }) } },
+      { ...quarter(2, { revenue: 100 }), accountingBasis: 'us_gaap', expectations: { revenue: expectation({ currency: 'EUR', actual: 400, estimate: 200, delta: 200 }) } },
+      { ...skipped, accountingBasis: 'us_gaap', expectations: { revenue: expectation() } },
+    ];
+    render(<QuarterlyEarningsTrend quarters={periods} selectedPeriodEnd={skipped.periodEnd}
+      onSelectQuarter={vi.fn()} language="en" />);
+
+    const plot = screen.getByTestId('quarterly-trend-plot');
+    expect(plot.querySelectorAll('[data-chart-outcome="beat"]')).toHaveLength(3);
+    expect(plot.querySelectorAll('[data-expectation-series="actual"]')).toHaveLength(3);
+    expect(plot.querySelectorAll('[data-expectation-series="estimate"]')).toHaveLength(3);
+    expect(plot.querySelectorAll('[data-chart-scale="independent"] [data-independent-zero]')).toHaveLength(2);
+    expect(plot.querySelector('[data-chart-scale="shared"] [data-expectation-series="actual"]')).toHaveStyle('height: 100%');
+    expect(within(plot).getAllByText('Own scale')).toHaveLength(2);
+    expect(screen.getByText('Chart basis Reported basis · USD · U.S. GAAP')).toBeVisible();
+  });
+
+  it('offers local EPS pairs from another provider with their own negative scale', () => {
+    const past = { ...earlier, expectations: { eps: expectation({ actual: -2, estimate: 0, delta: -2,
+      surprisePct: null, outcome: 'miss', basis: 'adjusted', sourceLabel: 'MarketBeat' }) } } satisfies EarningsQuarter;
+    const recent = { ...later, expectations: { eps: expectation({ actual: 3, estimate: 2, delta: 1,
+      surprisePct: 50, basis: 'adjusted', sourceLabel: 'Electrek' }) } } satisfies EarningsQuarter;
+    render(<QuarterlyEarningsTrend quarters={[recent, past]} selectedPeriodEnd={recent.periodEnd}
+      onSelectQuarter={vi.fn()} language="zh" />);
+
+    fireEvent.click(screen.getByRole('button', { name: 'EPS' }));
+    const plot = screen.getByTestId('quarterly-trend-plot');
+    const independent = plot.querySelector('[data-chart-scale="independent"]');
+    expect(independent).toHaveTextContent('独立刻度');
+    expect(independent?.querySelector('[data-independent-zero]')).toHaveStyle('top: 0%');
+    expect(independent?.querySelector('[data-expectation-series="actual"]')).toHaveAttribute('data-value', '-2');
+    expect(independent?.querySelector('[data-expectation-series="estimate"]')).toHaveAttribute('data-value', '0');
+    expect(plot.querySelector('[data-chart-scale="shared"] [data-expectation-series="actual"]')).toHaveAttribute('data-value', '3');
   });
 });

@@ -209,7 +209,8 @@ def _schedule(path: Path, symbol: str) -> bool:
         key = path, symbol
         if key not in _JOBS and len(_JOBS) < 2:
             _JOBS[key] = _POOL.submit(_refresh, path, symbol)
-        return key in _JOBS
+        future = _JOBS.get(key)
+        return future is not None and not future.done()
 
 
 def _matches(item: dict, symbol: str, quarters: dict[str, list[dict]], as_of: datetime, now: datetime) -> dict | None:
@@ -289,7 +290,8 @@ def get_us_eps_surprises(
     code = alpaca_volume_symbol(symbol)
     now = _now()
     cutoff = _stamp(as_of)
-    result = {"symbol": code or symbol, "status": "unavailable", "reason": "no_verified_pairs", "items": [], "source_fetched_at": None}
+    result = {"symbol": code or symbol, "status": "unavailable", "reason": "no_verified_pairs", "items": [],
+              "source_fetched_at": None, "pending_periods": []}
     if not code or cutoff is None or cutoff > now or not quarters:
         return result
     domestic_usd = any(q.get("currency") == "USD" and q.get("accounting_basis") == "us_gaap"
@@ -319,8 +321,12 @@ def get_us_eps_surprises(
         if end not in paired or (match["source"] == paired[end][1]["source"] and observed >= paired[end][0]):
             paired[end] = observed, match
     items = [row for _, row in sorted(paired.values(), key=lambda pair: pair[1]["period_end"], reverse=True)]
-    recent_needed = {q.get("period_end") for q in quarters[:4]} - set(paired) - excluded - {None}
+    unambiguous = {month[0]["period_end"] for month in candidates.values()
+                   if len(month) == 1 and _currency(month[0].get("currency"))}
+    recent_needed = ({q.get("period_end") for q in quarters[:4]} & unambiguous) - set(paired) - excluded
     pending = bool(live and path and recent_needed and (saved is None or saved.expires <= time.time()) and _schedule(path, code))
+    if pending:
+        result["pending_periods"] = sorted(recent_needed)
     if not items:
         return {**result, "status": "pending", "reason": "source_pending"} if pending else result
     return {**result, "items": items, "status": "available", "reason": None,

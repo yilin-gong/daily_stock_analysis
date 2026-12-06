@@ -26,7 +26,7 @@ def resolve(monkeypatch, *, dated=(), table=(), fallback=(), as_of=AS_OF, quarte
             seen.append((name, kwargs))
             if isinstance(rows, Exception):
                 raise rows
-            return list(rows)
+            return list(rows), set()
         monkeypatch.setattr(service, function, load)
     q = quarters if quarters is not None else [{"period_end": END, "metrics": {"diluted_eps": 2.70}}]
     original = deepcopy(q)
@@ -77,6 +77,36 @@ def test_provider_error_empty_quarter_and_conflicting_vintage(monkeypatch):
     q, seen = resolve(monkeypatch, dated=OSError(), table=[evidence(), evidence(estimate=2.22)])
     assert q[0]["expectations"] == {} and len(seen) == 3
     assert resolve(monkeypatch, quarters=[]) == ([], [])
+
+
+def test_only_in_flight_providers_for_missing_recent_metrics_prompt_a_live_recheck(monkeypatch):
+    periods = [END, "2026-07-26", "2026-04-26", "2026-01-25", "2025-10-26"]
+    history = {"status": "available", "quarters": [{"period_end": period} for period in periods]}
+    pending = {END}
+    rev = evidence("revenue", 115840000000, 111000000000, basis="reported")
+    archived = {periods[-1]}
+    monkeypatch.setattr(service, "_dated_reports", lambda *args, **kwargs: ([evidence()], set()))
+    monkeypatch.setattr(service, "_history_table", lambda *args, **kwargs: ([], pending))
+    monkeypatch.setattr(service, "_eps_history", lambda *args, **kwargs: ([], archived))
+
+    def read(*, live=True):
+        return service.add_earnings_expectations(history, symbol="NVDA", as_of=AS_OF, live=live)
+
+    response = read()
+    assert response["status"] == "available" and response["expectations_pending"]
+    assert set(response["quarters"][0]["expectations"]) == {"eps"}
+    assert not read(live=False)["expectations_pending"]
+    pending.clear()
+    assert not read()["expectations_pending"]
+    pending.add(END)
+    monkeypatch.setattr(service, "_history_table", lambda *args, **kwargs: ([rev], pending))
+    assert not read()["expectations_pending"]
+    monkeypatch.setattr(service, "_history_table", lambda *args, **kwargs: ([], set()))
+    archived.add(END)
+    assert not read()["expectations_pending"]  # The EPS worker cannot fill the missing revenue pair.
+    no_quarters = service.add_earnings_expectations({"quarters": [], "reason": "fund_not_applicable"},
+                                                    symbol="SPY", as_of=AS_OF, live=True)
+    assert not no_quarters.get("expectations_pending", False)
 
 
 def test_saved_nvda_quarter_uses_the_original_story_only_after_its_publication():

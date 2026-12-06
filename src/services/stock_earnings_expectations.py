@@ -76,12 +76,12 @@ def _add(rows, selected, *, symbol, cutoff, periods):
 
 
 def _history_table(symbol, **kwargs):
-    from src.services.us_historical_earnings_consensus import get_historical_earnings_consensus
-    return get_historical_earnings_consensus(symbol, **kwargs)
+    from src.services.us_historical_earnings_consensus import read_historical_earnings_consensus
+    return read_historical_earnings_consensus(symbol, **kwargs)
 
 
 def _dated_reports(symbol, **kwargs):
-    return _articles_by_symbol().get(symbol, [])
+    return _articles_by_symbol().get(symbol, []), set()
 
 
 def _eps_history(symbol, **kwargs):
@@ -89,9 +89,10 @@ def _eps_history(symbol, **kwargs):
     result = get_us_eps_surprises(symbol, **kwargs)
     bases = {"us_gaap": "reported", "ifrs": "reported", "adjusted": "adjusted",
              "provider_unspecified": "provider_comparable"}
-    return [{**row, "metric": "eps", "report_date": row.get("reported_date"),
+    rows = [{**row, "metric": "eps", "report_date": row.get("reported_date"),
              "actual": row.get("eps_actual"), "estimate": row.get("eps_estimate"),
              "basis": bases.get(row.get("accounting_basis"))} for row in result["items"]]
+    return rows, set(result["pending_periods"])
 
 
 def add_earnings_expectations(history, *, symbol, as_of, db_manager=None, live=False):
@@ -101,9 +102,12 @@ def add_earnings_expectations(history, *, symbol, as_of, db_manager=None, live=F
     if not quarters or not cutoff:
         return history
     periods = {q["period_end"] for q in quarters}
+    recent = set(sorted(periods, reverse=True)[:4])
     selected = {}
+    potential = set()
     params = {"as_of": cutoff, "db_manager": db_manager, "quarters": quarters, "live": live}
-    for reader in (_dated_reports, _history_table, _eps_history):
+    sources = ((_dated_reports, ()), (_history_table, _METRICS), (_eps_history, ("eps",)))
+    for reader, metrics in sources:
         if len(selected) == 2 * len(periods):
             break
         if reader is _eps_history:
@@ -112,10 +116,12 @@ def add_earnings_expectations(history, *, symbol, as_of, db_manager=None, live=F
                 break
             params["exclude_periods"] = covered
         try:
-            rows = reader(symbol, **params)
+            rows, pending_periods = reader(symbol, **params)
             _add(rows, selected, symbol=symbol, cutoff=datetime.now(timezone.utc) if live else cutoff, periods=periods)
+            potential.update((period, metric) for period in recent & pending_periods for metric in metrics)
         except Exception as exc:
             logger.warning("Historical consensus %s unavailable for %s (%s)", reader.__name__, symbol, type(exc).__name__)
-    return {**history, "quarters": [{**q, "expectations": {
+    pending = live and bool(potential.difference(selected))
+    return {**history, "expectations_pending": pending, "quarters": [{**q, "expectations": {
         metric: selected[q["period_end"], metric] for metric in ("revenue", "eps")
         if (q["period_end"], metric) in selected}} for q in quarters]}

@@ -21,6 +21,7 @@ const UNKNOWN_ISSUER_REASONS = new Set(['invalid_symbol', 'unsupported_symbol', 
 const CALL_SECTIONS = ['management', 'guidance', 'qa'] as const;
 const RECHECK_MS = [2_000, 8_000, 15_000];
 const pendingHistory = (data: StockEarningsHistory) => data.status === 'pending' || data.reason === 'source_pending';
+const recheckHistory = (data: StockEarningsHistory) => pendingHistory(data) || (data.reportId === null && data.expectationsPending === true);
 const pendingCall = (data: StockEarningsCall) => data.status === 'pending';
 
 function safeSource(url: string | null | undefined, sec = false): string | null {
@@ -110,8 +111,15 @@ function useEarningsResource<T>(load: (signal: AbortSignal) => Promise<T>, pendi
         if (controller.signal.aborted) return;
         setResponse({ attempt, data });
         if (pending(data) && recheck < RECHECK_MS.length) {
+          const resume = () => {
+            if (controller.signal.aborted || document.visibilityState === 'hidden') return;
+            document.removeEventListener('visibilitychange', resume);
+            void read(recheck + 1);
+          };
           timer = window.setTimeout(() => {
-            if (document.visibilityState !== 'hidden') void read(recheck + 1);
+            if (document.visibilityState === 'hidden') {
+              document.addEventListener('visibilitychange', resume, { signal: controller.signal });
+            } else resume();
           }, RECHECK_MS[recheck]);
         }
       } catch {
@@ -412,7 +420,7 @@ function EarningsContent({ scope, copy, language }: { scope: Scope; copy: Copy; 
     }
     return data;
   }, [stockCode, reportId, reportCutoff]);
-  const { response, retry } = useEarningsResource(load, pendingHistory);
+  const { response, retry } = useEarningsResource(load, recheckHistory);
   if (!response) return <Notice copy={copy}>{copy.loading}</Notice>;
   if (!response.data) return <Notice copy={copy} retry={retry} error>{copy.error}</Notice>;
   const data = response.data;
@@ -465,8 +473,6 @@ function EarningsContent({ scope, copy, language }: { scope: Scope; copy: Copy; 
     setCallQuarter(null);
   };
   return <div className="min-w-0 space-y-4">
-    {announcements}
-    {newerFiling}
     <div className="flex flex-wrap items-end justify-between gap-2">
       <label className="grid min-w-0 max-w-full gap-1 text-xs font-medium text-secondary-text">{copy.quarter}
         <select value={quarter.periodEnd} onChange={(event) => changeQuarter(event.currentTarget.value)}
@@ -491,13 +497,16 @@ function EarningsContent({ scope, copy, language }: { scope: Scope; copy: Copy; 
         {preliminary ? (quarter.filing.sourceLabel ? ` · ${quarter.filing.sourceLabel}` : '') : (quarter.filing.form ? ` · ${quarter.filing.form}` : '')}
       </SourceLink> : null}
     </div>
+    {!historical && data.expectationsPending ? <p role="status" className="text-xs text-secondary-text">{copy.checkingEstimates}</p> : null}
+    <QuarterlyEarningsTrend quarters={quarters} selectedPeriodEnd={quarter.periodEnd} onSelectQuarter={changeQuarter} language={language} />
+    {announcements}
+    {newerFiling}
     {preliminary ? <p className="text-xs leading-relaxed text-secondary-text">{copy.preliminaryNote}</p> : null}
     {stale ? <Notice copy={copy} retry={retry}>
       {secOnly ? (historical ? copy.staleHistorical : copy.stale) : (historical ? copy.staleMixedHistorical : copy.staleMixed)}
       {Number.isFinite(hourTimestamp(data.sourceFetchedAt)) ? <span className="block text-xs">{copy.sourceChecked} <ClockValue at={data.sourceFetchedAt} copy={copy} /></span> : null}
     </Notice> : pendingHistory(data) ? <Notice copy={copy} retry={retry}>{copy.pending}</Notice> : null}
     <QuarterCoverage quarter={quarter} quarters={quarters} limited={limited} copy={copy} />
-    <QuarterlyEarningsTrend quarters={quarters} selectedPeriodEnd={quarter.periodEnd} onSelectQuarter={changeQuarter} language={language} />
     <FinancialHighlights quarter={quarter} copy={copy} />
     <MetricTable quarter={quarter} copy={copy} />
     {showMetricSources ? <details className="text-sm text-secondary-text">
@@ -522,6 +531,44 @@ function EarningsContent({ scope, copy, language }: { scope: Scope; copy: Copy; 
   </div>;
 }
 
+const EARNINGS_SCOPE_TEXT = {
+  zh: {
+    label: '财报数据范围', report: '截至报告时间', latest: '查看最新数据',
+    latestHint: '显示该股票当前可用的资料，可能包含报告之后发布的信息。',
+  },
+  en: {
+    label: 'Earnings data scope', report: 'As of the report', latest: 'View latest data',
+    latestHint: 'Shows currently available data for this stock, including information that may have been published after the report.',
+  },
+  ko: {
+    label: '실적 데이터 범위', report: '리포트 시점 기준', latest: '최신 데이터 보기',
+    latestHint: '이 종목의 최신 공개 자료를 표시합니다. 리포트 이후 발표된 정보가 포함될 수 있습니다.',
+  },
+} as const;
+
+function EarningsDrawerContent({ scope, copy, language }: { scope: Scope; copy: Copy; language: ReportLanguage }) {
+  const [showLatest, setShowLatest] = useState(false);
+  const fromReport = scope.reportId !== undefined;
+  const latest = fromReport && showLatest;
+  const languageText = EARNINGS_SCOPE_TEXT[language];
+  const hintId = useId();
+
+  return <div data-testid="stock-earnings-history" className="min-w-0 space-y-4">
+    {fromReport ? <div className="space-y-1.5">
+      <div role="group" aria-label={languageText.label} aria-describedby={latest ? hintId : undefined}
+        className="flex flex-wrap gap-1">
+        <Button type="button" variant={latest ? 'ghost' : 'secondary'} size="sm" className="min-h-11"
+          aria-pressed={!latest} onClick={() => setShowLatest(false)}>{languageText.report}</Button>
+        <Button type="button" variant={latest ? 'secondary' : 'ghost'} size="sm" className="min-h-11"
+          aria-pressed={latest} onClick={() => setShowLatest(true)}>{languageText.latest}</Button>
+      </div>
+      {latest ? <p id={hintId} className="text-xs leading-relaxed text-secondary-text">{languageText.latestHint}</p> : null}
+    </div> : null}
+    <EarningsContent key={latest ? 'latest' : 'report'} scope={latest ? { stockCode: scope.stockCode } : scope}
+      copy={copy} language={language} />
+  </div>;
+}
+
 export function StockEarningsHistoryDrawer({ scope, stockName, onClose, language }: LanguageProps & {
   scope: Scope; stockName?: string | null; onClose: () => void;
 }) {
@@ -532,7 +579,8 @@ export function StockEarningsHistoryDrawer({ scope, stockName, onClose, language
   const symbol = scope.stockCode.trim();
   const instrument = name && name.toUpperCase() !== symbol.toUpperCase() ? `${name} (${symbol})` : symbol;
   return createPortal(<Drawer isOpen onClose={onClose} title={`${copy.title} · ${instrument}`} width="max-w-3xl" zIndex={100}>
-    <div data-testid="stock-earnings-history"><EarningsContent key={`${symbol}:${scope.reportId ?? ''}`} scope={scope} copy={copy} language={contentLanguage} /></div>
+    <EarningsDrawerContent key={`${symbol}:${scope.reportId ?? ''}:${scope.reportCutoff ?? ''}`} scope={scope}
+      copy={copy} language={contentLanguage} />
   </Drawer>, document.body);
 }
 

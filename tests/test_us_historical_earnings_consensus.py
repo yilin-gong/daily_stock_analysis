@@ -1,5 +1,7 @@
+from concurrent.futures import Future
 from copy import deepcopy
 from datetime import datetime, timezone
+from types import SimpleNamespace
 
 from lxml import html
 
@@ -61,7 +63,7 @@ def test_observations_keep_earlier_version_for_archived_cutoff(monkeypatch):
     same_value_next_day[0]["known_by"] = datetime(2026, 12, 3, 18, tzinfo=timezone.utc).isoformat()
     assert consensus._retain_editions(editions, same_value_next_day) == editions
     monkeypatch.setattr(consensus, "_bundled", lambda: {})
-    monkeypatch.setattr(consensus, "_cached_rows", lambda *args, **kwargs: editions)
+    monkeypatch.setattr(consensus, "_cached_rows", lambda *args, **kwargs: (editions, False))
     before = consensus.get_historical_earnings_consensus("NVDA", as_of=_AS_OF, quarters=[_PERIOD])
     after = consensus.get_historical_earnings_consensus("NVDA.US", as_of=_SECOND, quarters=[_PERIOD])
     assert next(row["estimate"] for row in before if row["metric"] == "revenue") == 108_970_000_000
@@ -76,9 +78,37 @@ def test_live_yes_archived_no_for_observation_after_request_started(monkeypatch)
 
     def read(*args, refresh, **kwargs):
         actions.append(refresh)
-        return _parsed(observed=_SECOND)
+        return _parsed(observed=_SECOND), False
 
     monkeypatch.setattr(consensus, "_cached_rows", read)
     assert not consensus.get_historical_earnings_consensus("NVDA", as_of=_AS_OF, quarters=[_PERIOD])
     assert consensus.get_historical_earnings_consensus("NVDA", as_of=_AS_OF, quarters=[_PERIOD], live=True)
     assert actions == [False, True]
+
+
+def test_pending_requires_an_active_job_and_a_verified_usd_period(tmp_path, monkeypatch):
+    manager = SimpleNamespace(_db_url=f"sqlite:///{tmp_path / 'dsa.sqlite3'}")
+    task = Future()
+    assert task.set_running_or_notify_cancel()
+    calls = []
+    cache = None
+    monkeypatch.setattr(consensus, "_bundled", lambda: {})
+    monkeypatch.setattr(consensus, "_read_cache", lambda *_: cache)
+    monkeypatch.setattr(consensus, "_JOBS", {})
+    monkeypatch.setattr(consensus, "_POOL", SimpleNamespace(submit=lambda *args: calls.append(args) or task))
+
+    def read(quarters=None, *, live=True):
+        return consensus.read_historical_earnings_consensus(
+            "NVDA", as_of=_AS_OF, quarters=quarters or [_PERIOD], db_manager=manager, live=live)
+
+    assert read(live=False) == ([], set())
+    assert read([{**_PERIOD, "currency": "EUR"}]) == ([], set())
+    assert not calls
+    assert read() == ([], {_PERIOD["period_end"]})
+    assert len(calls) == 1
+    failure = consensus._Observation(reason="no_verified_pairs")
+    task.set_result(failure)
+    cache = SimpleNamespace(observation=failure, expires=consensus.time() + 60)
+    assert read() == ([], set())
+    assert read() == ([], set())
+    assert len(calls) == 1

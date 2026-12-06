@@ -17201,6 +17201,11 @@
             ],
             "title": "Source Fetched At"
           },
+          "expectations_pending": {
+            "type": "boolean",
+            "title": "Expectations Pending",
+            "default": false
+          },
           "recent_announcements": {
             "items": {
               "$ref": "#/components/schemas/StockFiling"

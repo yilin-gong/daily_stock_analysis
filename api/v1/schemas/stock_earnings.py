@@ -79,6 +79,7 @@ class EarningsHistoryResponse(EarningsView):
     coverage_reason: str | None = None
     source_quality: str | None = None
     source_fetched_at: AwareDatetime | None = None
+    expectations_pending: bool = False
     recent_announcements: list[StockFiling] = Field(default_factory=list)
     newer_periodic_filing: StockFiling | None = None
 

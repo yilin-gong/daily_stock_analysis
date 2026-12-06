@@ -1,5 +1,6 @@
 """Point-in-time consensus history from paired provider observations."""
 
+from concurrent.futures import Future
 from datetime import datetime, timezone
 from types import SimpleNamespace
 
@@ -76,7 +77,31 @@ def test_live_cutoff_can_use_a_new_observation_but_frozen_reads_never_schedule(t
     assert valid["status"] == "available" and valid["items"][0]["period_end"] == "2026-09-26"
     assert not calls  # An already verified pair incurs no refresh against the same quarter.
     pending = eps.get_us_eps_surprises("AAPL", as_of=earlier, quarters=[_quarter("2026-06-26")], db_manager=manager, live=True)
-    assert pending["status"] == "pending" and len(calls) == 1
+    assert pending["status"] == "pending" and pending["pending_periods"] == ["2026-06-26"] and len(calls) == 1
+
+
+def test_existing_eps_remains_displayable_while_another_eligible_period_is_in_flight(tmp_path, monkeypatch):
+    monkeypatch.setattr(eps, "_now", lambda: NOW)
+    monkeypatch.setattr(eps, "_bundled", lambda: _bundle())
+    task = Future()
+    assert task.set_running_or_notify_cancel()
+    calls = []
+    monkeypatch.setattr(eps, "_JOBS", {})
+    monkeypatch.setattr(eps, "_POOL", SimpleNamespace(submit=lambda *args: calls.append(args) or task))
+    manager = SimpleNamespace(_db_url=f"sqlite:///{tmp_path / 'dsa.sqlite3'}")
+    quarters = [_quarter("2026-09-26"), _quarter("2026-06-26")]
+
+    def read(*, live=True):
+        return eps.get_us_eps_surprises("AAPL", as_of=NOW, quarters=quarters, db_manager=manager, live=live)
+
+    assert read(live=False)["pending_periods"] == []
+    assert not calls
+    result = read()
+    assert result["status"] == "available"
+    assert [item["period_end"] for item in result["items"]] == ["2026-09-26"]
+    assert result["pending_periods"] == ["2026-06-26"] and len(calls) == 1
+    task.set_result(None)
+    assert read()["pending_periods"] == []
 
 
 def test_reuse_only_cached_finnhub_exact_pair_with_explicit_currency(tmp_path, monkeypatch):

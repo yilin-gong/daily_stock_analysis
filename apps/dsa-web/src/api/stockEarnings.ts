@@ -79,6 +79,7 @@ export interface StockEarningsHistory extends StockEarningsScope {
   reason: string | null;
   coverageReason?: string | null;
   quarters: EarningsQuarter[];
+  expectationsPending?: boolean;
   issuerUrl?: string | null;
   recentAnnouncements?: EarningsFiling[];
   newerPeriodicFiling?: (EarningsFiling & { periodEnd: string }) | null;

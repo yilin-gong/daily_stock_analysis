@@ -46,7 +46,7 @@ def stock_view(monkeypatch):
     def expectations(history, *, symbol, as_of, db_manager, live):
         assert seen[-1] == ("history", symbol, as_of)
         assert live == (as_of.year != 2025)
-        return {**history, "quarters": [{**quarter, "expectations": {"eps": {
+        return {**history, "expectations_pending": live, "quarters": [{**quarter, "expectations": {"eps": {
             "actual": 2, "estimate": 1.8, "delta": .2, "surprise_pct": 100 / 9, "outcome": "beat",
             "basis": "adjusted", "currency": "USD", "source_label": "Consensus provider",
             "source_url": "https://example.org/earnings", "known_by": "2025-11-05T21:00:00Z",
@@ -64,11 +64,13 @@ def test_views_resolve_financial_period_and_capture_time_before_loading_call(sto
     assert live.json()["symbol"] == "BRK.B" and live.json()["report_id"] is None
     assert live.json()["quarters"][0]["metrics"]["diluted_eps"] is None
     assert live.json()["quarters"][0]["expectations"]["eps"]["outcome"] == "beat"
+    assert live.json()["expectations_pending"] is True
     assert [item[0] for item in seen] == ["history"]
 
     cutoff = datetime(2025, 11, 7, 15, 12, tzinfo=timezone.utc)
     saved = client.get(path + "history?report_id=8")
     assert saved.status_code == 200 and seen[-1] == ("history", "BRK.B", cutoff)
+    assert saved.json()["expectations_pending"] is False
     call = client.get(path + "call", params={"period_end": "2025-09-27", "report_id": 8})
     assert call.status_code == 200
     assert call.json()["period_end"] == "2025-09-27" and call.json()["report_id"] == 8
@@ -90,4 +92,6 @@ def test_unknown_or_unverifiable_saved_report_never_falls_back_to_current_result
         result = client.get("/api/v1/stocks/BRK-B/earnings-" + route)
         assert result.status_code == 200
         assert result.json()["reason"] == "missing_report_time" and result.json()["as_of"] is None
+        if route.startswith("history"):
+            assert result.json()["expectations_pending"] is False
     assert seen == []

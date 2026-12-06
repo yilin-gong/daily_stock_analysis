@@ -239,15 +239,16 @@ def _refresh(symbol: str, exchange: str | None, previous: list[dict]) -> _Observ
     return _Observation({"rows": _retain_editions(previous, result.data["rows"])})
 
 
-def _cached_rows(symbol: str, exchange: str | None, db_manager, *, refresh: bool, wait: bool) -> list[dict]:
+def _cached_rows(symbol: str, exchange: str | None, db_manager, *, refresh: bool, wait: bool) -> tuple[list[dict], bool]:
     path = _cache_path(db_manager)
-    if path is not None:
-        path = path.with_name(path.name.removesuffix(".us-edgar.sqlite3") + ".us-earnings-consensus.sqlite3")
+    if path is None:
+        return [], False
+    path = path.with_name(path.name.removesuffix(".us-edgar.sqlite3") + ".us-earnings-consensus.sqlite3")
     key = f"marketbeat-earnings-v1:{symbol}"
     cached = _read_cache(path, key)
     current = (cached.observation.data or {}).get("rows", []) if cached else []
     if not refresh or (cached and cached.expires > time()):
-        return current
+        return current, False
     scope = path, key
     with _LOCK:
         for finished in [item for item, future in _JOBS.items() if future.done()]:
@@ -255,21 +256,30 @@ def _cached_rows(symbol: str, exchange: str | None, db_manager, *, refresh: bool
         task = _JOBS.get(scope)
         if task is None and len(_JOBS) < 2:
             task = _JOBS[scope] = _POOL.submit(_cached, path, key, _TTL, lambda: _refresh(symbol, exchange, current))
-    if wait and task is not None:
-        try:
-            return (task.result(timeout=0.75).data or {}).get("rows", [])
-        except TimeoutError:
-            pass
-    return current
+    if task is None:
+        return current, False
+    try:
+        result = task.result(timeout=0.75 if wait else 0)
+    except TimeoutError:
+        return current, True
+    return (result.data or {}).get("rows", []), False
 
 
 def get_historical_earnings_consensus(
     symbol: str, *, as_of: datetime, db_manager=None, quarters: Sequence[Mapping] | None = None, live: bool = False,
 ) -> list[dict[str, Any]]:
     """Return only complete same-source pairs visible by the requested report cutoff."""
+    rows, _ = read_historical_earnings_consensus(symbol, as_of=as_of, db_manager=db_manager, quarters=quarters, live=live)
+    return rows
+
+
+def read_historical_earnings_consensus(
+    symbol: str, *, as_of: datetime, db_manager=None, quarters: Sequence[Mapping] | None = None, live: bool = False,
+) -> tuple[list[dict[str, Any]], set[str]]:
+    """Return verified pairs and eligible periods an in-flight request can still fill."""
     code, cutoff = _ticker(symbol), _instant(as_of)
     if not code or cutoff is None or cutoff > datetime.now(timezone.utc):
-        return []
+        return [], set()
     bundle = _bundled().get(code, {})
     snapshot = bundle.get("items", [])
     matched = _periods(quarters) if quarters is not None else None
@@ -277,11 +287,14 @@ def get_historical_earnings_consensus(
         snapshot = [row for row in snapshot if (anchor := matched.get((row["fiscal_year"], row["fiscal_quarter"])))
                     and anchor["period_end"] == row["period_end"]]
     active = []
+    pending_periods = set()
     # A report with a frozen historical observation cannot see a new website
     # read. A live view with independently known quarter dates can refresh.
-    if quarters:
-        rows = _cached_rows(code, bundle.get("exchange"), db_manager, refresh=live, wait=not snapshot)
+    if matched and (eligible_periods := {anchor["period_end"] for anchor in matched.values() if anchor}):
+        rows, pending = _cached_rows(code, bundle.get("exchange"), db_manager, refresh=live, wait=not snapshot)
         active = _bind(rows, quarters)
+        if live and pending:
+            pending_periods = eligible_periods
     if live:
         cutoff = datetime.now(timezone.utc)
     verified = {}
@@ -291,4 +304,5 @@ def get_historical_earnings_consensus(
             previous = verified.get(identity)
             if previous is None or stamp > _instant(previous["known_by"]):
                 verified[identity] = item
-    return sorted(verified.values(), key=lambda row: (row["period_end"], row["metric"]), reverse=True)[:2 * _LIMIT]
+    pairs = sorted(verified.values(), key=lambda row: (row["period_end"], row["metric"]), reverse=True)[:2 * _LIMIT]
+    return pairs, pending_periods

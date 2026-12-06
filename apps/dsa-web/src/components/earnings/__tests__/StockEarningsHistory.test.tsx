@@ -77,6 +77,32 @@ describe('Stock earnings history', () => {
     callClient.mockReset();
   });
 
+  it('refreshes live estimates in place and stops once the lookup completes', async () => {
+    vi.useFakeTimers();
+    try {
+      historyClient.mockResolvedValueOnce(current({ expectationsPending: true }))
+        .mockResolvedValueOnce(current({ expectationsPending: false }));
+      open();
+      await act(async () => {});
+      expect(screen.getByText('正在获取分析师预期，图表会自动更新。')).toBeVisible();
+      const quarter = screen.getByLabelText('财季');
+      const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden');
+      try {
+        await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
+        expect(historyClient).toHaveBeenCalledTimes(1);
+      } finally {
+        visibility.mockRestore();
+      }
+      await act(async () => { document.dispatchEvent(new Event('visibilitychange')); });
+      expect(screen.getByLabelText('财季')).toBe(quarter);
+      expect(screen.queryByText('正在获取分析师预期，图表会自动更新。')).toBeNull();
+      await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+      expect(historyClient).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('shows scoped dates, verified comparisons and distinct source filings before fetching the call', async () => {
     historyClient.mockResolvedValue(current());
     callClient.mockResolvedValue(call({ sourceQuality: 'live', sourceObservedAt: CLOCK }));
