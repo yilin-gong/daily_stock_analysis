@@ -185,13 +185,38 @@ def test_nokia_quarters_are_complete_and_new_arm_rows_respect_2024_cutoff(monkey
     nokia = foreign.get_us_foreign_issuer_results("NOK", as_of=datetime(2026, 12, 4, tzinfo=timezone.utc))["items"]
     assert len(nokia) == 12 and nokia[-1]["period_end"] == "2023-12-31"
     assert all(row["currency"] == "EUR" and "diluted_eps" in row["metrics"] for row in nokia)
+    assert all(all(key in row["metrics"] for key in ("gross_profit", "operating_cash_flow")) for row in nokia)
+    assert (nokia[-1]["metrics"]["gross_profit"], nokia[-1]["metrics"]["operating_cash_flow"]) == (2_385_000_000, 1_870_000_000)
 
     accepted = datetime.fromisoformat("2024-11-06T21:02:39+00:00")
     before = foreign.get_us_foreign_issuer_results("ARM", as_of=accepted - timedelta(seconds=1))["items"]
     after = foreign.get_us_foreign_issuer_results("ARM", as_of=accepted)["items"]
     assert before[0]["period_end"] == "2024-06-30"
+    assert before[0]["metrics"]["operating_cash_flow"] == -290_000_000
     assert after[0]["period_end"] == "2024-09-30" and after[0]["metrics"]["revenue"] == 844_000_000
+    assert after[0]["metrics"]["operating_cash_flow"] == 6_000_000
+    assert after[0]["metric_evidence"]["operating_cash_flow"]["known_by"] == accepted.isoformat()
     assert after[0]["known_by"] == accepted.isoformat()
+
+
+def test_nokia_financial_statements_obey_the_exact_filing_or_dated_report_cutoff(monkeypatch, tmp_path):
+    database = tmp_path / "test.sqlite"
+    monkeypatch.setattr(foreign, "_cache_path", lambda db: database)
+    monkeypatch.setattr(foreign, "_JOBS", {(database, "issuer-quarter-v2:NOK:2026")})
+    for known, period, gross, cash, suffix in (
+        ("2026-07-23T11:50:42+00:00", "2026-06-30", 2_146_000_000, -620_000_000, "tm2621179d1_6k.htm"),
+        ("2026-04-23T21:00:00+00:00", "2026-03-31", 1_988_000_000, 783_000_000, "nokia_results_2026_q1.pdf"),
+    ):
+        at = datetime.fromisoformat(known)
+        before = foreign.get_us_foreign_issuer_results("NOK", as_of=at - timedelta(seconds=1))["items"][0]
+        after = foreign.get_us_foreign_issuer_results("NOK", as_of=at)["items"][0]
+        assert before["period_end"] == after["period_end"] == period
+        assert before["metrics"].get("operating_cash_flow") is None and before["metrics"].get("gross_profit") is None
+        assert (after["metrics"]["gross_profit"], after["metrics"]["operating_cash_flow"]) == (gross, cash)
+        proof = after["metric_evidence"]["gross_profit"]
+        assert proof["source_url"].endswith(suffix) and proof["known_by"] == known
+        if suffix.endswith(".pdf"):
+            assert proof["published_at"] is None  # The issuer copy has a date, without a verifiable time.
 
 
 def test_arm_exact_acceptance_reveals_only_fields_verified_in_that_release(monkeypatch, tmp_path):

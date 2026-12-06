@@ -158,7 +158,7 @@ def _gfs_values(document, period: date) -> dict | None:
         return {"revenue": _millions(revenue), "net_income": _millions(profit), "diluted_eps": float(eps),
                 "gross_profit": _millions(_table_value(rows, r"Gross profit", 0)),
                 "gross_margin_pct": float(margin) if margin is not None else None,
-                "operating_cash_flow": _millions(_table_value(rows, r"Cash from operating activities", 0))}
+                "operating_cash_flow": _millions(_table_value(rows, r"Cash from (?:operating activities|operations)", 0))}
     return None
 
 
@@ -282,9 +282,19 @@ def _release(symbol: str, document, period: date, accepted: datetime, source_url
            "source_label": f"{name} · SEC Form 6-K exhibit", "source_kind": "issuer_release",
            "metrics": {key: metrics.get(key) for key in _METRICS}}
     if symbol == "NBIS":
-        return _nbis_metric_provenance(row, gross_method=metrics.get("gross_profit_method", "reported"),
-                                       excludes_depreciation=metrics.get("cost_excludes_depreciation", False),
-                                       net_scope=metrics.get("net_income_scope", "consolidated"))
+        row = _nbis_metric_provenance(row, gross_method=metrics.get("gross_profit_method", "reported"),
+                                      excludes_depreciation=metrics.get("cost_excludes_depreciation", False),
+                                      net_scope=metrics.get("net_income_scope", "consolidated"))
+        prior = period.replace(year=period.year - 1)
+        if prior >= _FIRST_NEBIUS_QUARTER and metrics.get("net_income_scope"):
+            disclosed = _nbis_values(document, prior) or {}
+            comparable = {key: disclosed[key] for key in _METRICS
+                          if metrics.get(key) is not None and disclosed.get(key) is not None}
+            if disclosed.get("net_income_scope") != metrics.get("net_income_scope"):
+                comparable.pop("net_income", None)
+            if comparable:
+                row["comparison_metrics"] = {prior.isoformat(): comparable}
+        return row
     return row
 
 
@@ -403,11 +413,11 @@ _SNAPSHOTS = {
         ("2024-09-30", "2024-11-05T12:12:54+00:00", "/Archives/edgar/data/1709048/000170904824000061/globalfoundries3q2024earni.htm",
          (1_739_000_000, 178_000_000, 0.32, 414_000_000, 23.8, 375_000_000)),
         ("2024-06-30", "2024-08-06T11:05:02+00:00", "/Archives/edgar/data/1709048/000162828024034957/globalfoundries2q24earning.htm",
-         (1_632_000_000, 155_000_000, 0.28, 395_000_000, 24.2, None)),
+         (1_632_000_000, 155_000_000, 0.28, 395_000_000, 24.2, 402_000_000)),
         ("2024-03-31", "2024-05-07T11:19:11+00:00", "/Archives/edgar/data/1709048/000170904824000020/globalfoundries1q24earning.htm",
-         (1_549_000_000, 134_000_000, 0.24, 393_000_000, 25.4, None)),
+         (1_549_000_000, 134_000_000, 0.24, 393_000_000, 25.4, 488_000_000)),
         ("2023-12-31", "2024-02-13T11:43:52+00:00", "/Archives/edgar/data/1709048/000170904824000006/globalfoundries4q23earning.htm",
-         (1_854_000_000, 278_000_000, 0.5, 525_000_000, 28.3, None)),
+         (1_854_000_000, 278_000_000, 0.5, 525_000_000, 28.3, 684_000_000)),
     ),
     "NBIS": (
         ("2026-09-30", "2026-11-12T14:22:11+00:00", "/Archives/edgar/data/1513845/000110465926126008/tm2629571d1_ex99-1.htm",
@@ -430,6 +440,90 @@ _SNAPSHOTS = {
          (43_300_000, -94_200_000, None, 24_400_000, None, None)),
     ),
 }
+
+# Prior-year three-month columns in the same original 6-K exhibits.
+_NBIS_PRIOR_YEAR = {
+    "2026-09-30": {
+        "2025-09-30": {
+            "revenue": 146100000,
+            "net_income": -119600000,
+            "diluted_eps": -0.5,
+            "gross_profit": 103200000,
+            "gross_margin_pct": 70.63655030800821,
+            "operating_cash_flow": -80600000
+        }
+    },
+    "2026-06-30": {
+        "2025-06-30": {
+            "revenue": 105100000,
+            "net_income": 584400000,
+            "diluted_eps": 2.38,
+            "gross_profit": 75000000,
+            "gross_margin_pct": 71.36060894386299,
+            "operating_cash_flow": -171600000
+        }
+    },
+    "2026-03-31": {
+        "2025-03-31": {
+            "revenue": 50900000,
+            "net_income": -113500000,
+            "diluted_eps": -0.48,
+            "gross_profit": 26200000,
+            "gross_margin_pct": 51.47347740667976,
+            "operating_cash_flow": -197500000
+        }
+    },
+    "2025-12-31": {
+        "2024-12-31": {
+            "revenue": 35200000,
+            "net_income": -133200000,
+            "gross_profit": 14100000,
+            "gross_margin_pct": 40.05681818181818,
+            "operating_cash_flow": -74600000
+        }
+    },
+    "2025-09-30": {
+        "2024-09-30": {
+            "revenue": 32100000,
+            "net_income": -94200000,
+            "gross_profit": 22200000,
+            "gross_margin_pct": 69.1588785046729,
+            "operating_cash_flow": -55800000
+        }
+    }
+}
+
+
+# The Q3 shareholder letter gives a rounded sequential growth rate for
+# consolidated revenue. Validate it against the original Q2 figure before pairing.
+_NBIS_SEQUENTIAL_REVENUE = {
+    "2025-09-30": {
+        "period_end": "2025-06-30", "previous": 105_100_000, "current": 146_100_000,
+        "published_growth_pct": 39, "known_by": "2025-11-12T13:01:59Z",
+        "source_url": "https://www.sec.gov/Archives/edgar/data/1513845/000110465925109806/tm2530882d1_ex99-2.htm",
+    },
+    "2025-12-31": {
+        "period_end": "2025-09-30", "previous": 146_100_000, "current": 227_700_000,
+        "published_growth_pct": 56, "known_by": "2026-02-12T13:58:23Z",
+        "source_url": "https://www.sec.gov/Archives/edgar/data/1513845/000110465926013946/tm266173d1_ex99-2.htm",
+    },
+    "2026-03-31": {
+        "period_end": "2025-12-31", "previous": 227_700_000, "current": 399_000_000,
+        "published_growth_pct": 75, "known_by": "2026-05-13T13:37:16Z",
+        "source_url": "https://www.sec.gov/Archives/edgar/data/1513845/000110465926059872/tm2614392d1_ex99-2.htm",
+    },
+    "2026-06-30": {
+        "period_end": "2026-03-31", "previous": 399_000_000, "current": 582_300_000,
+        "published_growth_pct": 46, "known_by": "2026-08-12T13:15:23Z",
+        "source_url": "https://www.sec.gov/Archives/edgar/data/1513845/000110465926094568/tm2622968d1_ex99-2.htm",
+    },
+    "2026-09-30": {
+        "period_end": "2026-06-30", "previous": 582_300_000, "current": 980_800_000,
+        "published_growth_pct": 68, "known_by": "2026-11-12T14:22:11Z",
+        "source_url": "https://www.sec.gov/Archives/edgar/data/1513845/000110465926126008/tm2629571d1_ex99-2.htm",
+    },
+}
+
 
 # The confirmed supplemental statements for two quarters reproduce the
 # original consolidated revenue, net income, and gross calculation exactly.
@@ -484,6 +578,10 @@ def _snapshot(symbol: str, cutoff: datetime) -> list[dict]:
                 metrics["gross_margin_pct"] = _gross_margin(metrics["gross_profit"], metrics["revenue"])
                 scope = "issuer_attributable" if period.year == 2024 else "consolidated"
                 row = _nbis_metric_provenance(row, gross_method="revenue_less_cost", excludes_depreciation=True, net_scope=scope)
+                if comparable := _NBIS_PRIOR_YEAR.get(end):
+                    row["comparison_metrics"] = comparable
+                if sequential := _NBIS_SEQUENTIAL_REVENUE.get(end):
+                    row["sequential_revenue_evidence"] = sequential
             items.append(row)
     return items
 
@@ -527,7 +625,7 @@ def get_additional_issuer_results(symbol: str, *, as_of: datetime, db_manager=No
         source = get_source()
         return _pull(code, source, time.monotonic() + _BUDGET)
 
-    version = "v3" if code == "NBIS" else "v2"
+    version = "v4" if code == "NBIS" else "v3"
     cache = edgar._cached(path, f"additional-issuer-results:{version}:{code}", _CACHE_TTL, refresh)
     items = [row for row in (cache.data or {}).get("items", ())
              if (known := _stamp(row.get("known_by"))) is not None and known <= cutoff]

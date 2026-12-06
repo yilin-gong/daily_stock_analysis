@@ -56,6 +56,18 @@ _SAME_DAY_EXHIBITS = {
         "metrics": {"revenue": 115_844_000_000, "net_income": 65_287_000_000, "diluted_eps": 2.70},
         "comparison_eps": {"2025-10-26": 1.30},
     },
+    "CRDO": {
+        "cik": "0001807794", "accession": "0001628280-26-076473",
+        "fiscal_year": 2027, "fiscal_quarter": 2, "period_start": "2026-08-02", "period_end": "2026-10-31",
+        "accepted_at": "2026-12-01T21:11:31+00:00", "exhibit": "credoq22027ex-991.htm",
+        "metrics": {"revenue": 540_189_000, "net_income": 156_977_000, "diluted_eps": .80, "gross_profit": 345_018_000},
+        "comparison_metrics": {
+            "2026-08-01": {"revenue": 479_003_000, "net_income": 129_425_000, "diluted_eps": .67,
+                           "gross_profit": 309_080_000, "gross_margin_pct": 100 * 309_080 / 479_003},
+            "2025-11-01": {"revenue": 268_027_000, "net_income": 82_636_000, "diluted_eps": .44,
+                           "gross_profit": 181_046_000, "gross_margin_pct": 100 * 181_046 / 268_027},
+        },
+    },
     "AAPL": {
         "cik": "0000320193", "accession": "0000320193-26-000024",
         "fiscal_year": 2026, "fiscal_quarter": 4, "period_start": "2026-06-28", "period_end": "2026-09-26",
@@ -438,7 +450,7 @@ def get_issuer_quarter_releases(
               "source_fetched_at": None, "source_quality": "unavailable", "items": []}
     if not isinstance(as_of, datetime) or as_of.utcoffset() is None:
         return result
-    if code == "NEE":
+    if code in ("NEE", "CRDO"):
         return _view(result, _Observation({"items": []}), as_of)
     if code not in _ARCHIVES:
         return result

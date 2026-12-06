@@ -34,9 +34,35 @@ _CONCEPTS = {
     "gross_profit": ("us-gaap:GrossProfit", "ifrs-full:GrossProfit"),
     "operating_cash_flow": ("us-gaap:NetCashProvidedByUsedInOperatingActivities", "ifrs-full:CashFlowsFromUsedInOperatingActivities"),
 }
-_CONCEPT_PRIORITY = {concept: index for concepts in _CONCEPTS.values() for index, concept in enumerate(concepts)}
+_COST_OF_REVENUE = "us-gaap:CostOfRevenue"
+_COST_OF_GOODS_AND_SERVICES = "us-gaap:CostOfGoodsAndServicesSold"
+_COST_COMPONENT_SUM = "dsa:CostOfRevenueFromDocumentedComponents"
+_COST_COMPONENT_SUM_LEGACY = "dsa:CostOfRevenueFromPriorBusinessCategories"
+_QNT_COST = "qnt:CostOfGoodsAndServiceExcludingAmortization"
+# These issuers' original consolidated income statements identify these
+# specific lines as the full reported cost of revenue at the statement scope.
+# The generic goods/services tag can be partial (for example, UNH products).
+_COST_BY_CIK = {
+    "0001652044": _COST_OF_REVENUE,     # Alphabet
+    "0001851003": _COST_OF_REVENUE,     # Zeta Global, before separately stated D&A
+    "0001018724": _COST_OF_GOODS_AND_SERVICES,  # Amazon
+    "0000820318": _COST_OF_GOODS_AND_SERVICES,  # Coherent
+    "0001853868": _COST_OF_REVENUE,     # Fervo Energy
+    "0001065280": _COST_OF_REVENUE,     # Netflix
+    "0001674101": _COST_OF_GOODS_AND_SERVICES,  # Vertiv
+    "0001181412": _COST_OF_REVENUE,     # SpaceX
+    "0001133421": _COST_COMPONENT_SUM,  # Northrop Grumman products and services
+    "0000101829": _COST_COMPONENT_SUM,  # RTX products and services
+    "0001717115": _COST_COMPONENT_SUM,  # Tempus AI diagnostics and data/applications
+    "0002110105": _QNT_COST,            # Quantinuum, before separately stated intangible amortization
+}
+_COST_COMPONENTS = (_COST_COMPONENT_SUM, _COST_COMPONENT_SUM_LEGACY)
+_FACT_CONCEPTS = {**_CONCEPTS, "cost_of_revenue": (*dict.fromkeys(_COST_BY_CIK.values()), _COST_COMPONENT_SUM_LEGACY)}
+_CONCEPT_PRIORITY = {concept: index for concepts in _FACT_CONCEPTS.values() for index, concept in enumerate(concepts)}
 _NEE_CIK = "0000753308"
 _NEE_OPERATING_REVENUE = "RegulatedAndUnregulatedOperatingRevenue"
+_QNT_CIK = "0002110105"
+_QNT_UP_C_REORGANIZATION = date(2026, 6, 4)
 _REQUIRED = ("revenue", "net_income", "diluted_eps")
 _METRICS = (*_CONCEPTS, "gross_margin_pct")
 _PERIOD_LENGTH = {1: (75, 112), 2: (155, 215), 3: (245, 306), 4: (340, 390)}
@@ -88,6 +114,11 @@ class _Metric:
     concepts: tuple[str, ...]
     method: str
     filings: tuple[_Filing, ...]
+    source_label: str | None = None
+
+    def sources(self) -> list[dict[str, Any]]:
+        label = {"source_label": self.source_label} if self.source_label else {}
+        return [{**filing.public(), **label} for filing in self.filings]
 
 
 @dataclass(frozen=True)
@@ -192,11 +223,19 @@ def _fiscal_period(item: Mapping[str, Any], filing: _Filing) -> tuple[int | None
 def _facts(raw: Any, filings: Mapping[str, _Filing], cik: str) -> list[_Fact]:
     namespaces = _map(_map(raw).get("facts"))
     unique: dict[tuple, _Fact | None] = {}
-    for metric, concepts in _CONCEPTS.items():
+    for metric, concepts in _FACT_CONCEPTS.items():
+        if metric == "cost_of_revenue":
+            concepts = (_COST_BY_CIK[cik],) if cik in _COST_BY_CIK else ()
+            if cik == "0001717115":
+                concepts = _COST_COMPONENTS
         if metric == "revenue" and cik == _NEE_CIK:
             # The NEE consolidated income statement tags total operating revenue
             # separately from the narrower revenue from contracts in its notes.
             concepts = (f"us-gaap:{_NEE_OPERATING_REVENUE}",)
+        if metric == "net_income" and cik == _QNT_CIK:
+            # Its parent-only attribution starts partway through the IPO
+            # quarter, and omits material noncontrolling interests thereafter.
+            concepts = ("us-gaap:ProfitLoss",)
         for concept in concepts:
             namespace, tag = concept.split(":", 1)
             units = _map(_map(_map(namespaces.get(namespace)).get(tag)).get("units"))
@@ -297,7 +336,7 @@ def _metric_candidates(
 ) -> list[tuple[_Metric, _Fact]]:
     result = []
     for point in facts:
-        if point.concept not in _CONCEPTS[metric]:
+        if point.concept not in _FACT_CONCEPTS[metric]:
             continue
         if point.start == start and point.exact_quarter:
             result.append((_Metric(point.value, point.unit, (point.concept,), "reported", (point.filing,)), point))
@@ -317,8 +356,27 @@ def _metric_candidates(
     return result
 
 
+def _gross_from_cost(revenue: _Metric, costs: list[tuple[_Metric, _Fact]], cik: str) -> _Metric | None:
+    eligible = [pair for pair in costs if pair[0].unit == revenue.unit and pair[0].filings == revenue.filings]
+    cost = _selection(eligible, revenue.unit)
+    if cost is None or cost.value < 0 or (value := _number(revenue.value - cost.value)) is None:
+        return None
+    label = "Reported revenue less cost of revenue"
+    if cost.concepts[0] in _COST_COMPONENTS:
+        label += " (sum of the disclosed statement cost categories)"
+    if cik == "0001851003":
+        label += " (before separately reported depreciation and amortization)"
+    if cost.concepts == (_QNT_COST,):
+        label += " (before separately reported acquired-intangible amortization)"
+    # Component aggregation and the Quantinuum extension are from this issuer's
+    # US GAAP statement, but their facts are not recognized taxonomy tags.
+    primary_concepts = tuple(_COST_OF_GOODS_AND_SERVICES if name in (*_COST_COMPONENTS, _QNT_COST) else name
+                             for name in cost.concepts)
+    return _Metric(value, revenue.unit, revenue.concepts + primary_concepts, "revenue_less_cost", revenue.filings, label)
+
+
 def _quarter(
-    identity: tuple[int, int, date], facts: list[_Fact], previous: list[_Fact],
+    identity: tuple[int, int, date], facts: list[_Fact], previous: list[_Fact], *, cik: str,
 ) -> _Quarter | None:
     year, quarter, end = identity
     starts = {point.start for point in facts if point.exact_quarter}
@@ -340,16 +398,24 @@ def _quarter(
     if currency is None:
         return None
     revenue, gross = metrics.get("revenue"), metrics.get("gross_profit")
+    if revenue and gross is None and cik in _COST_BY_CIK:
+        # Avoid pairing a statement cost with a narrower consolidated revenue
+        # disclosure in notes from the same filing.
+        editions = _metric_candidates("revenue", facts, previous, start, quarter)
+        if all(item.value == revenue.value for item, _ in editions if (item.unit, item.filings) == (revenue.unit, revenue.filings)):
+            if gross := _gross_from_cost(revenue, _metric_candidates("cost_of_revenue", facts, previous, start, quarter), cik):
+                metrics["gross_profit"] = gross
     if revenue and gross and revenue.value > 0 and revenue.filings == gross.filings:
         margin = _number(gross.value / revenue.value * 100)
         if margin is not None:
-            metrics["gross_margin_pct"] = _Metric(margin, "percent", revenue.concepts + gross.concepts, "derived_ratio", revenue.filings)
+            metrics["gross_margin_pct"] = _Metric(margin, "percent", revenue.concepts + gross.concepts, "derived_ratio",
+                                                  revenue.filings, gross.source_label)
     return _Quarter(year, quarter, start, end, currency, max((metric.filings[0] for metric in metrics.values()),
                                                           key=lambda filing: filing.accepted_at), metrics)
 
 
 def _compare(
-    current: _Quarter, previous: _Quarter | None, *, yoy: bool, eps_proof: dict[tuple, int | float],
+    current: _Quarter, previous: _Quarter | None, *, yoy: bool, eps_proof: dict[tuple, int | float], cik: str,
 ) -> dict[str, Any]:
     if previous is None or previous.currency != current.currency:
         return {}
@@ -360,6 +426,8 @@ def _compare(
         return {}
     result = {}
     for name, metric in current.metrics.items():
+        if name == "net_income" and cik == _QNT_CIK and previous.start < _QNT_UP_C_REORGANIZATION <= current.start:
+            continue
         base = previous.metrics.get(name)
         if base is None or (metric.unit, metric.concepts) != (base.unit, base.concepts):
             continue
@@ -452,7 +520,7 @@ def normalize_quarterly_earnings(
         identity = year, quarter, end
         previous = identities.get(_prior_number(year, quarter), ())
         prior_facts = groups[previous[0]] if len(previous) == 1 else []
-        if row := _quarter(identity, groups[identity], prior_facts):
+        if row := _quarter(identity, groups[identity], prior_facts, cik=cik):
             quarters[year, quarter] = row
 
     if not quarters:
@@ -466,10 +534,10 @@ def normalize_quarterly_earnings(
         "filing": row.filing.public(), "currency": row.currency, "accounting_basis": _accounting_basis(row.metrics),
         "metrics": {name: row.metrics[name].value if name in row.metrics else None for name in _METRICS},
         "metric_methods": {name: metric.method for name, metric in row.metrics.items()},
-        "metric_filings": {name: [filing.public() for filing in metric.filings] for name, metric in row.metrics.items()},
+        "metric_filings": {name: metric.sources() for name, metric in row.metrics.items()},
         "comparisons": {
-            "yoy": _compare(row, quarters.get((row.year - 1, row.number)), yoy=True, eps_proof=eps_proof),
-            "qoq": _compare(row, quarters.get(_prior_number(row.year, row.number)), yoy=False, eps_proof=eps_proof),
+            "yoy": _compare(row, quarters.get((row.year - 1, row.number)), yoy=True, eps_proof=eps_proof, cik=cik),
+            "qoq": _compare(row, quarters.get(_prior_number(row.year, row.number)), yoy=False, eps_proof=eps_proof, cik=cik),
         },
     } for row in shown]
     contiguous = all(_prior_number(new.year, new.number) == (old.year, old.number) for new, old in zip(shown, shown[1:]))
@@ -568,11 +636,31 @@ def _archived_periodic_eps(snapshot: Mapping[str, Any] | None, history: Mapping[
     return ({"cik": history["cik"], "facts": recovered},) if recovered else ()
 
 
+def _archived_cost_facts(snapshot: Mapping[str, Any] | None, history: Mapping[str, Any]) -> tuple[Mapping, ...]:
+    cik = history.get("cik")
+    if not snapshot or snapshot.get("cik") != cik or (cost := _COST_BY_CIK.get(cik)) is None:
+        return ()
+    records = _map(_map(snapshot.get("facts")).get("facts"))
+    recovered: dict[str, Any] = {}
+    for concept in (_COST_COMPONENTS if cost in _COST_COMPONENTS else (cost,)):
+        namespace, tag = concept.split(":", 1)
+        if units := _map(_map(records.get(namespace)).get(tag)):
+            recovered.setdefault(namespace, {})[tag] = units
+    # Normalization still requires the matching live SEC filing accession,
+    # exact quarter context, and date-aware acceptance evidence for each leg.
+    return ({"cik": cik, "facts": recovered},) if recovered else ()
+
+
 def _latest_quarter_has_missing_metrics(result: Mapping[str, Any]) -> bool:
     if not result["quarters"]:
         return False
     quarter = result["quarters"][0]
     return quarter["filing"]["form"] in _QUARTERLY_FORMS and any(quarter["metrics"].get(name) is None for name in _REQUIRED)
+
+
+def _latest_quarter_needs_inline_cost(result: Mapping[str, Any]) -> bool:
+    return (_COST_BY_CIK.get(result.get("cik")) in (*_COST_COMPONENTS, _QNT_COST) and bool(result["quarters"])
+            and result["quarters"][0]["metrics"]["gross_profit"] is None)
 
 
 def _recovered_core_metrics(current: Mapping[str, Any], recovered: Mapping[str, Any]) -> bool:
@@ -597,7 +685,7 @@ def _recover_newer_periodic_facts(
 
     cik = current["cik"]
     end = _latest_quarter_end(current)
-    missing_latest = _latest_quarter_has_missing_metrics(current)
+    missing_latest = _latest_quarter_has_missing_metrics(current) or _latest_quarter_needs_inline_cost(current)
     by_period = {}
     for filing in _filings(source.get("filings"), cik, cutoff).values():
         previous = by_period.get(filing.end)
@@ -648,13 +736,19 @@ def load_quarterly_earnings(
             if archived := _archived_periodic_eps(snapshot, latest):
                 inline_facts += archived
                 latest = normalize_quarterly_earnings(code, source, as_of=cutoff, inline_facts=inline_facts)
+        if latest.get("cik") in _COST_BY_CIK and any(quarter["metrics"]["gross_profit"] is None for quarter in latest["quarters"]):
+            snapshot = snapshot or _verified_snapshot(code, source, now)
+            if archived := _archived_cost_facts(snapshot, latest):
+                inline_facts += archived
+                latest = normalize_quarterly_earnings(code, source, as_of=cutoff, inline_facts=inline_facts)
     except Exception as exc:
         logger.warning("Quarterly SEC evidence unavailable for %s (%s)", code, type(exc).__name__)
         source = {}
         latest = _empty(code, cutoff, "source_unavailable")
     if source.get("reason") in {"issuer_mismatch", "unsupported_asset", "symbol_not_found", "fund_not_applicable"}:
         return latest
-    if source.get("source_quality") == "fresh" and (latest["newer_periodic_filing"] or _latest_quarter_has_missing_metrics(latest)):
+    if source.get("source_quality") == "fresh" and (latest["newer_periodic_filing"] or _latest_quarter_has_missing_metrics(latest)
+                                                  or _latest_quarter_needs_inline_cost(latest)):
         try:
             latest = _recover_newer_periodic_facts(code, source, latest, cutoff=cutoff, db_manager=db_manager,
                                                    inline_facts=inline_facts)

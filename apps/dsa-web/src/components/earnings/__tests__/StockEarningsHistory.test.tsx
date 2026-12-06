@@ -500,6 +500,37 @@ describe('Stock earnings history', () => {
     expect(table.getByRole('rowheader', { name: '归属于公司股东的净利润／亏损' })).toBeVisible();
   });
 
+  it('shows adjacent reported EPS and quarter-specific metric evidence without inventing a sequential rate', async () => {
+    const earlierEpsFiling = { ...second.filing, url: 'https://www.sec.gov/Archives/edgar/data/1/2/earlier-eps.htm' };
+    const latestEpsFiling = { ...first.filing, url: 'https://www.sec.gov/Archives/edgar/data/1/1/latest-eps.htm' };
+    historyClient.mockResolvedValue(current({ quarters: [
+      { ...first, accountingBasis: 'us_gaap', metricFilings: { dilutedEps: [latestEpsFiling] } },
+      { ...second, accountingBasis: 'us_gaap', metrics: { ...second.metrics, dilutedEps: 1.5 }, metricFilings: { dilutedEps: [earlierEpsFiling] } },
+    ] }));
+    open();
+    fireEvent.click(await screen.findByRole('radio', { name: '稀释 EPS' }));
+    const company = screen.getByTestId('stock-earnings-company-comparison');
+    const previous = within(company.querySelector<HTMLElement>('[data-company-period="qoq"]')!);
+    expect(previous.getByText('上季披露 EPS')).toBeVisible();
+    expect(previous.getByText('US$1.50')).toBeVisible();
+    expect(previous.getByRole('link', { name: /上季披露原文/ })).toHaveAttribute('href', earlierEpsFiling.url);
+    expect(previous.queryByText(/%/)).not.toBeInTheDocument();
+
+    for (const [mode, id] of [
+      ['分析师预期 vs 实际', 'stock-earnings-expectations-detail'],
+      ['公司指引 vs 实际', 'stock-earnings-guidance-detail'],
+    ] as const) {
+      fireEvent.click(screen.getByRole('radio', { name: mode }));
+      const chart = within(screen.getByRole('group', { name: '选择财季' }));
+      const [older, latest] = chart.getAllByRole('button');
+      fireEvent.mouseMove(latest);
+      const readout = within(screen.getByTestId(id));
+      expect(readout.getByRole('link', { name: /查看公司披露原文/ })).toHaveAttribute('href', latestEpsFiling.url);
+      fireEvent.mouseMove(older);
+      expect(readout.getByRole('link', { name: /查看公司披露原文/ })).toHaveAttribute('href', earlierEpsFiling.url);
+    }
+  });
+
   it.each([
     ['fund_not_applicable', '此标的是 ETF 或基金。适用的是基金定期披露，暂无单家公司财报与电话会。'],
     ['unsupported_symbol', '暂无法核实此代码对应的上市发行人，无法关联公司财报。'],

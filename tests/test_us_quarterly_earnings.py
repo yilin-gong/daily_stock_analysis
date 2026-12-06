@@ -21,11 +21,12 @@ def _source():
 
 
 def _filing(source, end, accepted, form="10-Q", items=None, *, filed=None):
-    accession = f"{CIK}-{accepted[2:4]}-{len(source['filings']) + 1:06d}"
+    cik = source["cik"]
+    accession = f"{cik}-{accepted[2:4]}-{len(source['filings']) + 1:06d}"
     record = {
         "accession": accession, "form": form, "filed": filed or accepted[:10], "accepted_at": accepted,
         "report_date": end, "items": items,
-        "url": f"https://www.sec.gov/Archives/edgar/data/320193/{accession.replace('-', '')}/filing.htm",
+        "url": f"https://www.sec.gov/Archives/edgar/data/{int(cik)}/{accession.replace('-', '')}/filing.htm",
     }
     source["filings"].append(record)
     return record
@@ -49,6 +50,64 @@ def _core(source, filing, start, year, quarter, revenue, income, eps=None):
 
 def _normalize(source, as_of=LATE):
     return normalize_quarterly_earnings("AAPL", source, as_of=as_of)
+
+
+def test_gross_cost_uses_the_same_quarter_filing_and_currency_and_prefers_reported():
+    source = {"symbol": "GOOGL", "cik": "0001652044", "filings": [], "facts": {"cik": 1652044, "facts": {}}}
+    original = _filing(source, "2025-06-30", "2025-08-01T20:00:00Z")
+    _core(source, original, "2025-04-01", 2025, "Q2", 100, 21, 2.1)
+    _fact(source, original, "CostOfRevenue", "2025-01-01", 120, 2025, "Q2")
+    _fact(source, original, "CostOfRevenue", "2025-04-01", 50, 2025, "Q2", unit="CAD")
+    amended = _filing(source, "2025-06-30", "2025-08-02T20:00:00Z", "10-Q/A")
+    _fact(source, amended, "CostOfRevenue", "2025-04-01", 42, 2025, "Q2")
+    assert _normalize(source)["quarters"][0]["metrics"]["gross_profit"] is None
+
+    _fact(source, original, "CostOfRevenue", "2025-04-01", 45, 2025, "Q2")
+    row, = _normalize(source)["quarters"]
+    assert row["metrics"]["gross_profit"] == 55
+    assert row["metrics"]["gross_margin_pct"] == pytest.approx(55)
+    assert row["metric_methods"]["gross_profit"] == "revenue_less_cost"
+    assert row["metric_filings"]["gross_profit"][0]["accession"] == original["accession"]
+
+    _fact(source, original, "GrossProfit", "2025-04-01", 54, 2025, "Q2")
+    assert _normalize(source)["quarters"][0]["metric_methods"]["gross_profit"] == "reported"
+    assert _normalize(source)["quarters"][0]["metrics"]["gross_profit"] == 54
+
+
+def test_q4_cost_and_sales_use_matching_full_year_and_nine_month_inputs():
+    source = {"symbol": "GOOGL", "cik": "0001652044", "filings": [], "facts": {"cik": 1652044, "facts": {}}}
+    ytd = _filing(source, "2025-09-30", "2025-10-30T20:00:00Z")
+    annual = _filing(source, "2025-12-31", "2026-02-01T20:00:00Z", "10-K")
+    for filing, focus, revenue, cost in ((ytd, "Q3", 240, 150), (annual, "FY", 400, 270)):
+        _fact(source, filing, "Revenues", "2025-01-01", revenue, 2025, focus)
+        _fact(source, filing, "CostOfRevenue", "2025-01-01", cost, 2025, focus)
+    quarter = _normalize(source)["quarters"][0]
+    assert quarter["metrics"]["revenue"] == 160
+    assert quarter["metrics"]["gross_profit"] == 40 and quarter["metrics"]["gross_margin_pct"] == 25
+    assert [filing["accession"] for filing in quarter["metric_filings"]["gross_profit"]] == [annual["accession"], ytd["accession"]]
+
+
+def test_product_only_unitedhealth_cost_does_not_establish_insurer_gross_profit():
+    source = {"symbol": "UNH", "cik": "0000731766", "filings": [], "facts": {"cik": 731766, "facts": {}}}
+    filing = _filing(source, "2025-09-30", "2025-10-30T20:00:00Z")
+    _core(source, filing, "2025-07-01", 2025, "Q3", 100, 21, 2.1)
+    _fact(source, filing, "CostOfGoodsAndServicesSold", "2025-07-01", 14, 2025, "Q3")
+    row, = _normalize(source)["quarters"]
+    assert row["metrics"]["gross_profit"] is None and row["metrics"]["gross_margin_pct"] is None
+
+
+def test_quantinuum_original_group_results_keep_net_income_across_scope_transition():
+    from src.services.us_quarterly_earnings import _verified_snapshot
+
+    snapshot = _verified_snapshot("QNT", {}, datetime.now(timezone.utc))
+    result = normalize_quarterly_earnings("QNT", snapshot, as_of=LATE)
+    current, previous = result["quarters"]
+    assert current["metrics"]["net_income"] == -117_851_000
+    assert previous["metrics"]["net_income"] == -596_520_000
+    assert "net_income" not in current["comparisons"]["qoq"]
+    assert current["metrics"]["gross_profit"] == 5_856_000
+    assert previous["metrics"]["gross_profit"] == -2_314_000
+    assert "before separately reported acquired-intangible amortization" in current["metric_filings"]["gross_profit"][0]["source_label"]
 
 
 def test_original_acceptance_blocks_lookahead_and_amendments_keep_exact_filing_links():

@@ -4,6 +4,7 @@ import type { ReportLanguage } from '../../types/analysis';
 import { hourTimestamp, NEW_YORK } from '../../utils/stockTechnicalTime';
 import { analystEstimateFor, formatEarningsSurprisePercent, matchesEarningsEstimate } from './quarterlyExpectationFormat';
 import { EXPECTATION_TEXT } from './quarterlyExpectationText';
+import { reportedMetricSources } from './stockEarningsSources';
 import { STOCK_EARNINGS_TEXT } from './stockEarningsText';
 
 type Outcome = EarningsExpectation['outcome'] | 'missing';
@@ -23,11 +24,32 @@ export function ExpectationMark({ outcome }: { outcome: Outcome }) {
   </span>;
 }
 
+function ReportedMetricLinks({ quarter, metric, language }: Omit<DetailProps, 'id'>) {
+  const financialMetric = metric === 'eps' ? 'dilutedEps' : 'revenue';
+  if (!Number.isFinite(quarter.metrics[financialMetric])) return null;
+  const sources = reportedMetricSources(quarter, financialMetric);
+  return sources.size ? <div data-reported-metric-sources={financialMetric} className="flex flex-wrap gap-x-2 text-[11px] text-secondary-text">
+    {[...sources].map(([url, label]) => <a key={url} href={url} target="_blank" rel="noopener noreferrer"
+      className="inline-flex min-h-8 items-center gap-1 break-words text-primary underline underline-offset-2 focus-visible:outline-2">
+      {EXPECTATION_TEXT[language].reportedSource}{label ? ` · ${label}` : ''}<ExternalLink size={12} aria-hidden="true" />
+    </a>)}
+  </div> : null;
+}
+
 export function QuarterlyExpectationDetails({ id, quarter, metric, language }: DetailProps) {
   const copy = EXPECTATION_TEXT[language];
   const financial = STOCK_EARNINGS_TEXT[language];
   const observedAt = new Intl.DateTimeFormat(financial.locale, { dateStyle: 'medium', timeStyle: 'short', timeZone: NEW_YORK });
-  const hasComparison = Boolean(quarter.expectations?.[metric]);
+  const point = quarter.expectations?.[metric];
+  const estimate = analystEstimateFor(quarter, metric);
+  const sameEstimate = point && estimate && matchesEarningsEstimate(estimate, point);
+  const companyActual = quarter.metrics[metric === 'eps' ? 'dilutedEps' : 'revenue'];
+  const companyCurrency = /^[A-Z]{3}$/.test(quarter.currency ?? '') ? quarter.currency : null;
+  const number = (value: number, signed: boolean, currency: string | null) => new Intl.NumberFormat(financial.locale, {
+    ...(currency ? { style: 'currency', currency } : {}), notation: metric === 'revenue' ? 'compact' : 'standard',
+    maximumFractionDigits: metric === 'eps' ? 4 : 3, signDisplay: signed ? 'exceptZero' : 'auto',
+  }).format(value);
+  const surprise = point && point.estimate !== 0 ? formatEarningsSurprisePercent(point.surprisePct, financial.locale) : null;
   const sourceDetails = (source: EarningsAnalystEstimate, perShare: boolean) => {
     const verifiedAt = hourTimestamp(source.knownBy);
     return <div className="flex flex-wrap items-center gap-x-2 text-[11px] leading-snug text-secondary-text">
@@ -48,21 +70,7 @@ export function QuarterlyExpectationDetails({ id, quarter, metric, language }: D
         {copy.title} · {financial.fiscal(quarter.fiscalYear, quarter.fiscalQuarter)}{' '}
         <time dateTime={quarter.periodEnd} className="text-xs font-normal text-secondary-text">{quarter.periodEnd}</time>
       </h4>
-      {[metric].map((metric) => {
-        const point = quarter.expectations?.[metric];
-        const estimate = analystEstimateFor(quarter, metric);
-        const sameEstimate = point && estimate && matchesEarningsEstimate(estimate, point);
-        const outcome = point?.outcome ?? 'missing';
-        const companyActual = quarter.metrics[metric === 'eps' ? 'dilutedEps' : 'revenue'];
-        const companyCurrency = /^[A-Z]{3}$/.test(quarter.currency ?? '') ? quarter.currency : null;
-        const number = (value: number, signed: boolean, currency: string | null) => new Intl.NumberFormat(financial.locale, {
-          ...(currency ? { style: 'currency', currency } : {}), notation: metric === 'revenue' ? 'compact' : 'standard',
-          maximumFractionDigits: metric === 'eps' ? 4 : 3, signDisplay: signed ? 'exceptZero' : 'auto',
-        }).format(value);
-        const surprise = point && point.estimate !== 0
-          ? formatEarningsSurprisePercent(point.surprisePct, financial.locale)
-          : null;
-        return <div key={metric} data-expectation-detail-metric={metric} className="min-w-0 rounded-md bg-secondary/35 px-2 py-1.5 text-xs">
+        <div data-expectation-detail-metric={metric} className="min-w-0 rounded-md bg-secondary/35 px-2 py-1.5 text-xs">
           <strong className="font-semibold text-foreground">{copy.metrics[metric]}</strong>
           <dl className="my-1 grid grid-cols-2 gap-1 tabular-nums">
             <div className="min-w-0" data-earnings-detail-series="actual">
@@ -79,12 +87,13 @@ export function QuarterlyExpectationDetails({ id, quarter, metric, language }: D
               </dd>
             </div>
           </dl>
+          <ReportedMetricLinks quarter={quarter} metric={metric} language={language} />
           {estimate ? sourceDetails(estimate, metric === 'eps') : null}
-          {estimate && !sameEstimate ? <p className="text-secondary-text">{copy.noComparableActual}</p> : null}
+          {estimate && !sameEstimate ? <p className="text-secondary-text">{point ? copy.separateComparison : copy.noComparableActual}</p> : null}
           {point ? <div data-earnings-comparison className="mt-1 border-t border-subtle pt-1">
             <div className="flex flex-wrap items-center gap-1.5">
               <span className="text-secondary-text">{copy.pairedResult}</span>
-              <ExpectationMark outcome={outcome} /><span className="font-medium text-foreground">{copy.outcomes[outcome]}</span>
+              <ExpectationMark outcome={point.outcome} /><span className="font-medium text-foreground">{copy.outcomes[point.outcome]}</span>
               {surprise ? <span className="font-semibold tabular-nums text-foreground">{surprise}</span> : null}
             </div>
             <dl className={`my-1 grid gap-1 tabular-nums ${sameEstimate ? 'grid-cols-2' : 'grid-cols-3'}`}>
@@ -102,9 +111,8 @@ export function QuarterlyExpectationDetails({ id, quarter, metric, language }: D
               {copy.companySource}<ExternalLink size={12} aria-hidden="true" />
             </a> : null}
           </div> : !estimate ? <p className="text-secondary-text">{copy.outcomes.missing}</p> : null}
-        </div>;
-      })}
-      {hasComparison ? <p className="text-[11px] leading-relaxed text-secondary-text">{copy.help}</p> : null}
+        </div>
+      {point ? <p className="text-[11px] leading-relaxed text-secondary-text">{copy.help}</p> : null}
     </section>
   );
 }
@@ -134,15 +142,20 @@ export function QuarterlyEarningsGuidanceDetails({ id, quarter, metric, language
     <dl className="grid grid-cols-2 gap-x-2 gap-y-1 text-secondary-text sm:grid-cols-3">
       <div className="min-w-0"><dt>{copy.companyActual}</dt><dd className="font-semibold text-foreground [overflow-wrap:anywhere]">
         {typeof actual === 'number' && Number.isFinite(actual) ? amount(actual, quarter.currency) : copy.companyActualMissing(copy.metrics[metric])}
-      </dd></div>
+      </dd>{quarter.accountingBasis && Number.isFinite(actual) ? <dd className="text-[11px] text-secondary-text">
+        {financial.accounting[quarter.accountingBasis]}
+      </dd> : null}</div>
       <div className="min-w-0"><dt>{copy.guidance}</dt><dd className="font-semibold text-foreground [overflow-wrap:anywhere]">{bounds}</dd></div>
       {target ? <div className="min-w-0"><dt>{copy.actual}</dt><dd className="font-semibold text-foreground [overflow-wrap:anywhere]">
         {compareActual !== null ? amount(compareActual, target.currency) : copy.guidanceNoResult}
       </dd></div> : null}
     </dl>
+    <ReportedMetricLinks quarter={quarter} metric={metric} language={language} />
     {target ? <div className="flex flex-wrap items-center gap-x-2 text-[11px] leading-snug text-secondary-text">
       <span>{copy.basis[target.basis]} · {target.currency}{metric === 'eps' ? ` · ${copy.perShare}` : ''}</span>
-      {compareActual !== null && target.outcome ? <strong className="font-semibold text-foreground">{copy.guidanceOutcomes[target.outcome]}</strong> : null}
+      {compareActual !== null ? <strong className="font-semibold text-foreground">
+        {target.outcome ? copy.guidanceOutcomes[target.outcome] : copy.guidanceNoVerdict}
+      </strong> : null}
       <a href={target.sourceUrl} target="_blank" rel="noopener noreferrer"
         className="inline-flex min-h-8 items-center gap-1 break-words text-primary underline underline-offset-2 focus-visible:outline-2">
         {target.sourceLabel}<ExternalLink size={12} aria-hidden="true" />

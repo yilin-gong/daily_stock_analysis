@@ -19,14 +19,16 @@ const TEXT = {
     quarterCount: (count: number) => `显示最近 ${count} 个已核实财季`,
     absent: '暂无可绘制的数据。', gap: '虚线标记财季不连续。',
     currency: (unit: string) => `仅绘制报告币种为 ${unit} 的金额。`,
-    unknownCurrency: '报告币种未核实', basis: '不同会计准则的值分开显示。', issuerLegend: '公司披露柱的虚线边框表示数值来自公司业绩公告。',
+    unknownCurrency: '报告币种未核实', basis: '主图按所选财季的会计口径绘制。其他口径的披露值可在对应财季查看。',
+    outsidePlot: '该值采用不同币种或会计口径，未画柱', issuerLegend: '公司披露柱的虚线边框表示数值来自公司业绩公告。',
   },
   en: {
     title: 'Quarterly trend', metric: 'Trend metric', dilutedEps: 'Diluted EPS', quarters: 'Select a fiscal quarter', noValue: 'No value',
     quarterCount: (count: number) => `Showing ${count} verified fiscal ${count === 1 ? 'quarter' : 'quarters'}`,
     absent: 'No verified values to plot.', gap: 'Dashed dividers mark breaks between fiscal quarters.',
     currency: (unit: string) => `Only amounts reported in ${unit} are plotted.`,
-    unknownCurrency: 'Reporting currency unverified', basis: 'Different accounting standards are plotted separately.',
+    unknownCurrency: 'Reporting currency unverified', basis: 'The plot uses the selected quarter’s accounting basis. Figures on other bases are available in their quarter details.',
+    outsidePlot: 'This value uses another currency or accounting basis and is unplotted',
     issuerLegend: 'Dashed outlines on company-reported bars mark figures from company earnings releases.',
   },
   ko: {
@@ -34,7 +36,8 @@ const TEXT = {
     quarterCount: (count: number) => `확인된 최근 ${count}개 회계 분기`,
     absent: '표시할 수 있는 확인된 값이 없습니다.', gap: '점선은 회계 분기가 이어지지 않는 구간입니다.',
     currency: (unit: string) => `${unit}(으)로 공시한 금액만 표시합니다.`,
-    unknownCurrency: '보고 통화 미확인', basis: '회계 기준이 다른 값은 따로 표시합니다.',
+    unknownCurrency: '보고 통화 미확인', basis: '선택한 분기의 회계 기준으로 그립니다. 다른 기준의 공시 수치는 해당 분기 상세에서 확인할 수 있습니다.',
+    outsidePlot: '통화나 회계 기준이 달라 막대를 표시하지 않습니다',
     issuerLegend: '기업 공시 막대의 점선 테두리는 기업 실적 발표문의 수치를 나타냅니다.',
   },
 } as const;
@@ -45,7 +48,7 @@ interface QuarterlyEarningsTrendProps {
   onSelectQuarter: (periodEnd: string) => void;
   language: ReportLanguage;
   estimatesPending?: boolean;
-  renderCompanyReadout?: (quarter: EarningsQuarter, metric: EarningsMetric, id: string) => ReactNode;
+  renderCompanyReadout?: (quarter: EarningsQuarter, metric: EarningsMetric, id: string, previous?: EarningsQuarter) => ReactNode;
 }
 
 function currencyOf(quarter: EarningsQuarter) {
@@ -165,6 +168,8 @@ export function QuarterlyEarningsTrend({ quarters, selectedPeriodEnd, onSelectQu
   const selected = ordered[selectedIndex];
   const inspected = (preview?.selection === selectedPeriodEnd ? ordered.find((quarter) => quarter.periodEnd === preview.periodEnd) : null)
     ?? selected ?? ordered.at(-1)!;
+  const previous = ordered[ordered.indexOf(inspected) - 1];
+  const adjacent = gapBefore(previous, inspected) ? undefined : previous;
   const prospectusRevenueLabel = metric === 'revenue'
     ? inspected.metricFilings?.revenue?.find((filing) => filing.form === '424B4')?.sourceLabel
     : null;
@@ -232,6 +237,15 @@ export function QuarterlyEarningsTrend({ quarters, selectedPeriodEnd, onSelectQu
   const { min, max, zero } = scale;
   const differentUnits = !percentage && points.some(({ raw, currency }) => raw !== null && currency !== chosenCurrency);
   const differentBasis = points.some(({ raw, basis }) => raw !== null && basis !== chosenBasis);
+  const coverage: { key: string; label: string; count: number }[] = [
+    { key: 'reported', label: expectations.coverageReported, count: points.filter(({ raw }) => raw !== null).length },
+  ];
+  if (comparing) {
+    coverage.push({ key: guidanceMetric ? 'guidance' : 'estimate', label: guidanceMetric ? expectations.guidance : expectations.estimate,
+      count: points.filter(({ estimate, guidance }) => Boolean(estimate ?? guidance)).length });
+    coverage.push({ key: 'paired', label: expectations.coveragePaired,
+      count: points.filter(({ matchedPair, guidance }) => Boolean(matchedPair) || typeof guidance?.actual === 'number').length });
+  }
   const describe = (raw: number | null, currency: string | null) => {
     if (raw === null) return copy.noValue;
     if (!percentage && !currency) return `${amount(raw, null)} · ${copy.unknownCurrency}`;
@@ -270,6 +284,11 @@ export function QuarterlyEarningsTrend({ quarters, selectedPeriodEnd, onSelectQu
           </label>)}
         </div>
       </fieldset>
+      <ul aria-label={expectations.coverage} data-testid="quarterly-trend-coverage" className="mt-2 flex flex-wrap gap-x-3 gap-y-0.5 text-xs text-secondary-text">
+        {coverage.map(({ key, label, count }) => <li key={key} data-coverage-kind={key}>
+          {label}{' '}<span className="font-medium tabular-nums text-foreground">{count}/{points.length}</span>
+        </li>)}
+      </ul>
       {comparing ? <ul aria-label={expectations.modes[mode]} className="mt-2 flex flex-wrap gap-x-3 gap-y-1 text-xs text-secondary-text">
         <li className="inline-flex items-center gap-1"><span aria-hidden="true" className="size-3 rounded-sm bg-primary" />{expectations.plotActual}</li>
         {guidanceMetric
@@ -310,10 +329,11 @@ export function QuarterlyEarningsTrend({ quarters, selectedPeriodEnd, onSelectQu
               : guidanceMetric ? ` · ${expectations.guidance}${guidance ? ` ${guideLabel(guidance)} · ${expectations.basis[guidance.basis]}` : ''} · ${guidanceVerdict}` : '';
             const actualCurrency = plottedCurrency && plottedCurrency !== chosenCurrency ? plottedCurrency : null;
             const alternateEstimateCurrency = estimate && estimate.currency !== chosenCurrency ? estimate.currency : null;
+            const excluded = !expectationMetric && value === null && plottedActual !== null;
             return (
               <button key={quarter.periodEnd} ref={(element) => { quarterButtons.current[index] = element; }}
                 type="button" tabIndex={isInspected ? 0 : -1} aria-pressed={isSelected} aria-controls={detailId}
-                aria-label={`${earnings.fiscal(quarter.fiscalYear, quarter.fiscalQuarter)} · ${quarter.periodEnd} · ${earnings.metrics[metric]} · ${actualPrefix} ${actualLabel}${comparisonLabel}`}
+                aria-label={`${earnings.fiscal(quarter.fiscalYear, quarter.fiscalQuarter)} · ${quarter.periodEnd} · ${earnings.metrics[metric]} · ${actualPrefix} ${actualLabel}${comparisonLabel}${excluded ? ` · ${copy.outsidePlot}` : ''}`}
                 onMouseMove={() => inspect(quarter.periodEnd)} onFocus={() => inspect(quarter.periodEnd)}
                 onKeyDown={(event) => moveFocus(event, index)}
                 onClick={() => { setPreview(null); onSelectQuarter(quarter.periodEnd); }}
@@ -370,7 +390,8 @@ export function QuarterlyEarningsTrend({ quarters, selectedPeriodEnd, onSelectQu
         {expectationMetric && (differentUnits || valuesByCurrency.size > 1) ? <span>{expectations.independentScaleHelp}</span> : null}
         {!expectationMetric && !percentage && chosenCurrency ? <span>{differentUnits ? copy.currency(chosenCurrency) : chosenCurrency}</span> : null}
         {differentBasis ? <span>{expectationMetric ? expectations.mixedReportingBasis : copy.basis}</span> : null}
-        {points.some(({ releaseSource, value, raw }) => releaseSource && (expectationMetric ? raw !== null : value !== null)) ? <span>{copy.issuerLegend}</span> : null}
+        {points.some(({ releaseSource, value, raw, actualKind }) => releaseSource && actualKind === 'reported'
+          && (expectationMetric ? raw !== null : value !== null)) ? <span>{copy.issuerLegend}</span> : null}
         {points.some(({ gap }) => gap) ? <span>{copy.gap}</span> : null}
         {!(expectationMetric ? points.some(({ plottedActual, estimate, guidance }) => plottedActual !== null || estimate || guidance) : values.length) ? <span>{copy.absent}</span> : null}
       </div>
@@ -390,9 +411,9 @@ export function QuarterlyEarningsTrend({ quarters, selectedPeriodEnd, onSelectQu
         : guidanceMetric ? <QuarterlyEarningsGuidanceDetails id={detailId} quarter={inspected} metric={guidanceMetric} language={language} />
           : <div id={detailId}>
             {mode !== 'reported' ? <p className="mt-1 text-[11px] text-secondary-text">
-              {mode === 'guidance' ? expectations.noGuidanceMetric(earnings.metrics[metric]) : expectations.noEstimateMetric}
+              {mode === 'guidance' ? expectations.noGuidanceMetric(earnings.metrics[metric]) : expectations.noEstimateMetric(earnings.metrics[metric])}
             </p> : null}
-            {renderCompanyReadout?.(inspected, metric, `${detailId}-company`)}
+            {renderCompanyReadout?.(inspected, metric, `${detailId}-company`, adjacent)}
           </div>}
     </section>
   );

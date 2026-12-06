@@ -199,3 +199,79 @@ def test_revenue_less_cost_provenance_and_net_income_scope_are_independent():
     assert older.metrics["gross_margin_pct"] == 70
     assert newer.comparisons.yoy["revenue"].change_pct == 100
     assert "net_income" not in newer.comparisons.yoy
+
+
+def test_release_comparative_enriches_fully_filed_values_with_its_source():
+    prev = release(revenue=100, net_income=12)
+    current = release(2027, 3, "2026-07-27", "2026-10-25", "2026-11-17", revenue=150, net_income=17)
+    prior = filing(prev)
+    prior["metric_scopes"] = {"net_income": "issuer_attributable"}
+    official = history(prior, filing(current))
+    source_original = deepcopy(official)
+    current["comparison_metrics"] = {prev["period_end"]: {"revenue": 100, "net_income": 10}}
+    quarter = merge(official, current)["quarters"][0]
+
+    assert official == source_original
+    assert quarter["metrics"]["net_income"] == 17
+    yoy = quarter["comparisons"]["yoy"]
+    assert yoy["net_income"]["previous"] == 10
+    assert yoy["net_income"]["original_previous"] == 12
+    assert yoy["net_income"]["comparison_source_url"] == current["source_url"]
+    assert yoy["revenue"]["comparison_source_url"] == current["source_url"]
+
+
+def test_nebius_restatement_remains_a_comparison_and_keeps_its_point_in_time():
+    from src.services.us_additional_issuer_results import _snapshot
+    from src.services.stock_earnings_history import merge_issuer_quarters
+
+    october = moment("2026-11-12T14:22:10Z")
+    accepted = moment("2026-11-12T14:22:11Z")
+    prior_context = dict(symbol="NBIS", cik="0001513845", source="sec_edgar", status="unavailable", quarters=[])
+    def load(cutoff):
+        filings = {"symbol": "NBIS", "items": _snapshot("NBIS", cutoff)}
+        return merge_issuer_quarters(prior_context, filings, symbol="NBIS", as_of=cutoff)["quarters"]
+
+    before = load(october)
+    assert before[0]["period_end"] == "2026-06-30"
+    rows = load(accepted)
+    latest, first = rows[0], next(q for q in rows if q["period_end"] == "2026-03-31")
+    assert latest["period_end"] == "2026-09-30"
+    yoy = latest["comparisons"]["yoy"]
+    assert yoy["net_income"]["delta"] == 82_100_000
+    assert yoy["net_income"]["change_pct"] is None
+    assert yoy["revenue"]["previous"] == 146_100_000
+    assert len(yoy) == 6
+    sequential = latest["comparisons"]["qoq"]["revenue"]
+    assert sequential["previous"] == 582_300_000
+    assert sequential["current"] == 980_800_000
+    assert round(sequential["change_pct"]) == 68
+    assert sequential["comparison_source_url"].endswith("tm2629571d1_ex99-2.htm")
+    assert "diluted_eps" not in latest["comparisons"]["qoq"]
+    for row in rows[:5]:
+        assert "revenue" in row["comparisons"]["qoq"]
+    # The company's Q2 2025 sequential claim used a later Toloka reporting basis.
+    assert "revenue" not in rows[5]["comparisons"]["qoq"]
+    assert first["comparisons"]["yoy"]["revenue"]["previous"] == 50_900_000
+    assert first["comparisons"]["yoy"]["revenue"]["original_previous"] == 55_300_000
+    assert next(row for row in rows if row["period_end"] == "2025-03-31")["metrics"]["revenue"] == 55_300_000
+
+
+def test_credo_preliminary_quarter_and_exact_eps_comparison_are_known_at_original_8k():
+    from src.services.us_issuer_quarter_releases import get_issuer_quarter_releases
+    code = "CRDO"
+    released = moment("2026-12-01T21:11:31Z")
+    ending = moment("2026-12-01T21:11:30Z")
+    earlier = get_issuer_quarter_releases(code, as_of=ending)
+    assert not earlier["items"]
+    latest = get_issuer_quarter_releases(code, as_of=released)
+    historical = release(2027, 1, "2026-05-03", "2026-08-01", "2026-09-01",
+                         revenue=479_003_000, net_income=129_425_000, gross_profit=309_080_000)
+    base = {**history(filing(historical, eps=.67)), "symbol": code, "cik": "0001807794"}
+    new = merge_issuer_quarters(base, latest, symbol=code, as_of=released)
+    quarter = EarningsHistoryResponse.model_validate(new).quarters[0]
+    assert quarter.period_end.isoformat() == "2026-10-31"
+    assert quarter.filing.url.endswith("credoq22027ex-991.htm") and quarter.filing.accepted_at == released
+    assert quarter.metrics["operating_cash_flow"] is None
+    eps = quarter.comparisons.qoq["diluted_eps"]
+    assert (eps.current, eps.previous) == (.8, .67)
+    assert eps.comparison_source_url == quarter.filing.url

@@ -241,7 +241,7 @@ describe('QuarterlyEarningsTrend', () => {
     expect(plot.querySelector('[data-chart-outcome="missing"]')).toHaveTextContent('No comparable result');
     expect(plot.querySelector('[data-chart-outcome="beat"]')).not.toBeInTheDocument();
     const detail = within(screen.getByTestId('stock-earnings-expectations-detail'));
-    expect(detail.getByText('No comparable result')).toBeVisible();
+    expect(detail.getByText(/The displayed estimate has no comparable actual/)).toBeVisible();
     expect(detail.getAllByRole('link', { name: 'MarketBeat' }).map((link) => link.getAttribute('href'))).toEqual([estimateUrl, source]);
     const paired = within(screen.getByTestId('stock-earnings-expectations-detail').querySelector<HTMLElement>('[data-earnings-comparison]')!);
     expect(paired.getByRole('link', { name: 'MarketBeat' })).toHaveAttribute('href', source);
@@ -317,11 +317,13 @@ describe('QuarterlyEarningsTrend', () => {
     const eps = screen.getByRole('radio', { name: 'Diluted EPS' });
     fireEvent.click(eps);
     const plot = screen.getByTestId('quarterly-trend-plot');
+    const coverage = within(screen.getByRole('list', { name: 'Selected metric coverage' }));
     const [prior, current] = within(screen.getByRole('group', { name: 'Select a fiscal quarter' })).getAllByRole('button');
     expect(views.getByRole('radio', { name: 'Company results' })).toBeChecked();
     expect(plot).toHaveAttribute('data-chart-view', 'reported');
     expect(current.querySelector('[data-earnings-series="actual"]')).toHaveAttribute('data-value', '0.22');
     expect(plot.querySelector('[data-chart-outcome], [data-guidance-outcome]')).not.toBeInTheDocument();
+    expect(coverage.getAllByRole('listitem').map((item) => item.textContent)).toEqual(['Company disclosures 2/2']);
 
     fireEvent.click(views.getByRole('radio', { name: 'Guidance vs actual' }));
     expect(eps).toBeChecked();
@@ -335,6 +337,9 @@ describe('QuarterlyEarningsTrend', () => {
     expect(prior.querySelector('[data-earnings-series="actual"]')).toHaveAttribute('data-value', '0.31');
     expect(prior.querySelector('[data-guidance-outcome="missing"]')).toHaveTextContent('No guidance');
     expect(plot.querySelector('[data-earnings-series="estimate"]')).not.toBeInTheDocument();
+    expect(coverage.getAllByRole('listitem').map((item) => item.textContent)).toEqual([
+      'Company disclosures 2/2', 'Company guidance 1/2', 'Comparable pairs 1/2',
+    ]);
     const guidanceDetail = within(screen.getByTestId('stock-earnings-guidance-detail'));
     expect(guidanceDetail.getByRole('link', { name: 'Company IR' })).toHaveAttribute('href', guidanceUrl);
     expect(guidanceDetail.getByRole('link', { name: 'Open source for actual' })).toHaveAttribute('href', reportedUrl);
@@ -345,5 +350,28 @@ describe('QuarterlyEarningsTrend', () => {
     expect(current.querySelector('[data-earnings-series="estimate"]')).toHaveAttribute('data-value', '0.45');
     expect(current.querySelector('[data-chart-outcome="beat"]')).toBeInTheDocument();
     expect(plot.querySelector('[data-earnings-series="guidance"]')).not.toBeInTheDocument();
+    expect(coverage.getAllByRole('listitem').map((item) => item.textContent)).toEqual([
+      'Company disclosures 2/2', 'Analyst estimate 1/2', 'Comparable pairs 1/2',
+    ]);
+  });
+
+  it('distinguishes missing disclosures, standalone estimates, and verified pairs for the active metric', () => {
+    const prior: EarningsQuarter = { ...earlier, metrics: { revenue: 100, dilutedEps: null },
+      analystEstimates: { eps: expectation({ estimate: 0, sourceLabel: 'Standalone estimate' }) } };
+    const recent: EarningsQuarter = { ...skipped, metrics: { revenue: 120, dilutedEps: 0 },
+      expectations: { eps: expectation({ actual: 0, estimate: -0.15, delta: 0.15 }) } };
+    render(<QuarterlyEarningsTrend quarters={[recent, prior]} selectedPeriodEnd={recent.periodEnd}
+      onSelectQuarter={vi.fn()} language="en" />);
+    const coverage = within(screen.getByRole('list', { name: 'Selected metric coverage' }));
+    expect(coverage.getByRole('listitem')).toHaveTextContent('Company disclosures 2/2');
+    fireEvent.click(screen.getByRole('radio', { name: 'Diluted EPS' }));
+    expect(coverage.getByRole('listitem')).toHaveTextContent('Company disclosures 1/2');
+    fireEvent.click(screen.getByRole('radio', { name: 'Analyst estimates vs actual' }));
+    expect(coverage.getAllByRole('listitem').map((item) => item.textContent)).toEqual([
+      'Company disclosures 1/2', 'Analyst estimate 2/2', 'Comparable pairs 1/2',
+    ]);
+    fireEvent.click(screen.getByRole('radio', { name: 'Gross profit' }));
+    expect(coverage.getByRole('listitem')).toHaveTextContent('Company disclosures 0/2');
+    expect(screen.getByText(/This view compares analyst estimates for quarterly revenue and EPS. Gross profit/)).toBeVisible();
   });
 });

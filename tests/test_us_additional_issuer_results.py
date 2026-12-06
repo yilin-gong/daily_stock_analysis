@@ -110,6 +110,7 @@ def test_verified_latest_snapshot_reports_stale_on_provider_failure(monkeypatch,
     oldest = foundries["items"][-1]
     assert oldest["period_end"] == "2023-12-31"
     assert (oldest["metrics"]["revenue"], oldest["metrics"]["diluted_eps"]) == (1_854_000_000, 0.5)
+    assert [row["metrics"]["operating_cash_flow"] for row in foundries["items"][-3:]] == [402_000_000, 488_000_000, 684_000_000]
 
 
 def test_ant_keeps_only_explicit_prospectus_revenue_and_original_acceptance(monkeypatch):
@@ -177,9 +178,10 @@ def test_existing_edgar_response_is_reused_even_if_unavailable(monkeypatch, tmp_
 
 def test_formats_of_previous_release_tables():
     period = date(2026, 9, 30)
-    gfs = html.fromstring(GFS_RELEASE.replace("Q3 2026", "Q3’26"))
+    gfs = html.fromstring(GFS_RELEASE.replace("Q3 2026", "Q3’26").replace("Cash from operating activities", "Cash from operations"))
     nbis = html.fromstring(NBIS_RELEASE.replace("Class A and Class B", "ClassA and ClassB"))
     assert additional._gfs_values(gfs, period)["diluted_eps"] == -0.49
+    assert additional._gfs_values(gfs, period)["operating_cash_flow"] == 341_000_000
     assert additional._nbis_values(nbis, period)["diluted_eps"] == -0.13
 
 

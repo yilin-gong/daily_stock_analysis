@@ -282,6 +282,9 @@ def _nok_reported_metrics(doc, year: int, quarter: int) -> tuple[dict, dict]:
         "eps for the period, diluted": "diluted_eps", "eps, diluted": "diluted_eps",
         "net cash from operating activities": "operating_cash_flow",
         "net cash generated from operating activities": "operating_cash_flow",
+        "net cash flows from operating activities": "operating_cash_flow",
+        "net cash flows from/(used in) operating activities": "operating_cash_flow",
+        "net cash flows (used in)/from operating activities": "operating_cash_flow",
     }
     this_period = f"Q{quarter}'{year % 100:02}"
     prior_period = f"Q{quarter}'{(year - 1) % 100:02}"
@@ -440,6 +443,9 @@ def _with_disclosures(row: dict, disclosures: dict, as_of: datetime) -> dict:
     disclosure = disclosures.get(row["period_end"])
     if not isinstance(disclosure, dict) or disclosure.get("currency") != row.get("currency"):
         return row
+    release_revenue = _number(disclosure.get("release_revenue"))
+    if release_revenue is not None and release_revenue != row["metrics"].get("revenue"):
+        return row
     evidence_props = ("source_url", "source_label", "published_date", "published_at", "known_by")
     try:
         evidence = {key: disclosure[key] for key in evidence_props}
@@ -452,7 +458,7 @@ def _with_disclosures(row: dict, disclosures: dict, as_of: datetime) -> dict:
     fields = {
         key: value for key, value in disclosure.get("metrics", {}).items()
         if key in ("diluted_eps", "operating_cash_flow", "gross_profit")
-        and key not in row["metrics"] and _number(value) is not None
+        and row["metrics"].get(key) is None and _number(value) is not None
     }
     if not fields:
         return row

@@ -20,7 +20,7 @@ _ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(_ROOT))
 
 from src.services import us_filing_source as sec  # noqa: E402
-from src.services.us_quarterly_earnings import _CONCEPTS, _has_results_item, normalize_quarterly_earnings  # noqa: E402
+from src.services.us_quarterly_earnings import _COST_BY_CIK, _CONCEPTS, _has_results_item, normalize_quarterly_earnings  # noqa: E402
 
 _FACTS_DAYS = 5 * 366 + 100  # Preserve the prior YTD leg at the beginning of the rolling window.
 _MAX_SYMBOLS = 120
@@ -66,7 +66,10 @@ def compact_snapshot(source: dict[str, Any], *, now: datetime) -> dict[str, Any]
         return None
     namespaces = _mapping(raw_facts.get("facts"))
     facts: dict[str, Any] = {}
-    for concept in {concept for choices in _CONCEPTS.values() for concept in choices}:
+    retained_concepts = {concept for choices in _CONCEPTS.values() for concept in choices}
+    if cost := _COST_BY_CIK.get(cik):
+        retained_concepts.add(cost)
+    for concept in retained_concepts:
         namespace, tag = concept.split(":", 1)
         unit_rows = _mapping(_mapping(_mapping(namespaces.get(namespace)).get(tag)).get("units"))
         retained = {}

@@ -20,12 +20,12 @@ logger = logging.getLogger(__name__)
 # Each adapter checks the company's own site or exact issuer filing before publishing a row.
 _ISSUER_CIK = {
     "AAPL": "0000320193", "NVDA": "0001045810", "ARM": "0001973239", "NOK": "0000924613",
-    "GFS": "0001709048", "NBIS": "0001513845", "ANT": "0002130357", "NEE": "0000753308",
+    "GFS": "0001709048", "NBIS": "0001513845", "ANT": "0002130357", "NEE": "0000753308", "CRDO": "0001807794",
 }
 
 
 def _releases(symbol, as_of, db_manager, filing_source):
-    if symbol in ("AAPL", "NVDA", "NEE"):
+    if symbol in ("AAPL", "NVDA", "NEE", "CRDO"):
         from src.services.us_issuer_quarter_releases import get_issuer_quarter_releases as fetch
     elif symbol in ("ARM", "NOK"):
         from src.services.us_foreign_issuer_results import get_us_foreign_issuer_results as fetch
@@ -156,13 +156,13 @@ def _compare_releases(row, prior, mode, affected, evidence, *, require_comparato
             or (mode == "yoy" and not 350 <= (end - older_end).days <= 380)):
         return
     for metric in affected:
-        if metric == "net_income" and _income_scope(row) != _income_scope(prior):
-            continue
         value, base = row["metrics"].get(metric), prior["metrics"].get(metric)
         if value is None or metric in row["comparisons"][mode]:
             continue
         comparison = evidence.get((prior["period_end"], metric))
-        if (base is None or metric == "diluted_eps" or require_comparator) and not comparison:
+        needs_proof = (base is None or metric == "diluted_eps" or require_comparator
+                       or (metric == "net_income" and _income_scope(row) != _income_scope(prior)))
+        if needs_proof and not comparison:
             continue
         original = base
         if comparison:
@@ -179,8 +179,10 @@ def _compare_releases(row, prior, mode, affected, evidence, *, require_comparato
         pct = _number(delta / base * 100) if base > 0 and not reversal and metric != "gross_margin_pct" else None
         row["comparisons"][mode][metric] = dict(previous=base, current=value, delta=delta, change_pct=pct,
                                                  turn=reversal, previous_period_end=prior["period_end"])
-        if base != original:
-            row["comparisons"][mode][metric].update(original_previous=original, comparison_source_url=source_url)
+        if comparison:
+            row["comparisons"][mode][metric]["comparison_source_url"] = source_url
+            if base != original:
+                row["comparisons"][mode][metric]["original_previous"] = original
 
 
 def _comparison_evidence(raw, release, displayed):
@@ -198,13 +200,33 @@ def _comparison_evidence(raw, release, displayed):
                     or displayed["metrics"].get(metric) != release["metrics"][metric]
                     or (metric == "net_income" and _income_scope(displayed) != _income_scope(release))):
                 continue
-            if release["metric_filings"][metric] == [release["filing"]]:
-                results[day, metric] = value, release["filing"]["url"]
+            proofs = release["metric_filings"][metric]
+            main = release["filing"]
+            if len(proofs) == 1 and all(proofs[0].get(key) == main.get(key) for key in ("url", "known_by")):
+                results[day, metric] = value, main["url"]
                 continue
             detail = (raw.get("metric_evidence") or {}).get(metric) or {}
             if (detail.get("comparison_metrics") or {}).get(day, {}).get(metric) == value:
                 results[day, metric] = value, release["metric_filings"][metric][0]["url"]
     return results
+
+
+def _sequential_revenue(raw, current, prior, cutoff):
+    proof = raw.get("sequential_revenue_evidence")
+    if not prior or not isinstance(proof, dict) or prior["period_end"] != proof.get("period_end"):
+        return None
+    if current["currency"] != prior["currency"] or current.get("accounting_basis") != prior.get("accounting_basis"):
+        return None
+    value, base = current["metrics"].get("revenue"), prior["metrics"].get("revenue")
+    growth = _number(proof.get("published_growth_pct"))
+    if (value is None or value != proof.get("current") or base is None or base <= 0
+            or base != proof.get("previous") or growth is None or abs((value - base) / base * 100 - growth) > 0.5):
+        return None
+    stamp, url = _instant(proof.get("known_by")), proof.get("source_url")
+    if (not stamp or stamp > cutoff or not _public_url(url)
+            or url.rsplit("/", 1)[0] != current["filing"]["url"].rsplit("/", 1)[0]):
+        return None
+    return base, url
 
 
 def merge_issuer_quarters(history, releases, *, symbol, as_of):
@@ -219,7 +241,7 @@ def merge_issuer_quarters(history, releases, *, symbol, as_of):
         quarter = _release_quarter(symbol, item, as_of)
         if quarter:
             candidates[_key(quarter)].append((quarter, item))
-    changed, comparisons = {}, {}
+    changed, comparisons, statements = {}, {}, {}
     for key, group in candidates.items():
         if len({q["period_end"] for q, _ in group}) != 1:
             continue
@@ -238,25 +260,36 @@ def merge_issuer_quarters(history, releases, *, symbol, as_of):
             added = set(quarter["metric_methods"])
             rows[key] = quarter
         comparisons[key] = _comparison_evidence(raw, quarter, rows[key])
+        if symbol == "NBIS" and raw.get("sequential_revenue_evidence"):
+            statements[key] = raw
         if added:
             changed[key] = added
     shown = sorted(rows.values(), key=lambda q: q["period_end"], reverse=True)
     if shown:
         latest_index = _quarter_index(*_key(shown[0]))
         shown = [row for row in shown if 0 <= latest_index - _quarter_index(*_key(row)) < _ROWS][:_ROWS]
-    if not any(_key(row) in changed for row in shown):
-        if releases.get("status") == "pending" or releases.get("reason") == "source_pending":
-            return {**history, "status": "partial" if shown else "pending", "reason": "source_pending"}
-        if not shown and releases.get("reason") == "no_standalone_issuer_quarters" and _public_url(releases.get("issuer_url")):
-            return {**history, "reason": releases["reason"], "issuer_url": releases["issuer_url"]}
-        return history
+    comparisons_added = False
     for row in shown:
         year, number = key = _key(row)
         for mode, prior_key in (("yoy", (year - 1, number)), ("qoq", _prior_number(year, number))):
-            affected = changed.get(key, set()) | changed.get(prior_key, set())
+            prior = rows.get(prior_key)
+            evidence = comparisons.get(key, {})
+            if mode == "qoq" and key in statements:
+                if revenue := _sequential_revenue(statements[key], row, prior, as_of):
+                    evidence[(prior["period_end"], "revenue")] = revenue
+            verified = {metric for period, metric in evidence if prior and period == prior["period_end"]}
+            affected = changed.get(key, set()) | changed.get(prior_key, set()) | verified
             if affected:
-                _compare_releases(row, rows.get(prior_key), mode, affected, comparisons.get(key, {}),
-                                  require_comparator=symbol in {"NOK", "NBIS"})
+                before = len(row["comparisons"][mode])
+                _compare_releases(row, prior, mode, affected, evidence, require_comparator=symbol in {"NOK", "NBIS"})
+                comparisons_added |= len(row["comparisons"][mode]) > before
+    if not any(_key(row) in changed for row in shown):
+        result = {**history, "quarters": shown} if comparisons_added else history
+        if releases.get("status") == "pending" or releases.get("reason") == "source_pending":
+            return {**result, "status": "partial" if shown else "pending", "reason": "source_pending"}
+        if not shown and releases.get("reason") == "no_standalone_issuer_quarters" and _public_url(releases.get("issuer_url")):
+            return {**result, "reason": releases["reason"], "issuer_url": releases["issuer_url"]}
+        return result
     contiguous = all(_prior_number(*_key(a)) == _key(b) for a, b in zip(shown, shown[1:]))
     coverage = "limited_quarter_coverage" if len(shown) < _ROWS or not contiguous else None
     if not coverage and any(q["metrics"].get(m) is None for q in shown for m in _REQUIRED):

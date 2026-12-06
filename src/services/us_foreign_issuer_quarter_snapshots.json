@@ -1,5 +1,5 @@
 {
-  "observed_at": "2026-12-06T05:02:01.950258+00:00",
+  "observed_at": "2026-12-06T05:52:20.507955+00:00",
   "issuers": {
     "ARM": [
       {
@@ -851,11 +851,13 @@
         "known_by": "2024-11-06T21:02:39+00:00",
         "comparison_metrics": {
           "2023-09-30": {
-            "diluted_eps": -0.11
+            "diluted_eps": -0.11,
+            "operating_cash_flow": 227000000
           }
         },
         "metrics": {
-          "diluted_eps": 0.1
+          "diluted_eps": 0.1,
+          "operating_cash_flow": 6000000
         },
         "release_revenue": 844000000
       },
@@ -868,11 +870,13 @@
         "known_by": "2024-07-31T20:01:34+00:00",
         "comparison_metrics": {
           "2023-06-30": {
-            "diluted_eps": 0.1
+            "diluted_eps": 0.1,
+            "operating_cash_flow": -114000000
           }
         },
         "metrics": {
-          "diluted_eps": 0.21
+          "diluted_eps": 0.21,
+          "operating_cash_flow": -290000000
         },
         "release_revenue": 939000000
       },
@@ -929,6 +933,216 @@
             "diluted_eps": 0.01,
             "gross_profit": 2085000000,
             "operating_cash_flow": 597000000
+          }
+        },
+        "release_revenue": 5154000000
+      },
+      "2026-06-30": {
+        "currency": "EUR",
+        "source_label": "Nokia Form 6-K",
+        "source_url": "https://www.sec.gov/Archives/edgar/data/924613/000110465926086081/tm2621179d1_6k.htm",
+        "published_date": "2026-07-23",
+        "published_at": "2026-07-23T11:50:42+00:00",
+        "known_by": "2026-07-23T11:50:42+00:00",
+        "release_revenue": 4815000000,
+        "metrics": {
+          "gross_profit": 2146000000,
+          "operating_cash_flow": -620000000
+        },
+        "comparison_metrics": {
+          "2025-06-30": {
+            "gross_profit": 1953000000,
+            "operating_cash_flow": 209000000
+          }
+        }
+      },
+      "2026-03-31": {
+        "currency": "EUR",
+        "source_label": "Nokia full interim financial report",
+        "source_url": "https://www.nokia.com/v3/assets/blte56b2b063d5f5560/blt5771263715ba5386/6ac8e55e94bd593867d8a096/nokia_results_2026_q1.pdf",
+        "published_date": "2026-04-23",
+        "published_at": null,
+        "known_by": "2026-04-23T21:00:00+00:00",
+        "release_revenue": 4497000000,
+        "metrics": {
+          "gross_profit": 1988000000,
+          "operating_cash_flow": 783000000
+        },
+        "comparison_metrics": {
+          "2025-03-31": {
+            "gross_profit": 1824000000,
+            "operating_cash_flow": 890000000
+          }
+        }
+      },
+      "2025-12-31": {
+        "currency": "EUR",
+        "source_label": "Nokia Form 6-K",
+        "source_url": "https://www.sec.gov/Archives/edgar/data/924613/000110465926007608/tm264427d1_6k.htm",
+        "published_date": "2026-01-29",
+        "published_at": "2026-01-29T11:04:43+00:00",
+        "known_by": "2026-01-29T11:04:43+00:00",
+        "release_revenue": 6125000000,
+        "metrics": {
+          "gross_profit": 2753000000,
+          "operating_cash_flow": 373000000
+        },
+        "comparison_metrics": {
+          "2024-12-31": {
+            "gross_profit": 2761000000,
+            "operating_cash_flow": 209000000
+          }
+        }
+      },
+      "2025-09-30": {
+        "currency": "EUR",
+        "source_label": "Nokia Form 6-K",
+        "source_url": "https://www.sec.gov/Archives/edgar/data/924613/000110465925101680/tm2529343d1_6k.htm",
+        "published_date": "2025-10-23",
+        "published_at": "2025-10-23T11:28:07+00:00",
+        "known_by": "2025-10-23T11:28:07+00:00",
+        "release_revenue": 4828000000,
+        "metrics": {
+          "gross_profit": 2110000000,
+          "operating_cash_flow": 597000000
+        },
+        "comparison_metrics": {
+          "2024-09-30": {
+            "gross_profit": 1957000000,
+            "operating_cash_flow": 728000000
+          }
+        }
+      },
+      "2025-06-30": {
+        "currency": "EUR",
+        "source_label": "Nokia Form 6-K",
+        "source_url": "https://www.sec.gov/Archives/edgar/data/924613/000110465925070159/tm2521634d1_6k.htm",
+        "published_date": "2025-07-24",
+        "published_at": "2025-07-24T10:02:31+00:00",
+        "known_by": "2025-07-24T10:02:31+00:00",
+        "release_revenue": 4546000000,
+        "metrics": {
+          "gross_profit": 1971000000,
+          "operating_cash_flow": 209000000
+        },
+        "comparison_metrics": {
+          "2024-06-30": {
+            "gross_profit": 1936000000,
+            "operating_cash_flow": 489000000
+          }
+        }
+      },
+      "2025-03-31": {
+        "currency": "EUR",
+        "source_label": "Nokia Form 6-K",
+        "source_url": "https://www.sec.gov/Archives/edgar/data/924613/000110465925038218/tm2513093d1_6k.htm",
+        "published_date": "2025-04-24",
+        "published_at": "2025-04-24T10:04:48+00:00",
+        "known_by": "2025-04-24T10:04:48+00:00",
+        "release_revenue": 4390000000,
+        "metrics": {
+          "gross_profit": 1824000000,
+          "operating_cash_flow": 890000000
+        },
+        "comparison_metrics": {
+          "2024-03-31": {
+            "gross_profit": 2210000000,
+            "operating_cash_flow": 1067000000
+          }
+        }
+      },
+      "2024-12-31": {
+        "currency": "EUR",
+        "source_label": "Nokia Form 6-K",
+        "source_url": "https://www.sec.gov/Archives/edgar/data/924613/000110465925007448/tm254922d1_6k.htm",
+        "published_date": "2025-01-30",
+        "published_at": "2025-01-30T15:02:17+00:00",
+        "known_by": "2025-01-30T15:02:17+00:00",
+        "release_revenue": 5983000000,
+        "metrics": {
+          "gross_profit": 2761000000,
+          "operating_cash_flow": 209000000
+        },
+        "comparison_metrics": {
+          "2023-12-31": {
+            "gross_profit": 2345000000,
+            "operating_cash_flow": 1870000000
+          }
+        }
+      },
+      "2024-09-30": {
+        "currency": "EUR",
+        "source_label": "Nokia full interim financial report",
+        "source_url": "https://www.nokia.com/v3/assets/blte56b2b063d5f5560/bltd63511aab2a8bf58/6ada00e0779e1b22d247d4ba/nokia_results_2024_q3.pdf",
+        "published_date": "2024-10-17",
+        "published_at": null,
+        "known_by": "2024-10-17T21:00:00+00:00",
+        "release_revenue": 4326000000,
+        "metrics": {
+          "gross_profit": 1957000000,
+          "operating_cash_flow": 728000000
+        },
+        "comparison_metrics": {
+          "2023-09-30": {
+            "gross_profit": 1892000000,
+            "operating_cash_flow": -303000000
+          }
+        }
+      },
+      "2024-06-30": {
+        "currency": "EUR",
+        "source_label": "Nokia Form 6-K",
+        "source_url": "https://www.sec.gov/Archives/edgar/data/924613/000110465924080645/tm2419758d1_6k.htm",
+        "published_date": "2024-07-18",
+        "published_at": "2024-07-18T10:02:53+00:00",
+        "known_by": "2024-07-18T10:02:53+00:00",
+        "release_revenue": 4466000000,
+        "metrics": {
+          "gross_profit": 1936000000,
+          "operating_cash_flow": 489000000
+        },
+        "comparison_metrics": {
+          "2023-06-30": {
+            "gross_profit": 2148000000,
+            "operating_cash_flow": -333000000
+          }
+        }
+      },
+      "2024-03-31": {
+        "currency": "EUR",
+        "source_label": "Nokia Form 6-K",
+        "source_url": "https://www.sec.gov/Archives/edgar/data/924613/000110465924048737/tm2412173d1_6k.htm",
+        "published_date": "2024-04-18",
+        "published_at": "2024-04-18T17:18:40+00:00",
+        "known_by": "2024-04-18T17:18:40+00:00",
+        "release_revenue": 4667000000,
+        "metrics": {
+          "gross_profit": 2235000000,
+          "operating_cash_flow": 1067000000
+        },
+        "comparison_metrics": {
+          "2023-03-31": {
+            "gross_profit": 2196000000,
+            "operating_cash_flow": 83000000
+          }
+        }
+      },
+      "2023-12-31": {
+        "currency": "EUR",
+        "source_label": "Nokia Form 6-K",
+        "source_url": "https://www.sec.gov/Archives/edgar/data/924613/000110465924006543/tm244123d1_6k.htm",
+        "published_date": "2024-01-25",
+        "published_at": "2024-01-25T15:43:34+00:00",
+        "known_by": "2024-01-25T15:43:34+00:00",
+        "release_revenue": 5707000000,
+        "metrics": {
+          "gross_profit": 2385000000,
+          "operating_cash_flow": 1870000000
+        },
+        "comparison_metrics": {
+          "2022-12-31": {
+            "gross_profit": 3187000000,
+            "operating_cash_flow": 567000000
           }
         }
       }

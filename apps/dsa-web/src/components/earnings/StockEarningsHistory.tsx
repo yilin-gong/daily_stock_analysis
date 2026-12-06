@@ -13,6 +13,7 @@ import { Button, Drawer } from '../common';
 import { getUsQuoteKey } from '../watchlist/watchlistRowState';
 import { QuarterlyEarningsTrend } from './QuarterlyEarningsTrend';
 import { EXPECTATION_TEXT } from './quarterlyExpectationText';
+import { disclosureUrl, reportedMetricSources, safeSource } from './stockEarningsSources';
 import { STOCK_EARNINGS_TEXT } from './stockEarningsText';
 
 type Copy = (typeof STOCK_EARNINGS_TEXT)[ReportLanguage];
@@ -25,17 +26,6 @@ const pendingHistory = (data: StockEarningsHistory) => data.status === 'pending'
 const recheckHistory = (data: StockEarningsHistory) => pendingHistory(data) || (data.reportId === null && data.expectationsPending === true);
 const pendingCall = (data: StockEarningsCall) => data.status === 'pending';
 
-function safeSource(url: string | null | undefined, sec = false): string | null {
-  try {
-    const link = new URL(url ?? '');
-    if (link.protocol !== 'https:' || link.username || link.password || link.port) return null;
-    if (sec && link.hostname !== 'www.sec.gov' && link.hostname !== 'sec.gov') return null;
-    return link.href;
-  } catch {
-    return null;
-  }
-}
-
 function scopeMatches(data: StockEarningsScope, { stockCode, reportId, reportCutoff }: Scope): boolean {
   const requested = getUsQuoteKey(stockCode);
   if (!requested || typeof data?.symbol !== 'string' || getUsQuoteKey(data.symbol) !== requested
@@ -47,12 +37,6 @@ function scopeMatches(data: StockEarningsScope, { stockCode, reportId, reportCut
 
 function validDate(day: string | null | undefined) {
   return Number.isFinite(sessionTimestamp(day));
-}
-
-function disclosureUrl(filing: EarningsFiling) {
-  const kind = filing.sourceKind ?? 'sec_filing';
-  if (kind === 'issuer_release') return safeSource(filing.url);
-  return kind === 'sec_filing' ? safeSource(filing.url, true) : null;
 }
 
 function knownBy(filing: EarningsFiling | undefined, cutoff: string | null, report: boolean) {
@@ -278,19 +262,19 @@ function calculationLabel(quarter: EarningsQuarter, metric: EarningsMetric, copy
   return copy.methods[method];
 }
 
-function CompanyChartReadout({ id, quarter, metric, language, isNebius }: {
-  id: string; quarter: EarningsQuarter; metric: EarningsMetric; language: ReportLanguage; isNebius: boolean;
+function CompanyChartReadout({ id, quarter, previous, metric, language, isNebius }: {
+  id: string; quarter: EarningsQuarter; previous?: EarningsQuarter; metric: EarningsMetric; language: ReportLanguage; isNebius: boolean;
 }) {
   const copy = STOCK_EARNINGS_TEXT[language];
   const guidance = EXPECTATION_TEXT[language];
   const value = quarter.metrics[metric];
   const calculation = calculationLabel(quarter, metric, copy, isNebius);
   const label = metricLabel(quarter, metric, copy);
-  const filings = quarter.metricFilings?.[metric] ?? [quarter.filing];
-  const sourceUrls = new Map(filings.flatMap((source) => {
-    const url = disclosureUrl(source);
-    return url ? [[url, source.sourceLabel || source.form] as const] : [];
-  }));
+  const sourceUrls = reportedMetricSources(quarter, metric);
+  const pastValue = previous?.metrics.dilutedEps;
+  const priorEps = metric === 'dilutedEps' && finite(value) && previous && finite(pastValue) && quarter.currency
+    && previous.currency === quarter.currency && quarter.accountingBasis && previous.accountingBasis === quarter.accountingBasis
+    ? { quarter: previous, value: pastValue, sources: reportedMetricSources(previous, metric) } : null;
   return <section id={id} aria-labelledby={`${id}-heading`} data-testid="stock-earnings-company-comparison" data-inspected-quarter={quarter.periodEnd}
     className="mt-2 min-w-0 rounded-lg border border-subtle px-2.5 py-2 text-xs">
     <h4 id={`${id}-heading`} className="text-sm font-semibold text-foreground">
@@ -304,10 +288,18 @@ function CompanyChartReadout({ id, quarter, metric, language, isNebius }: {
       </dd></div>
       {(['qoq', 'yoy'] as const).map((period) => {
         const change = comparisonFor(quarter, metric, period);
-        return <div key={period} className="min-w-0" data-company-period={period}><dt>{copy[period]}</dt>
+        const previousEps = !change && period === 'qoq' ? priorEps : null;
+        return <div key={period} className="min-w-0" data-company-period={period}><dt>{previousEps ? copy.priorReportedEps : copy[period]}</dt>
           <dd className="font-semibold text-foreground [overflow-wrap:anywhere]">
             {change ? <>{changeText(change, metric, quarter.currency, copy)}
               <ComparisonSourceNote change={change} metric={metric} currency={quarter.currency} copy={copy} />
+            </> : previousEps ? <>
+              {amount(previousEps.value, metric, quarter.currency, copy)}
+              <time className="block text-[11px] font-normal text-secondary-text" dateTime={previousEps.quarter.periodEnd}>{previousEps.quarter.periodEnd}</time>
+              {[...previousEps.sources].map(([url, label]) => <a key={url} href={url} target="_blank" rel="noopener noreferrer"
+                className="inline-flex min-h-8 items-center gap-1 text-[11px] font-normal text-primary underline underline-offset-2 focus-visible:outline-2">
+                {copy.priorDisclosures}{label ? ` · ${label}` : ''}<ExternalLink size={12} aria-hidden="true" />
+              </a>)}
             </> : copy.missing}
           </dd>
         </div>;
@@ -598,7 +590,8 @@ function EarningsContent({ scope, copy, language }: { scope: Scope; copy: Copy; 
     </div>
     <QuarterlyEarningsTrend quarters={quarters} selectedPeriodEnd={quarter.periodEnd} onSelectQuarter={changeQuarter} language={language}
       estimatesPending={!historical && data.expectationsPending === true}
-      renderCompanyReadout={(inspected, metric, id) => <CompanyChartReadout id={id} quarter={inspected} metric={metric} language={language} isNebius={isNebius} />} />
+      renderCompanyReadout={(inspected, metric, id, previous) => <CompanyChartReadout id={id} quarter={inspected} previous={previous}
+        metric={metric} language={language} isNebius={isNebius} />} />
     {announcements}
     {newerFiling}
     {preliminary ? <p className="text-xs leading-relaxed text-secondary-text">{copy.preliminaryNote}</p> : null}
