@@ -39,7 +39,13 @@ _DISABLE_REQUEST_PROXIES = {"http": None, "https": None}
 _DNS_GUARD_LOCK = threading.Lock()
 _AUTO_FETCH_MIN_INTERVAL_SECONDS = 60 * 60
 _MONITOR_INTERVAL = timedelta(minutes=15)
+_MONITOR_TRANSIENT_INTERVAL = timedelta(minutes=2)
 _MONITOR_POLL_SECONDS = 60
+_MONITOR_UNAVAILABLE = {
+    "wallstreetcn": "fetch failed: official WallstreetCN feed unavailable",
+    "unusual_whales": "fetch failed: official Unusual Whales profile timeline unavailable",
+}
+_MONITOR_RETRY_AFTER = re.compile(r"; provider retry after ([0-9]{1,7})s\)$")
 _WALLSTREETCN_TEMPLATE_SPECS = (
     ("us-stock", "华尔街见闻美股快讯", "us", "华尔街见闻官方美股快讯，仅保存公开标题、简短摘要和原文链接。"),
     ("global", "华尔街见闻全球快讯", "global", "华尔街见闻官方全球快讯，仅保存公开标题、简短摘要和原文链接。"),
@@ -140,6 +146,44 @@ class FeedEntry:
 
 def _utc_now() -> datetime:
     return datetime.now(timezone.utc).replace(tzinfo=None)
+
+
+def _monitor_failure(source_type: str, exc: Exception) -> IntelligenceServiceError:
+    message = _MONITOR_UNAVAILABLE[source_type]
+    status = getattr(exc, "status_code", None)
+    status = status if type(status) is int and 400 <= status <= 599 else None
+    reason = getattr(exc, "reason", None)
+    retry_after = getattr(exc, "retry_after_seconds", None)
+    if status == 429 or reason == "rate_limited":
+        classification = "rate limited"
+    elif status in {401, 403} or reason == "restricted":
+        classification = "access restricted"
+    elif (status in {404, 408, 425} or (status is not None and status >= 500)
+          or (status is None and reason in ("timeout", "network_error", "transport"))):
+        classification = "transient upstream error"
+    elif reason in ("invalid_response", "read_limit"):
+        classification = "invalid upstream response"
+    elif reason in ("unsupported", "invalid_request"):
+        classification = "unsupported request"
+    else:
+        classification = "upstream error"
+    status_text = f"; HTTP {status}" if status else ""
+    retry_text = f"; provider retry after {retry_after}s" if type(retry_after) is int and 0 < retry_after <= 9_999_999 else ""
+    return IntelligenceServiceError(f"{message} ({classification}{status_text}{retry_text})")
+
+
+def _monitor_interval(source: IntelligenceSource, *, scheduled: bool) -> timedelta:
+    interval = _MONITOR_INTERVAL if scheduled else timedelta()
+    if source.last_status != "failed" or not (error := source.last_error):
+        return interval
+    message = _MONITOR_UNAVAILABLE[source.source_type]
+    if scheduled and (error == message or error.startswith(f"{message} (transient upstream error")):
+        interval = _MONITOR_TRANSIENT_INTERVAL
+    if error.startswith((f"{message} (rate limited", f"{message} (access restricted")):
+        interval = max(interval, _MONITOR_INTERVAL)
+    if error.startswith(f"{message} (") and (delay := _MONITOR_RETRY_AFTER.search(error)):
+        interval = max(interval, timedelta(seconds=int(delay[1])))
+    return interval
 
 
 class IntelligenceService:
@@ -282,7 +326,7 @@ class IntelligenceService:
         monitored = source.source_type in _MONITORED_SOURCE_TYPES
         now = _utc_now() if monitored else datetime.now()
         if monitored and not dry_run and not self.repo.claim_monitored_fetch(
-            source.id, now=now, interval=_MONITOR_INTERVAL if respect_monitor_interval else timedelta(),
+            source, now=now, interval=_monitor_interval(source, scheduled=respect_monitor_interval),
         ):
             return {"ok": True, "source_id": source.id, "skipped": True, "reason": "not_due_or_in_flight", "saved_count": 0}
         try:
@@ -590,7 +634,7 @@ class IntelligenceService:
         try:
             records = fetch_wallstreetcn_news(channel, limit=limit)
         except WallstreetCNNewsError as exc:
-            raise IntelligenceServiceError("fetch failed: official WallstreetCN feed unavailable") from exc
+            raise _monitor_failure("wallstreetcn", exc) from exc
         return [FeedEntry(record.title, record.summary, record.url, fields["name"],
                           record.published_at.astimezone(timezone.utc).replace(tzinfo=None),
                           {"source": "wallstreetcn", "item_id": record.item_id, "channel": record.channel}) for record in records]
@@ -607,7 +651,7 @@ class IntelligenceService:
         try:
             records = fetch_unusual_whales_posts(limit=limit)
         except UnusualWhalesSocialError as exc:
-            raise IntelligenceServiceError("fetch failed: official Unusual Whales profile timeline unavailable") from exc
+            raise _monitor_failure("unusual_whales", exc) from exc
         return [FeedEntry(record.title, record.summary, record.url, fields["name"],
                           record.published_at.astimezone(timezone.utc).replace(tzinfo=None),
                           {"source": "unusual_whales", "post_id": record.post_id, "symbols": list(record.symbols)}) for record in records]

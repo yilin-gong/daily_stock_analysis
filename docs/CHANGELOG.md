@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 
 - [新功能] 首页市场快讯监控华尔街见闻美股与全球要闻，以及 FxTwitter 的 Unusual Whales 公开帖子。数据中心显示各源更新时间和读取状态，美股报告按标的引用已核验的原文。
+- [修复] 市场快讯遇到临时故障时自动重试，遵守来源的限流等待时间，并保留已收录内容和上次成功时间。
 
 - [新功能] 支持按需查看 Tradytics 美股期权流、做市商 Gamma 和场外成交价位。已配置的 Tradytics 也可补充历史财报共识和问股中的市场结构数据。
 

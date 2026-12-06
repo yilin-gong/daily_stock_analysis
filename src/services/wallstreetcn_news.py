@@ -6,6 +6,7 @@ import json
 import re
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 from html import unescape
 from time import monotonic
 from typing import Literal
@@ -16,6 +17,9 @@ import httpx
 _API = "https://api-one-wscn.awtmt.com/apiv1/content/lives"
 _CHANNELS = {"us-stock": "us-stock-channel", "global": "global-channel"}
 _MAX_ITEMS = 50
+_GLOBAL_PAGE_ITEMS = 20
+_RECOVERY_PAGE_ITEMS = 12
+_REQUEST_BUDGET = 8.0
 _MAX_BODY = 512 * 1024
 _EARLIEST = datetime(2000, 1, 1, tzinfo=timezone.utc)
 _TAGS = re.compile(r"</?[A-Za-z][^>]*>")
@@ -26,6 +30,21 @@ _HEADERS = {"Accept": "application/json", "Accept-Encoding": "identity",
 
 class WallstreetCNNewsError(ValueError):
     """The public feed is unavailable or returned an unexpected response."""
+
+    def __init__(self, message: str, *, reason: str = "invalid_response", status_code: int | None = None,
+                 retry_after_seconds: int | None = None):
+        super().__init__(message)
+        self.reason = reason
+        self.status_code = status_code
+        self.retry_after_seconds = retry_after_seconds
+
+    @property
+    def retryable(self) -> bool:
+        if self.retry_after_seconds is not None:
+            return False
+        status = self.status_code
+        return (self.reason in {"timeout", "network_error"} or status in {408, 425}
+                or (status is not None and 500 <= status <= 599))
 
 
 @dataclass(frozen=True)
@@ -83,29 +102,51 @@ def _item(raw: object, channel: Literal["us-stock", "global"], now: datetime) ->
     return WallstreetCNNewsItem(item_id, channel, title, "", url, published_at)
 
 
-def _download(channel: str, limit: int) -> dict:
-    deadline = monotonic() + 8
+def _retry_after(value: str | None) -> int | None:
+    if not value:
+        return None
+    value = value.strip()
+    if re.fullmatch(r"[0-9]{1,10}", value):
+        return min(int(value), 7 * 86400)
+    try:
+        stamp = parsedate_to_datetime(value)
+        seconds = (stamp - datetime.now(timezone.utc)).total_seconds()
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return min(max(0, int(seconds)), 7 * 86400)
+
+
+def _http_error(status: int, retry_after: str | None) -> WallstreetCNNewsError:
+    reason = {401: "restricted", 403: "restricted", 429: "rate_limited"}.get(status, "http_error")
+    return WallstreetCNNewsError(f"WallstreetCN public feed unavailable (HTTP {status})", reason=reason,
+                                 status_code=status, retry_after_seconds=_retry_after(retry_after))
+
+
+def _download(channel: str, limit: int, *, deadline: float, timeout: float) -> dict:
     params = {"channel": channel, "client": "pc", "limit": limit}
     try:
-        with httpx.stream("GET", _API, params=params, headers=_HEADERS, timeout=4.0, follow_redirects=False) as response:
+        with httpx.stream("GET", _API, params=params, headers=_HEADERS, timeout=timeout, follow_redirects=False) as response:
             if response.status_code != 200:
-                raise WallstreetCNNewsError("WallstreetCN public feed unavailable")
+                raise _http_error(response.status_code, response.headers.get("Retry-After"))
             length = response.headers.get("Content-Length")
             if length is not None and int(length) > _MAX_BODY:
                 raise WallstreetCNNewsError("WallstreetCN public feed exceeds size limit")
             content = bytearray()
             for chunk in response.iter_bytes(chunk_size=16_384):
-                if monotonic() >= deadline or len(content) + len(chunk) > _MAX_BODY:
+                if monotonic() >= deadline:
+                    raise WallstreetCNNewsError("WallstreetCN public feed exceeded its deadline", reason="timeout")
+                if len(content) + len(chunk) > _MAX_BODY:
                     raise WallstreetCNNewsError("WallstreetCN public feed exceeds read limit")
                 content.extend(chunk)
-            try:
-                document = json.loads(content)
-            except (ValueError, RecursionError):
-                raise WallstreetCNNewsError("Invalid WallstreetCN public feed") from None
+            document = json.loads(content)
     except WallstreetCNNewsError:
         raise
-    except (httpx.HTTPError, OSError, ValueError):
-        raise WallstreetCNNewsError("WallstreetCN public feed unavailable") from None
+    except httpx.TimeoutException:
+        raise WallstreetCNNewsError("WallstreetCN public feed timed out", reason="timeout") from None
+    except (httpx.TransportError, OSError):
+        raise WallstreetCNNewsError("WallstreetCN public feed network failure", reason="network_error") from None
+    except (httpx.HTTPError, ValueError, RecursionError):
+        raise WallstreetCNNewsError("Invalid WallstreetCN public feed") from None
     if not isinstance(document, dict):
         raise WallstreetCNNewsError("Invalid WallstreetCN public feed")
     return document
@@ -114,13 +155,21 @@ def _download(channel: str, limit: int) -> dict:
 def fetch_wallstreetcn_news(
     channel: Literal["us-stock", "global"], *, limit: int = 30, now: datetime | None = None,
 ) -> tuple[WallstreetCNNewsItem, ...]:
-    """Fetch one page for a named public channel, using only source publication times."""
+    """Fetch a bounded page of public headlines, with one smaller transient retry."""
     if not isinstance(channel, str) or channel not in _CHANNELS or type(limit) is not int or limit < 1:
-        raise WallstreetCNNewsError("Unsupported WallstreetCN public channel or limit")
+        raise WallstreetCNNewsError("Unsupported WallstreetCN public channel or limit", reason="unsupported")
     if now is not None and (not isinstance(now, datetime) or now.utcoffset() is None):
-        raise WallstreetCNNewsError("WallstreetCN observation time must include a timezone")
-    limit = min(limit, _MAX_ITEMS)
-    payload = _download(_CHANNELS[channel], limit)
+        raise WallstreetCNNewsError("WallstreetCN observation time must include a timezone", reason="unsupported")
+    limit = min(limit, _GLOBAL_PAGE_ITEMS if channel == "global" else _MAX_ITEMS)
+    provider_channel = _CHANNELS[channel]
+    deadline = monotonic() + _REQUEST_BUDGET
+    try:
+        payload = _download(provider_channel, limit, deadline=deadline, timeout=4.0)
+    except WallstreetCNNewsError as exc:
+        remaining = deadline - monotonic()
+        if not exc.retryable or remaining < 0.5:
+            raise
+        payload = _download(provider_channel, min(limit, _RECOVERY_PAGE_ITEMS), deadline=deadline, timeout=min(2.5, remaining))
     cutoff = now.astimezone(timezone.utc) if now is not None else datetime.now(timezone.utc)
     data = payload.get("data") if payload.get("code") == 20000 else None
     rows = data.get("items") if isinstance(data, dict) else None

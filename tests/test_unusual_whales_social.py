@@ -3,6 +3,7 @@
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 
+import httpx
 import pytest
 
 from src.services import unusual_whales_social as social
@@ -127,3 +128,59 @@ def test_fixed_public_transport_is_keyless_no_redirect_and_bounds_response(monke
     assert request[2]["params"] == {"count": 12}
     assert request[2]["follow_redirects"] is False
     assert "Authorization" not in request[2]["headers"] and "Cookie" not in request[2]["headers"]
+
+
+def _stream_responses(monkeypatch, *responses):
+    calls = []
+    expected = iter(responses)
+
+    @contextmanager
+    def stream(method, url, **kwargs):
+        calls.append((method, url, kwargs["params"]))
+        candidate = next(expected)
+        if isinstance(candidate, Exception):
+            raise candidate
+        yield candidate
+
+    monkeypatch.setattr(social.httpx, "stream", stream)
+    monkeypatch.setattr(social, "sleep", lambda duration: None)
+    return calls
+
+
+@pytest.mark.parametrize("first", [httpx.Response(404), httpx.Response(200, json={"code": 503}), httpx.ConnectError("fixture")])
+def test_same_documented_timeline_retries_once_after_transient_failure(monkeypatch, first):
+    success = httpx.Response(200, json={"code": 200, "results": [_row()]})
+    calls = _stream_responses(monkeypatch, first, success)
+    assert social.fetch_unusual_whales_posts(limit=50, now=NOW)[0].symbols == ("MSFT", "NVDA")
+    request = ("GET", social.UNUSUAL_WHALES_TIMELINE_URL, {"count": 50})
+    assert calls == [request, request]
+
+
+@pytest.mark.parametrize("status, delay", [(401, None), (403, None), (429, "120"), (503, "30")])
+def test_auth_rate_limit_and_explicit_backoffs_do_not_make_another_request(monkeypatch, status, delay):
+    headers = {"Retry-After": delay} if delay else {}
+    calls = _stream_responses(monkeypatch, httpx.Response(status, headers=headers, content=b"provider body"))
+    with pytest.raises(social.UnusualWhalesSocialError) as caught:
+        social.fetch_unusual_whales_posts(now=NOW)
+    assert caught.value.status_code == status and caught.value.reason == "http_status"
+    assert caught.value.retry_after_seconds == (int(delay) if delay else None)
+    assert "provider body" not in str(caught.value) and len(calls) == 1
+
+
+def test_retry_exhaustion_and_http_date_backoff_are_bounded(monkeypatch):
+    calls = _stream_responses(monkeypatch, httpx.Response(404), httpx.Response(502))
+    with pytest.raises(social.UnusualWhalesSocialError) as caught:
+        social.fetch_unusual_whales_posts(now=NOW)
+    assert caught.value.status_code == 502 and len(calls) == 2
+    assert social._retry_after("Sun, 06 Dec 2026 19:02:00 GMT", NOW) == 120
+    assert social._retry_after("86400", NOW) == 86400
+    assert social._retry_after("10000000", NOW) == 9_999_999
+    assert social._retry_after("invalid", NOW) is None
+
+
+def test_json_rate_limit_preserves_retry_header_without_repeating(monkeypatch):
+    response = httpx.Response(200, headers={"Retry-After": "900"}, json={"code": 429})
+    calls = _stream_responses(monkeypatch, response)
+    with pytest.raises(social.UnusualWhalesSocialError) as caught:
+        social.fetch_unusual_whales_posts(now=NOW)
+    assert caught.value.status_code == 429 and caught.value.retry_after_seconds == 900 and len(calls) == 1

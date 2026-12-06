@@ -98,9 +98,65 @@ def test_monitor_is_opt_in_and_preserves_previous_success_on_provider_error(moni
     assert service.refresh_due_monitored_sources() == {"fetched_count": 2, "saved_count": 0, "error_count": 1}
     failed, = service.list_sources(source_type="wallstreetcn", market="us")["items"]
     assert failed["last_status"] == "failed" and failed["last_fetched_at"] == old["last_fetched_at"]
-    assert failed["last_error"] == "fetch failed: official WallstreetCN feed unavailable"
+    assert failed["last_error"].startswith("fetch failed: official WallstreetCN feed unavailable (")
+    assert "provider debug details" not in failed["last_error"]
     assert service.list_items(source_type="wallstreetcn", market="us")["total"] == 1
     assert service.refresh_due_monitored_sources()["error_count"] == 0
+
+
+def test_previous_generic_outage_can_recover_on_the_shorter_deployed_interval(monitored):
+    service, clock, calls = monitored
+    service.refresh_due_monitored_sources()
+    source = service.repo.get_source_by_name("华尔街见闻全球快讯")
+    assert service.repo.claim_monitored_fetch(source, now=clock.now, interval=timedelta())
+    service.repo.finish_monitored_fetch(source.id, claimed_at=clock.now, now=clock.now,
+                                        error="fetch failed: official WallstreetCN feed unavailable")
+    clock.now += timedelta(minutes=2)
+    assert service.refresh_due_monitored_sources() == {"fetched_count": 1, "saved_count": 0, "error_count": 0}
+    assert calls == ["us-stock", "global", "unusual_whales", "global"]
+
+
+@pytest.mark.parametrize(("status", "reason", "retry_after", "wait"), [
+    (504, "http_error", None, 120),
+    (404, "http_status", None, 120),
+    (None, "transport", None, 120),
+    (403, "restricted", None, 900),
+    (429, "rate_limited", 30, 900),
+    (429, "rate_limited", 1800, 1800),
+    (503, "http_error", 600, 600),
+])
+def test_monitor_failure_rechecks_at_the_safe_provider_specific_interval(
+    monitored, monkeypatch, status, reason, retry_after, wait,
+):
+    service, clock, _ = monitored
+    service.refresh_due_monitored_sources()
+    source, = service.list_sources(source_type="unusual_whales", market="us")["items"]
+    original = unusual_whales_social.fetch_unusual_whales_posts
+
+    def down(**_):
+        error = unusual_whales_social.UnusualWhalesSocialError("upstream body or credential must not be exposed")
+        error.status_code, error.reason, error.retry_after_seconds = status, reason, retry_after
+        raise error
+
+    monkeypatch.setattr(unusual_whales_social, "fetch_unusual_whales_posts", down)
+    clock.now += timedelta(minutes=15)
+    with pytest.raises(intelligence.IntelligenceServiceError):
+        service.fetch_source(source["id"], respect_monitor_interval=True)
+    failed, = service.list_sources(source_type="unusual_whales", market="us")["items"]
+    assert failed["last_status"] == "failed" and failed["last_fetched_at"] == source["last_fetched_at"]
+    assert "credential" not in failed["last_error"]
+    if status is not None:
+        assert f"HTTP {status}" in failed["last_error"]
+    assert service.list_items(source_type="unusual_whales")["total"] == 1
+
+    monkeypatch.setattr(unusual_whales_social, "fetch_unusual_whales_posts", original)
+    clock.now += timedelta(seconds=wait - 1)
+    assert service.fetch_source(source["id"], respect_monitor_interval=True)["skipped"]
+    if retry_after or status in {401, 403, 429}:
+        assert service.fetch_source(source["id"])["skipped"]
+    clock.now += timedelta(seconds=1)
+    refreshed = service.fetch_source(source["id"], respect_monitor_interval=True)
+    assert refreshed["fetched_count"] == 1 and refreshed["saved_count"] == 0
 
 
 def test_manual_and_scheduled_fetch_coalesce_on_the_same_source_row(monitored, monkeypatch):

@@ -108,14 +108,16 @@ class IntelligenceRepository:
             row.updated_at = datetime.now()
             session.commit()
 
-    def claim_monitored_fetch(self, source_id: int, *, now: datetime, interval: timedelta) -> bool:
+    def claim_monitored_fetch(self, record: IntelligenceSource, *, now: datetime, interval: timedelta) -> bool:
         source = IntelligenceSource
         expired = and_(source.last_status == "fetching", source.updated_at <= now - timedelta(minutes=2))
         idle = or_(source.last_status.is_(None), source.last_status != "fetching", expired)
         due = or_(source.last_status.is_(None), source.updated_at <= now - interval, expired)
         with self.db.get_session() as session:
             claimed = session.execute(update(source).where(
-                source.id == source_id, source.source_type.in_(_MONITORED_SOURCE_TYPES), source.enabled.is_(True), idle, due,
+                source.id == record.id, source.source_type.in_(_MONITORED_SOURCE_TYPES), source.enabled.is_(True),
+                source.last_status == record.last_status, source.last_error == record.last_error,
+                source.updated_at == record.updated_at, idle, due,
             ).values(last_status="fetching", last_error=None, updated_at=now))
             session.commit()
             return claimed.rowcount == 1
