@@ -210,9 +210,87 @@ def test_nebius_original_quarter_summary_keeps_its_reported_revenue_only():
     assert additional._release("NBIS", document, date(2024, 6, 30), at, url) is None
 
 
+def test_nebius_reads_original_total_income_and_gross_inputs_without_eps():
+    document = html.fromstring("""
+      <h1>Nebius Group N.V. announces third quarter 2024 financial results</h1>
+      <p>Nebius Group N.V. (NASDAQ: NBIS) provides results for the quarter ended September 30, 2024.</p>
+      <p>Unaudited condensed consolidated statements of operations (in USD millions)</p>
+      """ + "<table><tr><td>Earlier presentation block</td></tr></table>" * 40 + """
+      <table><tr><th></th><th colspan="2">Three months ended September 30,</th>
+      <th colspan="2">Nine months ended September 30,</th></tr>
+      <tr><th></th><th>2023*</th><th>2024</th><th>2023*</th><th>2024</th></tr>
+      <tr><td>Revenues</td><td>5.0</td><td>43.3</td><td>14.2</td><td>79.6</td></tr>
+      <tr><td>Cost of revenues(1)</td><td>7.5</td><td>18.9</td><td>22.1</td><td>45.9</td></tr>
+      <tr><td>Net loss from continuing operations</td><td>(96.8)</td><td>(51.8)</td><td>(248.3)</td><td>(259.4)</td></tr>
+      <tr><td>Net income / (loss) attributable to Nebius Group N.V.</td>
+      <td>84.3</td><td>(94.2)</td><td>319.1</td><td>(508.2)</td></tr></table>
+      <p>(1) These balances exclude depreciation and amortization expenses, which are presented separately.</p>
+      <table><tr><th colSpan="2">Nine months ended September 30,</th><th colspan="2">Three months ended September 30,</th></tr>
+      <tr><th>2023</th><th>2024</th><th>2023</th><th>2024</th></tr>
+      <tr><td>Net cash used in operating activities</td><td>(100.0)</td><td>(200.0)</td><td>(20.0)</td><td>(41.0)</td></tr></table>
+      <table><tr><th></th><th colspan="2">Three months ended September 30,</th></tr>
+      <tr><th></th><th>2023</th><th>2024</th></tr>
+      <tr><td>Net cash used in operating activities – continuing operations</td><td>(20.0)</td><td>(34.8)</td></tr></table>
+    """)
+    accepted = instant("2024-10-31T12:29:56+00:00")
+    url = "https://www.sec.gov/Archives/edgar/data/1513845/000110465924112875/tm2427209d1_ex99-1.htm"
+    item = additional._release("NBIS", document, date(2024, 9, 30), accepted, url)
+    assert item["metrics"] == {
+        "revenue": 43_300_000, "net_income": -94_200_000, "diluted_eps": None, "gross_profit": 24_400_000,
+        "gross_margin_pct": pytest.approx(56.35103926), "operating_cash_flow": None,
+    }
+    assert item["metric_scopes"] == {"net_income": "issuer_attributable"}
+    assert item["metric_methods"] == {"gross_profit": "revenue_less_cost", "gross_margin_pct": "derived_ratio"}
+    assert "before separately reported depreciation and amortization" in item["metric_evidence"]["gross_margin_pct"]["source_label"]
+    assert item["metric_evidence"]["net_income"]["source_url"] == url
+
+
+def test_nebius_later_comparative_only_fills_matching_originals_after_its_filing(monkeypatch, tmp_path):
+    db = SimpleNamespace(_db_url=f"sqlite:///{tmp_path / 'edgar.db'}")
+    monkeypatch.setattr(additional.edgar, "get_filing_source", lambda *args, **kwargs: {"reason": "provider_unavailable"})
+
+    def by_period(cutoff):
+        result = additional.get_additional_issuer_results("NBIS", as_of=instant(cutoff), db_manager=db)
+        return {row["period_end"]: row for row in result["items"]}
+
+    early = by_period("2026-08-12T13:15:22+00:00")["2025-06-30"]
+    assert early["metrics"]["net_income"] == 584_400_000
+    assert early["metrics"]["diluted_eps"] is None and early["metrics"]["operating_cash_flow"] is None
+    known = by_period("2026-08-12T13:15:23+00:00")["2025-06-30"]
+    assert (known["metrics"]["diluted_eps"], known["metrics"]["operating_cash_flow"]) == (2.38, -171_600_000)
+    assert known["source_url"] == early["source_url"]
+    proof = known["metric_evidence"]["diluted_eps"]
+    assert "000110465926094568" in proof["source_url"] and proof["known_by"] == "2026-08-12T13:15:23+00:00"
+
+    prior = by_period("2025-11-13T12:01:48+00:00")
+    assert prior["2025-09-30"]["metrics"]["diluted_eps"] is None
+    current = by_period("2025-11-13T12:01:49+00:00")
+    assert current["2025-09-30"]["metrics"]["diluted_eps"] == -0.50
+    assert current["2025-09-30"]["metric_evidence"]["diluted_eps"]["source_url"].endswith("tm2531034d1_ex99-2.htm")
+    assert current["2025-03-31"]["metrics"]["diluted_eps"] is None  # Later Q1 has different revenue and income.
+    other_basis = {**early, "metrics": {**early["metrics"], "revenue": 104_000_000}}
+    assert additional._fill_nbis_later_disclosures(other_basis, instant(proof["known_by"])) == other_basis
+
+
 def test_globalfoundries_older_sec_filenames_are_candidates_by_exact_quarter_end():
     original = {"form": "6-K", "primary_document": "form6-kq325erxconformed.htm", "report_date": "2025-09-30",
                 "accepted_at": "2025-11-12T12:07:56+00:00"}
     unrelated = {**original, "report_date": "2025-09-29"}
     archive = additional._candidate_quarters("GFS", [unrelated, original], {})
     assert archive == [(date(2025, 9, 30), [original])]
+
+
+def test_nebius_live_summary_cannot_replace_verified_as_filed_metrics(monkeypatch):
+    cutoff = instant("2026-12-06T02:00:00+00:00")
+    archive = {row["period_end"]: row for row in additional._snapshot("NBIS", cutoff)}
+    older, latest = archive["2025-12-31"], archive["2026-09-30"]
+    live_summary = {**older, "metrics": {"revenue": older["metrics"]["revenue"]}}
+    monkeypatch.setattr(additional, "_snapshot", lambda *args: [older])
+    monkeypatch.setattr(additional.edgar, "_cached", lambda *args: SimpleNamespace(
+        data={"items": [live_summary, latest]}, reason=None, observed_at=cutoff.timestamp()))
+
+    rows = additional.get_additional_issuer_results("NBIS", as_of=cutoff)["items"]
+    assert [row["period_end"] for row in rows] == ["2026-09-30", "2025-12-31"]
+    assert rows[1]["metrics"]["net_income"] == -249_600_000
+    assert rows[1]["metrics"]["operating_cash_flow"] == 834_300_000
+    assert rows[1]["metric_methods"]["gross_profit"] == "revenue_less_cost"

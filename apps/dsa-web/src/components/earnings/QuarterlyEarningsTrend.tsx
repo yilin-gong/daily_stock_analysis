@@ -389,7 +389,9 @@ export function QuarterlyEarningsTrend({ quarters, selectedPeriodEnd, onSelectQu
       {analystMetric ? <QuarterlyExpectationDetails id={detailId} quarter={inspected} metric={analystMetric} language={language} />
         : guidanceMetric ? <QuarterlyEarningsGuidanceDetails id={detailId} quarter={inspected} metric={guidanceMetric} language={language} />
           : <div id={detailId}>
-            {mode !== 'reported' ? <p className="mt-1 text-[11px] text-secondary-text">{mode === 'guidance' ? expectations.noGuidanceMetric : expectations.noEstimateMetric}</p> : null}
+            {mode !== 'reported' ? <p className="mt-1 text-[11px] text-secondary-text">
+              {mode === 'guidance' ? expectations.noGuidanceMetric(earnings.metrics[metric]) : expectations.noEstimateMetric}
+            </p> : null}
             {renderCompanyReadout?.(inspected, metric, `${detailId}-company`)}
           </div>}
     </section>

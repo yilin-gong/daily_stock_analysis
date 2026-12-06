@@ -1,5 +1,5 @@
 import json
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import pytest
 
@@ -139,3 +139,22 @@ def test_bundled_seed_indexes_only_canonical_symbols(tmp_path, monkeypatch):
         assert service._guidance_by_symbol() == {"AMZN": (_observation(),)}
     finally:
         service._guidance_by_symbol.cache_clear()
+
+
+def test_nebius_annual_outlook_is_separate_from_quarter_guidance_and_cutoff():
+    issued = datetime.fromisoformat("2026-11-12T14:22:11+00:00")
+    history = {"symbol": "NBIS", "cik": "0001513845", "quarters": [
+        {"period_end": "2026-09-30", "fiscal_year": 2026, "fiscal_quarter": 3, "currency": "USD"},
+        {"period_end": "2026-06-30", "fiscal_year": 2026, "fiscal_quarter": 2, "currency": "USD"},
+        {"period_end": "2026-03-31", "fiscal_year": 2026, "fiscal_quarter": 1, "currency": "USD"},
+    ]}
+    latest, other, first = service.attach_issuer_guidance(history, as_of=issued)["quarters"]
+    note, = latest["issuer_guidance_notes"]
+    assert (note["metric"], note["target_year"], note["low"], note["high"]) == (
+        "fiscal_year_revenue", 2027, 12_000_000_000, 13_000_000_000)
+    assert note["source_url"].endswith("tm2629571d1_ex99-2.htm")
+    assert "issuer_guidance" not in latest and "issuer_guidance_notes" not in other
+    assert first["issuer_guidance_notes"][0]["metric"] == "year_end_arr"
+    earlier, *_ = service.attach_issuer_guidance({"symbol": "NBIS", "quarters": [latest]},
+                                                as_of=issued - timedelta(microseconds=1))["quarters"]
+    assert "issuer_guidance_notes" not in earlier

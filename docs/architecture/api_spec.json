@@ -17303,11 +17303,23 @@
                 "reported",
                 "annual_less_ytd",
                 "ytd_difference",
-                "derived_ratio"
+                "derived_ratio",
+                "revenue_less_cost"
               ]
             },
             "type": "object",
             "title": "Metric Methods"
+          },
+          "metric_scopes": {
+            "additionalProperties": {
+              "type": "string",
+              "const": "issuer_attributable"
+            },
+            "propertyNames": {
+              "const": "net_income"
+            },
+            "type": "object",
+            "title": "Metric Scopes"
           },
           "metric_filings": {
             "additionalProperties": {
@@ -17321,6 +17333,13 @@
           },
           "comparisons": {
             "$ref": "#/components/schemas/EarningsComparisons"
+          },
+          "issuer_guidance_notes": {
+            "items": {
+              "$ref": "#/components/schemas/IssuerGuidanceNote"
+            },
+            "type": "array",
+            "title": "Issuer Guidance Notes"
           },
           "issuer_guidance": {
             "additionalProperties": {
@@ -17883,6 +17902,59 @@
           "known_by"
         ],
         "title": "IssuerGuidance"
+      },
+      "IssuerGuidanceNote": {
+        "properties": {
+          "metric": {
+            "type": "string",
+            "enum": [
+              "year_end_arr",
+              "fiscal_year_revenue"
+            ],
+            "title": "Metric"
+          },
+          "target_year": {
+            "type": "integer",
+            "title": "Target Year"
+          },
+          "low": {
+            "type": "number",
+            "title": "Low"
+          },
+          "high": {
+            "type": "number",
+            "title": "High"
+          },
+          "currency": {
+            "type": "string",
+            "title": "Currency"
+          },
+          "source_label": {
+            "type": "string",
+            "title": "Source Label"
+          },
+          "source_url": {
+            "type": "string",
+            "title": "Source Url"
+          },
+          "known_by": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Known By"
+          }
+        },
+        "type": "object",
+        "required": [
+          "metric",
+          "target_year",
+          "low",
+          "high",
+          "currency",
+          "source_label",
+          "source_url",
+          "known_by"
+        ],
+        "title": "IssuerGuidanceNote"
       }
     },
     "securitySchemes": {

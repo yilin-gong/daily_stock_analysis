@@ -68,7 +68,7 @@ export function QuarterlyExpectationDetails({ id, quarter, metric, language }: D
             <div className="min-w-0" data-earnings-detail-series="actual">
               <dt className="text-secondary-text">{copy.companyActual}</dt>
               <dd className="font-semibold text-foreground [overflow-wrap:anywhere]">
-                {typeof companyActual === 'number' && Number.isFinite(companyActual) ? number(companyActual, false, companyCurrency) : copy.actualMissing}
+                {typeof companyActual === 'number' && Number.isFinite(companyActual) ? number(companyActual, false, companyCurrency) : copy.companyActualMissing(copy.metrics[metric])}
               </dd>
               {quarter.accountingBasis ? <dd className="text-[11px] text-secondary-text">{financial.accounting[quarter.accountingBasis]}</dd> : null}
             </div>
@@ -113,17 +113,18 @@ export function QuarterlyEarningsGuidanceDetails({ id, quarter, metric, language
   const copy = EXPECTATION_TEXT[language];
   const financial = STOCK_EARNINGS_TEXT[language];
   const target = quarter.issuerGuidance?.[metric];
+  const outlooks = target ? [] : quarter.issuerGuidanceNotes ?? [];
   const actual = quarter.metrics[metric === 'eps' ? 'dilutedEps' : 'revenue'];
   const known = hourTimestamp(target?.knownBy);
   const actualKnown = hourTimestamp(target?.actualKnownBy);
   const clock = new Intl.DateTimeFormat(financial.locale, { dateStyle: 'medium', timeStyle: 'short', timeZone: NEW_YORK });
-  const amount = (value: number, currency: string | null) => new Intl.NumberFormat(financial.locale, {
+  const amount = (value: number, currency: string | null, perShare = metric === 'eps') => new Intl.NumberFormat(financial.locale, {
     ...(currency && /^[A-Z]{3}$/.test(currency) ? { style: 'currency', currency } : {}),
-    notation: metric === 'eps' ? 'standard' : 'compact', maximumFractionDigits: metric === 'eps' ? 4 : 3,
+    notation: perShare ? 'standard' : 'compact', maximumFractionDigits: perShare ? 4 : 3,
   }).format(value);
   const compareActual = typeof target?.actual === 'number' ? target.actual : null;
   const bounds = target ? (target.low === target.high ? amount(target.low, target.currency)
-    : `${amount(target.low, target.currency)} – ${amount(target.high, target.currency)}`) : copy.guidanceMissing;
+    : `${amount(target.low, target.currency)} – ${amount(target.high, target.currency)}`) : copy.quarterlyGuidanceMissing(copy.metrics[metric]);
   return <section id={id} aria-labelledby={`${id}-heading`} data-testid="stock-earnings-guidance-detail"
     data-inspected-quarter={quarter.periodEnd} className="mt-2 min-w-0 space-y-1 rounded-lg border border-subtle px-2.5 py-2 text-xs">
     <h4 id={`${id}-heading`} className="text-sm font-semibold text-foreground">
@@ -132,7 +133,7 @@ export function QuarterlyEarningsGuidanceDetails({ id, quarter, metric, language
     <time dateTime={quarter.periodEnd} className="text-secondary-text">{quarter.periodEnd}</time>
     <dl className="grid grid-cols-2 gap-x-2 gap-y-1 text-secondary-text sm:grid-cols-3">
       <div className="min-w-0"><dt>{copy.companyActual}</dt><dd className="font-semibold text-foreground [overflow-wrap:anywhere]">
-        {typeof actual === 'number' && Number.isFinite(actual) ? amount(actual, quarter.currency) : copy.actualMissing}
+        {typeof actual === 'number' && Number.isFinite(actual) ? amount(actual, quarter.currency) : copy.companyActualMissing(copy.metrics[metric])}
       </dd></div>
       <div className="min-w-0"><dt>{copy.guidance}</dt><dd className="font-semibold text-foreground [overflow-wrap:anywhere]">{bounds}</dd></div>
       {target ? <div className="min-w-0"><dt>{copy.actual}</dt><dd className="font-semibold text-foreground [overflow-wrap:anywhere]">
@@ -155,5 +156,23 @@ export function QuarterlyEarningsGuidanceDetails({ id, quarter, metric, language
         <time dateTime={target.actualKnownBy ?? undefined}>{clock.format(actualKnown)} {financial.et}</time>
       </span> : null}
     </div> : null}
+    {outlooks.length ? <aside data-testid="stock-earnings-guidance-notes" className="mt-2 border-t border-subtle pt-1 text-[11px] leading-snug text-secondary-text">
+      <p>{copy.outlookScope}</p>
+      <ul className="mt-1 space-y-1">
+        {outlooks.map((outlook) => {
+          const low = amount(outlook.low, outlook.currency, false);
+          const range = outlook.low === outlook.high ? low : `${low} – ${amount(outlook.high, outlook.currency, false)}`;
+          const observed = hourTimestamp(outlook.knownBy);
+          return <li key={`${outlook.metric}-${outlook.targetYear}-${outlook.sourceUrl}`} className="flex flex-wrap items-center gap-x-2">
+            <strong className="font-medium tabular-nums text-foreground">{copy.outlookLabel[outlook.metric](outlook.targetYear)} · {range} {outlook.currency}</strong>
+            <a href={outlook.sourceUrl} target="_blank" rel="noopener noreferrer"
+              className="inline-flex min-h-8 items-center gap-1 break-words text-primary underline underline-offset-2 focus-visible:outline-2">
+              {outlook.sourceLabel}<ExternalLink size={12} aria-hidden="true" />
+            </a>
+            {Number.isFinite(observed) ? <time dateTime={outlook.knownBy}>{clock.format(observed)} {financial.et}</time> : null}
+          </li>;
+        })}
+      </ul>
+    </aside> : null}
   </section>;
 }

@@ -598,6 +598,21 @@
       "high": 2400000000
     },
     {
+      "symbol": "CRDO",
+      "fiscal_year": 2027,
+      "fiscal_quarter": 2,
+      "period_end": "2026-10-31",
+      "metric": "revenue",
+      "basis": "reported",
+      "currency": "USD",
+      "low": 525000000,
+      "high": 535000000,
+      "issued_at": "2026-09-01T20:08:16.000Z",
+      "filing_accession": "0001628280-26-059795",
+      "source_label": "Credo · SEC Form 8-K Exhibit 99.1",
+      "source_url": "https://www.sec.gov/Archives/edgar/data/1807794/000162828026059795/credoq12027ex-991.htm"
+    },
+    {
       "symbol": "DOCN",
       "period_end": "2024-09-30",
       "issued_at": "2024-08-08T20:08:20+00:00",
@@ -1120,7 +1135,14 @@
       "metric": "eps",
       "basis": "reported",
       "low": 0.21,
-      "high": 0.33
+      "high": 0.33,
+      "share_basis": "IFRS diluted EPS on GlobalFoundries ordinary shares",
+      "matching_actual": {
+        "value": 0.41,
+        "issued_at": "2025-08-05T11:36:17+00:00",
+        "source_url": "https://www.sec.gov/Archives/edgar/data/1709048/000170904825000054/globalfoundries2q2025earni.htm",
+        "share_basis": "IFRS diluted EPS on GlobalFoundries ordinary shares"
+      }
     },
     {
       "symbol": "GFS",
@@ -1150,7 +1172,14 @@
       "metric": "eps",
       "basis": "reported",
       "low": 0.23,
-      "high": 0.33
+      "high": 0.33,
+      "share_basis": "IFRS diluted EPS on GlobalFoundries ordinary shares",
+      "matching_actual": {
+        "value": 0.44,
+        "issued_at": "2025-11-12T12:07:56+00:00",
+        "source_url": "https://www.sec.gov/Archives/edgar/data/1709048/000170904825000069/globalfoundries3q2025earni.htm",
+        "share_basis": "IFRS diluted EPS on GlobalFoundries ordinary shares"
+      }
     },
     {
       "symbol": "GFS",
@@ -1180,7 +1209,14 @@
       "metric": "eps",
       "basis": "reported",
       "low": 0.3,
-      "high": 0.4
+      "high": 0.4,
+      "share_basis": "IFRS diluted EPS on GlobalFoundries ordinary shares",
+      "matching_actual": {
+        "value": 0.36,
+        "issued_at": "2026-02-11T12:09:42+00:00",
+        "source_url": "https://www.sec.gov/Archives/edgar/data/1709048/000170904826000012/globalfoundries4q2025earni.htm",
+        "share_basis": "IFRS diluted EPS on GlobalFoundries ordinary shares"
+      }
     },
     {
       "symbol": "GFS",
@@ -1210,7 +1246,14 @@
       "metric": "eps",
       "basis": "reported",
       "low": 0.18,
-      "high": 0.28
+      "high": 0.28,
+      "share_basis": "IFRS diluted EPS on GlobalFoundries ordinary shares",
+      "matching_actual": {
+        "value": 0.18,
+        "issued_at": "2026-05-05T11:06:56+00:00",
+        "source_url": "https://www.sec.gov/Archives/edgar/data/1709048/000170904826000111/globalfoundries1q2026earni.htm",
+        "share_basis": "IFRS diluted EPS on GlobalFoundries ordinary shares"
+      }
     },
     {
       "symbol": "GFS",
@@ -1240,7 +1283,14 @@
       "metric": "eps",
       "basis": "reported",
       "low": 0.25,
-      "high": 0.35
+      "high": 0.35,
+      "share_basis": "IFRS diluted EPS on GlobalFoundries ordinary shares",
+      "matching_actual": {
+        "value": 0.3,
+        "issued_at": "2026-08-05T11:07:34+00:00",
+        "source_url": "https://www.sec.gov/Archives/edgar/data/1709048/000170904826000218/globalfoundries2q2026earni.htm",
+        "share_basis": "IFRS diluted EPS on GlobalFoundries ordinary shares"
+      }
     },
     {
       "symbol": "GFS",
@@ -1270,7 +1320,14 @@
       "metric": "eps",
       "basis": "reported",
       "low": 0.32,
-      "high": 0.42
+      "high": 0.42,
+      "share_basis": "IFRS diluted EPS on GlobalFoundries ordinary shares",
+      "matching_actual": {
+        "value": -0.49,
+        "issued_at": "2026-11-04T12:09:30+00:00",
+        "source_url": "https://www.sec.gov/Archives/edgar/data/1709048/000170904826000259/globalfoundries3q2026earni.htm",
+        "share_basis": "IFRS diluted EPS on GlobalFoundries ordinary shares"
+      }
     },
     {
       "symbol": "GFS",
@@ -1300,7 +1357,8 @@
       "metric": "eps",
       "basis": "reported",
       "low": 0.42,
-      "high": 0.52
+      "high": 0.52,
+      "share_basis": "IFRS diluted EPS on GlobalFoundries ordinary shares"
     },
     {
       "symbol": "GFS",
@@ -1967,6 +2025,34 @@
       "currency": "USD",
       "low": 250000000,
       "high": 265000000
+    }
+  ],
+  "notes": [
+    {
+      "symbol": "NBIS",
+      "period_end": "2026-03-31",
+      "metric": "year_end_arr",
+      "target_year": 2026,
+      "low": 7000000000,
+      "high": 9000000000,
+      "currency": "USD",
+      "issued_at": "2026-05-13T13:37:16Z",
+      "filing_accession": "0001104659-26-059872",
+      "source_url": "https://www.sec.gov/Archives/edgar/data/1513845/000110465926059872/tm2614392d1_ex99-2.htm",
+      "source_label": "Nebius Q1 2026 shareholder letter · SEC Exhibit 99.2"
+    },
+    {
+      "symbol": "NBIS",
+      "period_end": "2026-09-30",
+      "metric": "fiscal_year_revenue",
+      "target_year": 2027,
+      "low": 12000000000,
+      "high": 13000000000,
+      "currency": "USD",
+      "issued_at": "2026-11-12T14:22:11Z",
+      "filing_accession": "0001104659-26-126008",
+      "source_url": "https://www.sec.gov/Archives/edgar/data/1513845/000110465926126008/tm2629571d1_ex99-2.htm",
+      "source_label": "Nebius Q3 2026 shareholder letter · SEC Exhibit 99.2"
     }
   ]
 }

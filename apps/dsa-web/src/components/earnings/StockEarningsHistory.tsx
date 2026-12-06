@@ -123,7 +123,15 @@ function visibleQuarters(history: StockEarningsHistory, report: boolean) {
         actualKnownBy: actual === null ? null : guidance.actualKnownBy, outcome: classified === guidance.outcome ? classified : null,
       };
     }
-    return [{ ...quarter, metrics, expectations, analystEstimates, issuerGuidance }];
+    const issuerGuidanceNotes = (Array.isArray(quarter.issuerGuidanceNotes) ? quarter.issuerGuidanceNotes : []).flatMap((note) => {
+      const sourceUrl = safeSource(note?.sourceUrl);
+      if (!note || !sourceUrl || !['year_end_arr', 'fiscal_year_revenue'].includes(note.metric) || !Number.isInteger(note.targetYear)
+        || note.targetYear < 1900 || note.targetYear > 2200 || !finite(note.low) || !finite(note.high)
+        || note.low < 0 || note.low > note.high || !/^[A-Z]{3}$/.test(note.currency)
+        || typeof note.sourceLabel !== 'string' || !note.sourceLabel.trim() || !(hourTimestamp(note.knownBy) <= asOf)) return [];
+      return [{ ...note, sourceUrl }];
+    });
+    return [{ ...quarter, metrics, expectations, analystEstimates, issuerGuidance, issuerGuidanceNotes }];
   });
 }
 
@@ -255,10 +263,29 @@ function ComparisonSourceNote({ change, metric, currency, copy }: {
   </span>;
 }
 
-function CompanyChartReadout({ id, quarter, metric, language }: { id: string; quarter: EarningsQuarter; metric: EarningsMetric; language: ReportLanguage }) {
+function metricLabel(quarter: EarningsQuarter, metric: EarningsMetric, copy: Copy) {
+  return metric === 'netIncome' && quarter.metricScopes?.netIncome === 'issuer_attributable'
+    ? copy.issuerAttributableNetIncome : copy.metrics[metric];
+}
+
+function calculationLabel(quarter: EarningsQuarter, metric: EarningsMetric, copy: Copy, isNebius: boolean) {
+  const method = quarter.metricMethods?.[metric];
+  if (!method || method === 'reported' || !Object.hasOwn(copy.methods, method)) return null;
+  if (isNebius && method === 'revenue_less_cost') return copy.nebiusRevenueLessCost;
+  if (isNebius && metric === 'grossMarginPct' && method === 'derived_ratio' && quarter.metricMethods?.grossProfit === 'revenue_less_cost') {
+    return copy.nebiusGrossMargin;
+  }
+  return copy.methods[method];
+}
+
+function CompanyChartReadout({ id, quarter, metric, language, isNebius }: {
+  id: string; quarter: EarningsQuarter; metric: EarningsMetric; language: ReportLanguage; isNebius: boolean;
+}) {
   const copy = STOCK_EARNINGS_TEXT[language];
   const guidance = EXPECTATION_TEXT[language];
   const value = quarter.metrics[metric];
+  const calculation = calculationLabel(quarter, metric, copy, isNebius);
+  const label = metricLabel(quarter, metric, copy);
   const filings = quarter.metricFilings?.[metric] ?? [quarter.filing];
   const sourceUrls = new Map(filings.flatMap((source) => {
     const url = disclosureUrl(source);
@@ -267,12 +294,13 @@ function CompanyChartReadout({ id, quarter, metric, language }: { id: string; qu
   return <section id={id} aria-labelledby={`${id}-heading`} data-testid="stock-earnings-company-comparison" data-inspected-quarter={quarter.periodEnd}
     className="mt-2 min-w-0 rounded-lg border border-subtle px-2.5 py-2 text-xs">
     <h4 id={`${id}-heading`} className="text-sm font-semibold text-foreground">
-      {copy.metrics[metric]} · {copy.fiscal(quarter.fiscalYear, quarter.fiscalQuarter)}{' '}
+      {label} · {copy.fiscal(quarter.fiscalYear, quarter.fiscalQuarter)}{' '}
       <time className="text-xs font-normal text-secondary-text" dateTime={quarter.periodEnd}>{quarter.periodEnd}</time>
     </h4>
     <dl className="mt-1 grid grid-cols-3 gap-2 text-secondary-text tabular-nums">
       <div className="min-w-0"><dt>{guidance.companyActual}</dt><dd className="font-semibold text-foreground [overflow-wrap:anywhere]">
-        {finite(value) ? amount(value, metric, quarter.currency, copy) : copy.actualMissing}
+        {finite(value) ? amount(value, metric, quarter.currency, copy) : guidance.companyActualMissing(label)}
+        {finite(value) && calculation ? <small className="block font-normal text-secondary-text">{calculation}</small> : null}
       </dd></div>
       {(['qoq', 'yoy'] as const).map((period) => {
         const change = comparisonFor(quarter, metric, period);
@@ -295,7 +323,7 @@ function CompanyChartReadout({ id, quarter, metric, language }: { id: string; qu
   </section>;
 }
 
-function MetricTable({ quarter, copy }: { quarter: EarningsQuarter; copy: Copy }) {
+function MetricTable({ quarter, copy, isNebius }: { quarter: EarningsQuarter; copy: Copy; isNebius: boolean }) {
   return <section aria-label={copy.values}>
     <table aria-label={copy.values} className="w-full table-fixed border-collapse text-start text-xs tabular-nums sm:text-sm">
       <colgroup><col className="w-[32%]" /><col className="w-[26%]" /><col /><col /></colgroup>
@@ -307,14 +335,13 @@ function MetricTable({ quarter, copy }: { quarter: EarningsQuarter; copy: Copy }
       </tr></thead>
       <tbody>{EARNINGS_METRICS.map((item) => {
         const value = quarter.metrics[item];
-        const method = quarter.metricMethods?.[item];
+        const calculation = calculationLabel(quarter, item, copy, isNebius);
         const supplemented = !isPreliminaryEarningsFiling(quarter.filing) && finite(value)
           && quarter.metricFilings?.[item]?.some(isPreliminaryEarningsFiling);
         return <tr key={item} className="border-b border-subtle align-top">
-          <th scope="row" className="py-2 pr-1 text-left font-medium text-secondary-text">{copy.metrics[item]}
+          <th scope="row" className="py-2 pr-1 text-left font-medium text-secondary-text">{metricLabel(quarter, item, copy)}
             {item === 'dilutedEps' ? <small className="block">{copy.perShare}</small> : null}
-            {finite(value) && method && method !== 'reported' && Object.hasOwn(copy.methods, method)
-              ? <small className="block font-normal leading-snug">{copy.methods[method]}</small> : null}
+            {finite(value) && calculation ? <small className="block font-normal leading-snug">{calculation}</small> : null}
             {supplemented ? <small className="block font-normal leading-snug text-primary">{copy.supplemented}</small> : null}
           </th>
           <td className="px-1 py-2 text-right font-semibold text-foreground [overflow-wrap:anywhere]">
@@ -495,6 +522,7 @@ function EarningsContent({ scope, copy, language }: { scope: Scope; copy: Copy; 
   if (!response) return <Notice copy={copy}>{copy.loading}</Notice>;
   if (!response.data) return <Notice copy={copy} retry={retry} error>{copy.error}</Notice>;
   const data = response.data;
+  const isNebius = getUsQuoteKey(data.symbol) === 'NBIS';
   const historical = reportId !== undefined;
   const stale = data.reason === 'stale_source' || data.sourceQuality === 'stale';
   const secOnly = !data.source || data.source === 'sec_edgar';
@@ -570,7 +598,7 @@ function EarningsContent({ scope, copy, language }: { scope: Scope; copy: Copy; 
     </div>
     <QuarterlyEarningsTrend quarters={quarters} selectedPeriodEnd={quarter.periodEnd} onSelectQuarter={changeQuarter} language={language}
       estimatesPending={!historical && data.expectationsPending === true}
-      renderCompanyReadout={(inspected, metric, id) => <CompanyChartReadout id={id} quarter={inspected} metric={metric} language={language} />} />
+      renderCompanyReadout={(inspected, metric, id) => <CompanyChartReadout id={id} quarter={inspected} metric={metric} language={language} isNebius={isNebius} />} />
     {announcements}
     {newerFiling}
     {preliminary ? <p className="text-xs leading-relaxed text-secondary-text">{copy.preliminaryNote}</p> : null}
@@ -580,7 +608,7 @@ function EarningsContent({ scope, copy, language }: { scope: Scope; copy: Copy; 
     </Notice> : pendingHistory(data) ? <Notice copy={copy} retry={retry}>{copy.pending}</Notice> : null}
     <QuarterCoverage quarter={quarter} quarters={quarters} limited={limited} copy={copy} />
     <FinancialHighlights quarter={quarter} copy={copy} />
-    <MetricTable quarter={quarter} copy={copy} />
+    <MetricTable quarter={quarter} copy={copy} isNebius={isNebius} />
     {showMetricSources ? <details className="text-sm text-secondary-text">
       <summary className="flex min-h-11 cursor-pointer items-center gap-2 font-medium text-primary focus-visible:outline-2 focus-visible:outline-primary">
         {copy.metricSources}<ChevronDown className="size-3.5" aria-hidden="true" />

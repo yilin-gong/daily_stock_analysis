@@ -68,6 +68,17 @@ class IssuerGuidance(BaseModel):
     adjustment_basis: str | None = None
 
 
+class IssuerGuidanceNote(BaseModel):
+    metric: Literal["year_end_arr", "fiscal_year_revenue"]
+    target_year: int
+    low: FiniteFloat
+    high: FiniteFloat
+    currency: str
+    source_label: str
+    source_url: str
+    known_by: AwareDatetime
+
+
 class FiscalQuarter(BaseModel):
     period_start: date
     period_end: date
@@ -77,9 +88,11 @@ class FiscalQuarter(BaseModel):
     accounting_basis: Literal["us_gaap", "ifrs"] | None = None
     filing: StockFiling
     metrics: dict[str, FiniteFloat | None]
-    metric_methods: dict[str, Literal["reported", "annual_less_ytd", "ytd_difference", "derived_ratio"]]
+    metric_methods: dict[str, Literal["reported", "annual_less_ytd", "ytd_difference", "derived_ratio", "revenue_less_cost"]]
+    metric_scopes: dict[Literal["net_income"], Literal["issuer_attributable"]] = Field(default_factory=dict)
     metric_filings: dict[str, list[StockFiling]]
     comparisons: EarningsComparisons
+    issuer_guidance_notes: list[IssuerGuidanceNote] = Field(default_factory=list)
     issuer_guidance: dict[Literal["revenue", "eps"], IssuerGuidance] = Field(default_factory=dict)
     analyst_estimates: dict[Literal["revenue", "eps"], AnalystEstimate] = Field(default_factory=dict)
     expectations: dict[Literal["revenue", "eps"], EarningsExpectation] = Field(default_factory=dict)

@@ -440,6 +440,66 @@ describe('Stock earnings history', () => {
     expect(detail.queryByRole('link', { name: 'Unpublished guidance' })).not.toBeInTheDocument();
   });
 
+  it('shows verified whole-year company outlook separately from missing quarterly guidance', async () => {
+    const asOf = '2026-11-25T21:00:00Z';
+    const knownBy = '2026-11-25T20:10:00Z';
+    const letter = 'https://nebius.com/newsroom/quarterly-letter';
+    historyClient.mockResolvedValue(current({ asOf, symbol: 'NBIS', reportId: 9, quarters: [{ ...first,
+      metrics: { revenue: 980_800_000, dilutedEps: null }, issuerGuidanceNotes: [
+        { metric: 'fiscal_year_revenue', targetYear: 2027, low: 12e9, high: 13e9, currency: 'USD',
+          sourceLabel: 'Nebius shareholder letter', sourceUrl: letter, knownBy },
+        { metric: 'year_end_arr', targetYear: 2028, low: 10e9, high: 12e9, currency: 'USD',
+          sourceLabel: 'Future outlook no earlier than cutoff', sourceUrl: letter, knownBy: '2026-11-25T21:00:01Z' },
+        { metric: 'year_end_arr', targetYear: 2026, low: 6e9, high: 7e9, currency: 'USD',
+          sourceLabel: 'Unsafe source', sourceUrl: 'http://nebius.com/quarterly-letter', knownBy },
+      ],
+    }] }));
+    render(<StockEarningsHistoryReportButton scope={{ stockCode: 'NBIS', reportId: 9, reportCutoff: asOf }} stockName="Nebius" />);
+    fireEvent.click(screen.getByRole('button', { name: '历史财报' }));
+    const guidance = await screen.findByRole('radio', { name: '公司指引 vs 实际' });
+    expect(screen.queryByTestId('stock-earnings-guidance-notes')).not.toBeInTheDocument();
+    fireEvent.click(guidance);
+
+    const plot = screen.getByTestId('quarterly-trend-plot');
+    expect(plot.querySelector('[data-earnings-series="actual"]')).toHaveAttribute('data-value', '980800000');
+    expect(plot.querySelector('[data-earnings-series="guidance"]')).not.toBeInTheDocument();
+    const detail = within(screen.getByTestId('stock-earnings-guidance-detail'));
+    expect(detail.getByText('暂无可核实的单季营收指引')).toBeVisible();
+    const notes = screen.getByTestId('stock-earnings-guidance-notes');
+    expect(within(notes).getByText(/2027 财年全年营收展望/)).toBeVisible();
+    expect(within(notes).getByRole('link', { name: 'Nebius shareholder letter' })).toHaveAttribute('href', letter);
+    expect(notes.querySelector('time')).toHaveAttribute('datetime', knownBy);
+    expect(within(notes).getAllByRole('link')).toHaveLength(1);
+
+    fireEvent.click(screen.getByRole('radio', { name: '稀释 EPS' }));
+    expect(detail.getByText('未取得本财季的EPS披露值')).toBeVisible();
+    expect(detail.getByText('暂无可核实的单季EPS指引')).toBeVisible();
+    expect(plot.querySelector('[data-earnings-series="actual"], [data-earnings-series="guidance"]')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('radio', { name: '分析师预期 vs 实际' }));
+    expect(screen.queryByTestId('stock-earnings-guidance-notes')).not.toBeInTheDocument();
+  });
+
+  it('labels Nebius derived gross metrics and issuer-attributable income in the chart and table', async () => {
+    historyClient.mockResolvedValue(current({ symbol: 'NBIS', quarters: [{ ...first,
+      metrics: { revenue: 980_800_000, netIncome: -37_500_000, grossProfit: 761_100_000, grossMarginPct: 77.6 },
+      metricMethods: { grossProfit: 'revenue_less_cost', grossMarginPct: 'derived_ratio' },
+      metricScopes: { netIncome: 'issuer_attributable' }, comparisons: {},
+    }] }));
+    render(<StockEarningsHistoryReportButton scope={{ stockCode: 'NBIS' }} stockName="Nebius" />);
+    fireEvent.click(screen.getByRole('button', { name: '历史财报' }));
+    fireEvent.click(await screen.findByRole('radio', { name: '毛利润' }));
+    const readout = within(screen.getByTestId('stock-earnings-company-comparison'));
+    const table = within(screen.getByRole('table'));
+    expect(readout.getByText('营收减去财报所列成本，折旧摊销另列')).toBeVisible();
+    expect(table.getByRole('rowheader', { name: /^毛利润.*折旧摊销另列/ })).toBeVisible();
+    fireEvent.click(screen.getByRole('radio', { name: '毛利率' }));
+    expect(readout.getByText(/毛利润除以营收，折旧摊销另列/)).toBeVisible();
+    expect(table.getByRole('rowheader', { name: /^毛利率.*折旧摊销另列/ })).toBeVisible();
+    fireEvent.click(screen.getByRole('radio', { name: '净利润' }));
+    expect(readout.getByRole('heading', { name: /归属于公司股东的净利润／亏损/ })).toBeVisible();
+    expect(table.getByRole('rowheader', { name: '归属于公司股东的净利润／亏损' })).toBeVisible();
+  });
+
   it.each([
     ['fund_not_applicable', '此标的是 ETF 或基金。适用的是基金定期披露，暂无单家公司财报与电话会。'],
     ['unsupported_symbol', '暂无法核实此代码对应的上市发行人，无法关联公司财报。'],

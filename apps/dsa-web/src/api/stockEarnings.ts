@@ -6,7 +6,7 @@ export const EARNINGS_EXPECTATION_METRICS = ['revenue', 'eps'] as const;
 export const EARNINGS_HISTORY_QUARTERS = 12;
 export type EarningsMetric = typeof EARNINGS_METRICS[number];
 export type EarningsExpectationMetric = typeof EARNINGS_EXPECTATION_METRICS[number];
-export type EarningsMetricMethod = 'reported' | 'annual_less_ytd' | 'ytd_difference' | 'derived_ratio';
+export type EarningsMetricMethod = 'reported' | 'annual_less_ytd' | 'ytd_difference' | 'derived_ratio' | 'revenue_less_cost';
 export type EarningsFilingKind = 'sec_filing' | 'issuer_release';
 
 export interface EarningsFiling {
@@ -72,6 +72,17 @@ export interface EarningsIssuerGuidance {
   outcome?: 'above' | 'within' | 'below' | null;
 }
 
+export interface EarningsIssuerGuidanceNote {
+  metric: 'year_end_arr' | 'fiscal_year_revenue';
+  targetYear: number;
+  low: number;
+  high: number;
+  currency: string;
+  sourceLabel: string;
+  sourceUrl: string;
+  knownBy: string;
+}
+
 export interface EarningsQuarter {
   periodStart: string;
   periodEnd: string;
@@ -82,11 +93,13 @@ export interface EarningsQuarter {
   filing: EarningsFiling;
   metrics: Partial<Record<EarningsMetric, number | null>>;
   metricMethods?: Partial<Record<EarningsMetric, EarningsMetricMethod>>;
+  metricScopes?: Partial<Record<'netIncome', 'issuer_attributable'>>;
   metricFilings?: Partial<Record<EarningsMetric, EarningsFiling[]>>;
   comparisons?: Partial<Record<'qoq' | 'yoy', Partial<Record<EarningsMetric, EarningsComparison>>>>;
   expectations?: Partial<Record<EarningsExpectationMetric, EarningsExpectation>>;
   analystEstimates?: Partial<Record<EarningsExpectationMetric, EarningsAnalystEstimate>>;
   issuerGuidance?: Partial<Record<EarningsExpectationMetric, EarningsIssuerGuidance>>;
+  issuerGuidanceNotes?: EarningsIssuerGuidanceNote[];
 }
 
 export interface StockEarningsScope {

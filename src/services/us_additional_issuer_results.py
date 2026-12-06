@@ -39,6 +39,13 @@ _DATE_TEXT = rf"{_MONTH} \d{{1,2}}, 20\d{{2}}"
 _FILE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,119}\.html?", re.I)
 _NUMBER = re.compile(r"(?:\(?-?\d[\d,]*(?:\.\d+)?\)?|[—–-])")
 _USD_MILLIONS = re.compile(r"in USD\s*\$?\s*millions", re.I)
+_NBIS_TOTAL_NET = r"Net (?:income\s*/\s*\(loss\)|income|loss)"
+_NBIS_ATTRIBUTABLE_NET = rf"{_NBIS_TOTAL_NET} attributable to Nebius Group N\.V\."
+_NBIS_TOTAL_OPERATING_CASH = r"(?:Net )?Cash (?:provided by\s*/\s*\(used in\)|provided by|used in) operating activities"
+_NBIS_OPERATING_COST = r"Cost of revenues(?:\s*\(1\))?"
+_NBIS_SEPARATE_DEPRECIATION = re.compile(
+    r"\(1\) These balances exclude depreciation and amortization expenses, which are presented separately", re.I,
+)
 
 
 def _day(value: str | None) -> date | None:
@@ -131,6 +138,10 @@ def _millions(value: Decimal | None) -> int | None:
     return int(value * 1_000_000) if value is not None else None
 
 
+def _gross_margin(gross, revenue) -> float | None:
+    return float(Decimal(gross) * 100 / Decimal(revenue)) if gross is not None and revenue and revenue > 0 else None
+
+
 def _gfs_values(document, period: date) -> dict | None:
     quarter = period.month // 3
     labels = {f"Q{quarter} {period.year}", f"Q{quarter}'{period.year % 100:02d}"}
@@ -152,9 +163,10 @@ def _gfs_values(document, period: date) -> dict | None:
 
 
 def _nbis_index(rows: list[list[str]], period: date) -> int | None:
-    period_header = f"three months ended {period:%B} {period.day}".lower()
+    period_header = re.compile(rf"three months ended {period:%B} {period.day},?", re.I)
     for i, row in enumerate(rows[:10]):
-        if not any(cell.lower().startswith(period_header) for cell in row):
+        headings = [cell for cell in row if not _USD_MILLIONS.fullmatch(cell)]
+        if not headings or not period_header.fullmatch(headings[0]):
             continue
         for years in rows[i + 1:i + 4]:
             if years and _USD_MILLIONS.fullmatch(years[0]):
@@ -169,28 +181,46 @@ def _nbis_index(rows: list[list[str]], period: date) -> int | None:
 
 
 def _nbis_values(document, period: date) -> dict | None:
-    revenue = net = eps = gross = cash = None
-    for table in document.xpath("//table")[:24]:
+    statements = set()
+    cash_flows = set()
+    separates_depreciation = bool(_NBIS_SEPARATE_DEPRECIATION.search(_text(document)))
+    for table in document.xpath("//table")[:64]:
         rows = _rows(table)
         index = _nbis_index(rows, period)
         if index is None:
             continue
+        if (cash := _table_value(rows, _NBIS_TOTAL_OPERATING_CASH, index)) is not None:
+            cash_flows.add(cash)
+        revenue = _table_value(rows, r"Revenues", index)
+        net = _table_value(rows, _NBIS_TOTAL_NET, index)
+        scope = "consolidated"
+        if net is None:
+            net = _table_value(rows, _NBIS_ATTRIBUTABLE_NET, index)
+            scope = "issuer_attributable"
+        if revenue is None or net is None:
+            continue
+        eps = None
         for i, row in enumerate(rows):
-            if not row or not re.fullmatch(r"Net income / \(loss\) per Class\s*A and Class\s*B share:", row[0], re.I):
-                continue
-            diluted = _table_value(rows[i + 1:i + 3], r"Diluted", index)
-            sales = _table_value(rows, r"Revenues", index)
-            reported = _table_value(rows, r"Net income / \(loss\)", index)
-            if sales is not None and reported is not None and diluted is not None:
-                revenue, net, eps = sales, reported, diluted
-                gross = _table_value(rows, r"Gross profit", index)
-        candidate = _table_value(rows, r"Net cash provided by / \(used in\) operating activities", index)
-        if candidate is not None:
-            cash = candidate
-    if revenue is None or net is None or eps is None:
+            if row and re.fullmatch(rf"{_NBIS_TOTAL_NET} per Class\s*A and Class\s*B share:", row[0], re.I):
+                eps = _table_value(rows[i + 1:i + 3], r"Diluted", index)
+                break
+        gross = _table_value(rows, r"Gross profit", index)
+        cost = _table_value(rows, _NBIS_OPERATING_COST, index)
+        if cost is None and gross is None and eps is None:
+            continue  # Summary tables do not establish the scope of consolidated statements.
+        method = "reported"
+        if gross is None and cost is not None and cost >= 0:
+            gross, method = revenue - cost, "revenue_less_cost"
+        statements.add((revenue, net, eps, gross, method, scope))
+    if len(statements) != 1:
         return None
-    return {"revenue": _millions(revenue), "net_income": _millions(net), "diluted_eps": float(eps),
-            "gross_profit": _millions(gross), "gross_margin_pct": None, "operating_cash_flow": _millions(cash)}
+    revenue, net, eps, gross, method, scope = statements.pop()
+    cash = cash_flows.pop() if len(cash_flows) == 1 else None
+    return {"revenue": _millions(revenue), "net_income": _millions(net),
+            "diluted_eps": float(eps) if eps is not None else None,
+            "gross_profit": _millions(gross), "gross_margin_pct": _gross_margin(gross, revenue),
+            "operating_cash_flow": _millions(cash), "gross_profit_method": method, "net_income_scope": scope,
+            "cost_excludes_depreciation": method == "revenue_less_cost" and separates_depreciation}
 
 
 def _nbis_revenue_only(document, period: date) -> dict | None:
@@ -203,6 +233,29 @@ def _nbis_revenue_only(document, period: date) -> dict | None:
         if index is not None and (revenue := _table_value(rows, r"Revenues", index)) is not None:
             amounts.add(_millions(revenue))
     return {"revenue": amounts.pop()} if len(amounts) == 1 else None
+
+
+def _nbis_metric_provenance(row: dict, *, gross_method: str, excludes_depreciation: bool, net_scope: str) -> dict:
+    notes = {}
+    metrics = row["metrics"]
+    methods = {}
+    if gross_method == "revenue_less_cost" and metrics.get("gross_profit") is not None:
+        methods["gross_profit"] = gross_method
+        label = "Nebius Group · revenue less reported cost of revenues"
+        if excludes_depreciation:
+            label += " (before separately reported depreciation and amortization)"
+        notes["gross_profit"] = label
+        if metrics.get("gross_margin_pct") is not None:
+            methods["gross_margin_pct"] = "derived_ratio"
+            notes["gross_margin_pct"] = label
+    if net_scope == "issuer_attributable":
+        notes["net_income"] = "Nebius Group · net income / loss attributable to Nebius Group N.V."
+        row["metric_scopes"] = {"net_income": net_scope}
+    row["metric_methods"] = methods
+    row["metric_evidence"] = {key: {"source_label": label, "source_url": row["source_url"],
+                                    "known_by": row["known_by"], "published_date": row["published_date"]}
+                              for key, label in notes.items()}
+    return row
 
 
 def _release(symbol: str, document, period: date, accepted: datetime, source_url: str) -> dict | None:
@@ -222,12 +275,17 @@ def _release(symbol: str, document, period: date, accepted: datetime, source_url
                _nbis_values(document, period) or _nbis_revenue_only(document, period))
     if metrics is None:
         return None
-    return {"symbol": symbol, "fiscal_year": period.year, "fiscal_quarter": period.month // 3,
-            "period_start": date(period.year, period.month - 2, 1).isoformat(), "period_end": period.isoformat(),
-            "currency": "USD", "accounting_basis": basis, "published_date": accepted.date().isoformat(),
-            "published_at": None, "known_by": accepted.isoformat(), "source_url": source_url,
-            "source_label": f"{name} · SEC Form 6-K exhibit", "source_kind": "issuer_release",
-            "metrics": {key: metrics.get(key) for key in _METRICS}}
+    row = {"symbol": symbol, "fiscal_year": period.year, "fiscal_quarter": period.month // 3,
+           "period_start": date(period.year, period.month - 2, 1).isoformat(), "period_end": period.isoformat(),
+           "currency": "USD", "accounting_basis": basis, "published_date": accepted.date().isoformat(),
+           "published_at": None, "known_by": accepted.isoformat(), "source_url": source_url,
+           "source_label": f"{name} · SEC Form 6-K exhibit", "source_kind": "issuer_release",
+           "metrics": {key: metrics.get(key) for key in _METRICS}}
+    if symbol == "NBIS":
+        return _nbis_metric_provenance(row, gross_method=metrics.get("gross_profit_method", "reported"),
+                                       excludes_depreciation=metrics.get("cost_excludes_depreciation", False),
+                                       net_scope=metrics.get("net_income_scope", "consolidated"))
+    return row
 
 
 def _nbis_public_dates(document) -> dict[date, date]:
@@ -353,25 +411,57 @@ _SNAPSHOTS = {
     ),
     "NBIS": (
         ("2026-09-30", "2026-11-12T14:22:11+00:00", "/Archives/edgar/data/1513845/000110465926126008/tm2629571d1_ex99-1.htm",
-         (980_800_000, -37_500_000, -0.13, None, None, -273_000_000)),
+         (980_800_000, -37_500_000, -0.13, 761_100_000, None, -273_000_000)),
         ("2026-06-30", "2026-08-12T13:15:23+00:00", "/Archives/edgar/data/1513845/000110465926094568/tm2622968d1_ex99-1.htm",
-         (582_300_000, -190_400_000, -0.68, None, None, 2_246_100_000)),
+         (582_300_000, -190_400_000, -0.68, 448_700_000, None, 2_246_100_000)),
         ("2026-03-31", "2026-05-13T13:37:16+00:00", "/Archives/edgar/data/1513845/000110465926059872/tm2614392d1_ex99-1.htm",
-         (399_000_000, 621_200_000, 2.11, None, None, 2_258_000_000)),
+         (399_000_000, 621_200_000, 2.11, 295_200_000, None, 2_258_000_000)),
         ("2025-12-31", "2026-02-12T13:58:23+00:00", "/Archives/edgar/data/1513845/000110465926013946/tm266173d1_ex99-1.htm",
-         (227_700_000, None, None, None, None, None)),
+         (227_700_000, -249_600_000, None, 159_200_000, None, 834_300_000)),
         ("2025-09-30", "2025-11-12T13:01:59+00:00", "/Archives/edgar/data/1513845/000110465925109806/tm2530882d1_ex99-1.htm",
-         (146_100_000, None, None, None, None, None)),
+         (146_100_000, -119_600_000, None, 103_200_000, None, -80_600_000)),
         ("2025-06-30", "2025-08-07T13:20:01+00:00", "/Archives/edgar/data/1513845/000110465925075028/tm2522866d1_ex99-1.htm",
-         (105_100_000, None, None, None, None, None)),
+         (105_100_000, 584_400_000, None, 75_000_000, None, None)),
         ("2025-03-31", "2025-05-20T20:01:38+00:00", "/Archives/edgar/data/1513845/000110465925050975/tm2515580d1_ex99-1.htm",
-         (55_300_000, None, None, None, None, None)),
+         (55_300_000, -113_600_000, None, 25_800_000, None, -197_800_000)),
         ("2024-12-31", "2025-02-20T13:57:23+00:00", "/Archives/edgar/data/1513845/000110465925015480/tm257185d1_ex99-1.htm",
-         (37_900_000, None, None, None, None, None)),
+         (37_900_000, -136_600_000, None, 10_400_000, None, None)),
         ("2024-09-30", "2024-10-31T12:29:56+00:00", "/Archives/edgar/data/1513845/000110465924112875/tm2427209d1_ex99-1.htm",
-         (43_300_000, None, None, None, None, None)),
+         (43_300_000, -94_200_000, None, 24_400_000, None, None)),
     ),
 }
+
+# The confirmed supplemental statements for two quarters reproduce the
+# original consolidated revenue, net income, and gross calculation exactly.
+# Their new metrics cannot appear in a report saved before the later filing.
+_NBIS_LATER_DISCLOSURES = {
+    "2025-06-30": (
+        "2026-08-12T13:15:23+00:00", "/Archives/edgar/data/1513845/000110465926094568/tm2622968d1_ex99-1.htm",
+        (105_100_000, 584_400_000, 75_000_000), {"diluted_eps": 2.38, "operating_cash_flow": -171_600_000},
+    ),
+    "2025-09-30": (
+        "2025-11-13T12:01:49+00:00", "/Archives/edgar/data/1513845/000110465925110831/tm2531034d1_ex99-2.htm",
+        (146_100_000, -119_600_000, 103_200_000), {"diluted_eps": -0.50},
+    ),
+}
+
+
+def _fill_nbis_later_disclosures(row: dict, cutoff: datetime) -> dict:
+    matched = _NBIS_LATER_DISCLOSURES.get(row["period_end"])
+    if not matched or row["currency"] != "USD" or row["accounting_basis"] != "us_gaap" or row.get("metric_scopes"):
+        return row
+    stamp, path, original, candidates = matched
+    instant = datetime.fromisoformat(stamp)
+    current = row["metrics"]
+    if cutoff < instant or tuple(current.get(key) for key in ("revenue", "net_income", "gross_profit")) != original:
+        return row
+    added = {key: value for key, value in candidates.items() if current.get(key) is None}
+    if not added:
+        return row
+    proof = {"source_label": "Nebius Group · same-quarter supplemental results in later SEC Form 6-K exhibit",
+             "source_url": _EDGAR + path, "known_by": stamp, "published_date": instant.date().isoformat()}
+    return {**row, "metrics": {**current, **added}, "metric_evidence": {**row.get("metric_evidence", {}),
+                                                                      **dict.fromkeys(added, proof)}}
 
 
 def _snapshot(symbol: str, cutoff: datetime) -> list[dict]:
@@ -383,12 +473,18 @@ def _snapshot(symbol: str, cutoff: datetime) -> list[dict]:
         period = date.fromisoformat(end)
         stamp = datetime.fromisoformat(accepted)
         if stamp <= cutoff:
-            items.append({"symbol": symbol, "fiscal_year": period.year, "fiscal_quarter": period.month // 3,
-                          "period_start": date(period.year, period.month - 2, 1).isoformat(), "period_end": end,
-                          "currency": "USD", "accounting_basis": basis, "published_date": stamp.date().isoformat(),
-                          "published_at": None, "known_by": accepted, "source_url": _EDGAR + source_path,
-                          "source_label": f"{name} · SEC Form 6-K exhibit", "source_kind": "issuer_release",
-                          "metrics": dict(zip(_METRICS, values, strict=True))})
+            row = {"symbol": symbol, "fiscal_year": period.year, "fiscal_quarter": period.month // 3,
+                   "period_start": date(period.year, period.month - 2, 1).isoformat(), "period_end": end,
+                   "currency": "USD", "accounting_basis": basis, "published_date": stamp.date().isoformat(),
+                   "published_at": None, "known_by": accepted, "source_url": _EDGAR + source_path,
+                   "source_label": f"{name} · SEC Form 6-K exhibit", "source_kind": "issuer_release",
+                   "metrics": dict(zip(_METRICS, values, strict=True))}
+            if symbol == "NBIS":
+                metrics = row["metrics"]
+                metrics["gross_margin_pct"] = _gross_margin(metrics["gross_profit"], metrics["revenue"])
+                scope = "issuer_attributable" if period.year == 2024 else "consolidated"
+                row = _nbis_metric_provenance(row, gross_method="revenue_less_cost", excludes_depreciation=True, net_scope=scope)
+            items.append(row)
     return items
 
 
@@ -431,7 +527,8 @@ def get_additional_issuer_results(symbol: str, *, as_of: datetime, db_manager=No
         source = get_source()
         return _pull(code, source, time.monotonic() + _BUDGET)
 
-    cache = edgar._cached(path, f"additional-issuer-results:v2:{code}", _CACHE_TTL, refresh)
+    version = "v3" if code == "NBIS" else "v2"
+    cache = edgar._cached(path, f"additional-issuer-results:{version}:{code}", _CACHE_TTL, refresh)
     items = [row for row in (cache.data or {}).get("items", ())
              if (known := _stamp(row.get("known_by"))) is not None and known <= cutoff]
     stale = cache.reason == "stale_source"
@@ -444,11 +541,19 @@ def get_additional_issuer_results(symbol: str, *, as_of: datetime, db_manager=No
         observed = _SNAPSHOT_CHECKED_AT if items else None
     else:
         original = {row["period_end"]: row for row in _snapshot(code, cutoff)}
-        original.update({row["period_end"]: row for row in items})
+        if code == "NBIS":
+            # Preserve independently verified as-filed quarters when the live
+            # response only parses the summary table or uses a later presentation.
+            for row in items:
+                original.setdefault(row["period_end"], row)
+        else:
+            original.update({row["period_end"]: row for row in items})
         items = list(original.values())
     if not items:
         return {**result, "reason": "source_pending" if cache.reason == "provider_pending" else "no_verified_quarters"
                 if cache.data or _snapshot(code, now) else "source_unavailable"}
+    if code == "NBIS":
+        items = [_fill_nbis_later_disclosures(row, cutoff) for row in items]
     items.sort(key=lambda row: row["period_end"], reverse=True)
     latest_index = _quarter_index(items[0]["fiscal_year"], items[0]["fiscal_quarter"])
     items = [row for row in items if 0 <= latest_index - _quarter_index(row["fiscal_year"], row["fiscal_quarter"]) < _ROWS][:_ROWS]

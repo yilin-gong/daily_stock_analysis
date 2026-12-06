@@ -35,8 +35,7 @@ _ISSUER_HOSTS = {
 _ISSUER_ZONES = {"NOK": ZoneInfo("Europe/Helsinki")}
 
 
-@lru_cache(maxsize=1)
-def _guidance_by_symbol() -> dict[str, tuple[dict, ...]]:
+def _guidance_catalog(key: str) -> dict[str, tuple[dict, ...]]:
     try:
         with _SEED.open("rb") as handle:
             body = handle.read(_SEED_LIMIT + 1)
@@ -45,13 +44,24 @@ def _guidance_by_symbol() -> dict[str, tuple[dict, ...]]:
         seed = json.loads(body)
     except (OSError, ValueError):
         return {}
-    if not isinstance(seed, dict) or seed.get("version") != 1 or not isinstance(seed.get("guidance"), list):
+    if not isinstance(seed, dict) or seed.get("version") != 1 or not isinstance(seed.get(key), list):
         return {}
     grouped = defaultdict(list)
-    for item in seed["guidance"]:
+    for item in seed[key]:
         if isinstance(item, dict) and (code := _ticker(item.get("symbol"))) and code == item["symbol"]:
             grouped[code].append(item)
     return {code: tuple(items) for code, items in grouped.items()}
+
+
+
+@lru_cache(maxsize=1)
+def _guidance_by_symbol() -> dict[str, tuple[dict, ...]]:
+    return _guidance_catalog("guidance")
+
+
+@lru_cache(maxsize=1)
+def _guidance_notes_by_symbol() -> dict[str, tuple[dict, ...]]:
+    return _guidance_catalog("notes")
 
 
 def _known_by(value, zone: ZoneInfo) -> datetime | None:
@@ -180,21 +190,41 @@ def _select(choices, quarter, *, as_of: datetime, code: str, cik: str | None, zo
     return {**forecast, "actual": value, "actual_source_url": url, "actual_known_by": known.isoformat(), "outcome": outcome}
 
 
+def _guidance_note(row, quarter, *, as_of: datetime, code: str, cik: str | None, zone: ZoneInfo) -> dict | None:
+    metric, target_year = row.get("metric"), row.get("target_year")
+    low, high = _number(row.get("low")), _number(row.get("high"))
+    label, url, currency = row.get("source_label"), row.get("source_url"), row.get("currency")
+    end, known = _date(quarter.get("period_end")), _known_by(row.get("issued_at"), zone)
+    if (metric not in ("year_end_arr", "fiscal_year_revenue") or type(target_year) is not int
+            or low is None or high is None or not 0 < low <= high
+            or not isinstance(currency, str) or not re.fullmatch(r"[A-Z]{3}", currency)
+            or not isinstance(label, str) or not 0 < len(label.strip()) <= 140
+            or not _official_url(url, code, cik, row.get("filing_accession"))
+            or not end or not known or known > as_of
+            or not 0 <= (known.astimezone(zone).date() - end).days <= 120
+            or not end.year <= target_year <= end.year + 2):
+        return None
+    return {"metric": metric, "target_year": target_year, "low": low, "high": high, "currency": currency,
+            "source_label": label.strip(), "source_url": url, "known_by": known.isoformat()}
+
+
 def attach_issuer_guidance(history: Mapping, *, as_of: datetime) -> dict:
     """Read reviewed issuer guidance only. Never treats analyst consensus as a company target."""
     code = _ticker(history.get("symbol"))
     cutoff = _instant(as_of)
-    quarters = [{key: value for key, value in row.items() if key != "issuer_guidance"} if "issuer_guidance" in row else row
-                for row in (history.get("quarters") or ())]
+    guidance_keys = {"issuer_guidance", "issuer_guidance_notes"}
+    quarters = [{key: value for key, value in row.items() if key not in guidance_keys}
+                if guidance_keys.intersection(row) else row for row in (history.get("quarters") or ())]
     result = {**history, "quarters": quarters} if "quarters" in history else dict(history)
     if not code or cutoff is None or not quarters or history.get("reason") in ("fund_not_applicable", "issuer_mismatch"):
         return result
+    notes = _guidance_notes_by_symbol().get(code, ())
     grouped = defaultdict(list)
     for row in _guidance_by_symbol().get(code, ()):
         period = row.get("period_end")
         if isinstance(period, str):
             grouped[period].append(row)
-    if not grouped:
+    if not grouped and not notes:
         return result
     cik = history.get("cik") or _bundled_ticker_map().get(code)
     if not isinstance(cik, str) or not re.fullmatch(r"[0-9]{10}", cik) or not int(cik):
@@ -209,5 +239,12 @@ def attach_issuer_guidance(history: Mapping, *, as_of: datetime) -> dict:
                 choices[row["metric"]].append((row, forecast))
         grade = {metric: observation for metric, candidates in choices.items()
                  if (observation := _select(candidates, quarter, **context)) is not None}
-        updated.append({**quarter, "issuer_guidance": grade} if grade else quarter)
+        period_notes = [note for row in notes if row.get("period_end") == quarter["period_end"]
+                        and (note := _guidance_note(row, quarter, **context)) is not None]
+        fields = {}
+        if grade:
+            fields["issuer_guidance"] = grade
+        if period_notes:
+            fields["issuer_guidance_notes"] = period_notes
+        updated.append({**quarter, **fields} if fields else quarter)
     return {**result, "quarters": updated}

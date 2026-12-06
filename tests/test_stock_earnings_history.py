@@ -184,3 +184,18 @@ def test_attached_filing_proves_prior_eps_even_when_prior_standalone_row_lacks_i
     comparison = after["quarters"][0]["comparisons"]["yoy"]["diluted_eps"]
     assert comparison["original_previous"] is None and comparison["previous"] == .25 and comparison["comparison_source_url"] == url
     assert after["quarters"][1]["metrics"]["diluted_eps"] is None
+
+
+def test_revenue_less_cost_provenance_and_net_income_scope_are_independent():
+    prior = release(revenue=100, net_income=-10, gross_profit=70)
+    prior.update(metric_scopes={"net_income": "issuer_attributable"},
+                 metric_methods={"gross_profit": "revenue_less_cost"})
+    current = release(2027, 3, "2026-07-27", "2026-10-25", "2026-11-17",
+                      revenue=200, net_income=15, gross_profit=120)
+    newer, older = EarningsHistoryResponse.model_validate(merge(history(), prior, current)).quarters
+    assert older.metric_scopes == {"net_income": "issuer_attributable"}
+    assert older.metric_methods["gross_profit"] == "revenue_less_cost"
+    assert older.metric_methods["gross_margin_pct"] == "derived_ratio"
+    assert older.metrics["gross_margin_pct"] == 70
+    assert newer.comparisons.yoy["revenue"].change_pct == 100
+    assert "net_income" not in newer.comparisons.yoy

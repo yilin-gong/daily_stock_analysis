@@ -97,7 +97,10 @@ def _release_quarter(symbol, raw, cutoff):
                            "published_at": proof_pub.isoformat() if proof_pub else None,
                            "source_label": extra.get("source_label"), "url": extra["source_url"]}]
     methods = {k: "reported" for k, v in metrics.items() if v is not None}
-    if "gross_margin_pct" in methods and (raw.get("metric_methods") or {}).get("gross_margin_pct") == "derived_ratio":
+    supplied_methods = raw.get("metric_methods") or {}
+    if "gross_profit" in methods and supplied_methods.get("gross_profit") == "revenue_less_cost":
+        methods["gross_profit"] = "revenue_less_cost"
+    if "gross_margin_pct" in methods and supplied_methods.get("gross_margin_pct") == "derived_ratio":
         methods["gross_margin_pct"] = "derived_ratio"
     if metrics["gross_margin_pct"] is None and metrics["gross_profit"] is not None and (metrics["revenue"] or 0) > 0:
         metrics["gross_margin_pct"] = _number(100 * metrics["gross_profit"] / metrics["revenue"])
@@ -105,7 +108,10 @@ def _release_quarter(symbol, raw, cutoff):
             methods["gross_margin_pct"] = "derived_ratio"
             inputs["gross_margin_pct"] = list(inputs["gross_profit"])
             inputs["gross_margin_pct"].extend(f for f in inputs["revenue"] if f not in inputs["gross_margin_pct"])
+    net_attributable = (raw.get("metric_scopes") or {}).get("net_income") == "issuer_attributable"
+    scopes = {"net_income": "issuer_attributable"} if metrics["net_income"] is not None and net_attributable else {}
     return {
+        "metric_scopes": scopes,
         "period_start": start.isoformat(), "period_end": end.isoformat(), "fiscal_year": year, "fiscal_quarter": number,
         "currency": currency, "accounting_basis": basis, "filing": filing, "metrics": metrics,
         "metric_methods": methods, "metric_filings": inputs, "comparisons": {"yoy": {}, "qoq": {}},
@@ -122,6 +128,8 @@ def _supplement(formal, release):
     # Revised or economically different statements must remain independently attributable.
     overlap = [k for k in ("revenue", "net_income") if formal["metrics"].get(k) is not None
                and release["metrics"][k] is not None]
+    if "net_income" in overlap and _income_scope(formal) != _income_scope(release):
+        overlap.remove("net_income")
     if not overlap or not all(isclose(formal["metrics"][k], release["metrics"][k], rel_tol=0.0005) for k in overlap):
         return set()
     added = {k for k in _METRICS if formal["metrics"].get(k) is None and release["metrics"][k] is not None}
@@ -129,7 +137,13 @@ def _supplement(formal, release):
         formal["metrics"][k] = release["metrics"][k]
         formal["metric_methods"][k] = release["metric_methods"][k]
         formal["metric_filings"][k] = release["metric_filings"][k]
+    if "net_income" in added and (scope := _income_scope(release)):
+        formal.setdefault("metric_scopes", {})["net_income"] = scope
     return added
+
+
+def _income_scope(quarter):
+    return (quarter.get("metric_scopes") or {}).get("net_income")
 
 
 def _compare_releases(row, prior, mode, affected, evidence, *, require_comparator):
@@ -142,6 +156,8 @@ def _compare_releases(row, prior, mode, affected, evidence, *, require_comparato
             or (mode == "yoy" and not 350 <= (end - older_end).days <= 380)):
         return
     for metric in affected:
+        if metric == "net_income" and _income_scope(row) != _income_scope(prior):
+            continue
         value, base = row["metrics"].get(metric), prior["metrics"].get(metric)
         if value is None or metric in row["comparisons"][mode]:
             continue
@@ -179,7 +195,8 @@ def _comparison_evidence(raw, release, displayed):
         for metric, value in values.items():
             # A re-presented baseline must be paired with the current metric in the very same release.
             if (_number(value) is None or release["metrics"].get(metric) is None
-                    or displayed["metrics"].get(metric) != release["metrics"][metric]):
+                    or displayed["metrics"].get(metric) != release["metrics"][metric]
+                    or (metric == "net_income" and _income_scope(displayed) != _income_scope(release))):
                 continue
             if release["metric_filings"][metric] == [release["filing"]]:
                 results[day, metric] = value, release["filing"]["url"]
