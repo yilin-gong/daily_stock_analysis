@@ -1,0 +1,206 @@
+"""Quarter, filing acceptance, and original-source financial regressions."""
+
+from datetime import datetime, timezone
+
+import pytest
+
+from src.services import us_filing_source
+from src.services.us_quarterly_earnings import load_quarterly_earnings, normalize_quarterly_earnings
+
+
+CIK = "0000320193"
+LATE = datetime(2026, 12, 1, 18, tzinfo=timezone.utc)
+
+
+def _moment(value):
+    return datetime.fromisoformat(value)
+
+
+def _source():
+    return {"symbol": "AAPL", "cik": CIK, "filings": [], "facts": {"cik": 320193, "facts": {}}}
+
+
+def _filing(source, end, accepted, form="10-Q", items=None, *, filed=None):
+    accession = f"{CIK}-{accepted[2:4]}-{len(source['filings']) + 1:06d}"
+    record = {
+        "accession": accession, "form": form, "filed": filed or accepted[:10], "accepted_at": accepted,
+        "report_date": end, "items": items,
+        "url": f"https://www.sec.gov/Archives/edgar/data/320193/{accession.replace('-', '')}/filing.htm",
+    }
+    source["filings"].append(record)
+    return record
+
+
+def _fact(source, filing, concept, start, value, year, quarter, *, end=None, unit="USD"):
+    namespace, tag = concept.split(":") if ":" in concept else ("us-gaap", concept)
+    table = source["facts"]["facts"].setdefault(namespace, {}).setdefault(tag, {"units": {}})
+    table["units"].setdefault(unit, []).append({
+        "start": start, "end": end or filing["report_date"], "val": value,
+        "fy": year, "fp": quarter, "filed": filing["filed"], "form": filing["form"], "accn": filing["accession"],
+    })
+
+
+def _core(source, filing, start, year, quarter, revenue, income, eps=None):
+    _fact(source, filing, "Revenues", start, revenue, year, quarter)
+    _fact(source, filing, "NetIncomeLoss", start, income, year, quarter)
+    if eps is not None:
+        _fact(source, filing, "EarningsPerShareDiluted", start, eps, year, quarter, unit="USD/shares")
+
+
+def _normalize(source, as_of=LATE):
+    return normalize_quarterly_earnings("AAPL", source, as_of=as_of)
+
+
+def test_original_acceptance_blocks_lookahead_and_amendments_keep_exact_filing_links():
+    source = _source()
+    old = _filing(source, "2025-03-31", "2025-04-30T20:00:00Z")
+    _core(source, old, "2025-01-01", 2025, "Q1", 80, 10, .10)
+    amended = _filing(source, "2025-03-31", "2025-05-02T20:00:00Z", "10-Q/A")
+    _core(source, amended, "2025-01-01", 2025, "Q1", 82, 13, .13)
+    comparison = _filing(source, "2025-06-30", "2025-07-31T20:00:00Z")
+    _fact(source, comparison, "Revenues", "2025-01-01", 999, 2025, "Q2", end="2025-03-31")
+    unverified = _filing(source, "2025-09-30", "2025-10-31T20:00:00Z")
+    unverified["accepted_at"] = "2025-10-31T20:00:00"
+    _core(source, unverified, "2025-07-01", 2025, "Q3", 999, 4)
+
+    assert _normalize(source, _moment("2025-04-30T19:59:59Z"))["quarters"] == []
+    known = _normalize(source, _moment("2025-04-30T16:00:00-04:00"))["quarters"][0]
+    assert known["metrics"]["revenue"] == 80 and known["filing"]["url"] == old["url"]
+    latest = _normalize(source)["quarters"]
+    assert len(latest) == 1
+    assert latest[0]["metrics"]["revenue"] == 82 and latest[0]["filing"]["url"] == amended["url"]
+    assert latest[0]["metric_filings"]["revenue"][0]["accepted_at"] == "2025-05-02T20:00:00+00:00"
+
+
+def test_cumulative_flows_require_matching_fiscal_start_currency_concept_and_historical_filing():
+    source = _source()
+    first = _filing(source, "2025-03-31", "2025-04-30T20:00:00Z")
+    second = _filing(source, "2025-06-30", "2025-07-31T20:00:00Z")
+    third = _filing(source, "2025-09-30", "2025-10-31T20:00:00Z")
+    annual = _filing(source, "2025-12-31", "2026-02-01T20:00:00Z", "10-K")
+    for filing, start, quarter in ((first, "2025-01-01", "Q1"), (second, "2025-04-01", "Q2"), (third, "2025-07-01", "Q3")):
+        _core(source, filing, start, 2025, quarter, 100, 20, .4)
+    for filing, quarter, total in ((first, "Q1", 40), (second, "Q2", 75), (third, "Q3", 105), (annual, "FY", 150)):
+        _fact(source, filing, "NetCashProvidedByUsedInOperatingActivities", "2025-01-01", total, 2025, quarter)
+    for filing, quarter, amounts in ((third, "Q3", (310, 62, 140)), (annual, "FY", (435, 90, 200))):
+        for concept, amount in zip(("Revenues", "NetIncomeLoss", "GrossProfit"), amounts, strict=True):
+            _fact(source, filing, concept, "2025-01-01", amount, 2025, quarter)
+        _fact(source, filing, "EarningsPerShareDiluted", "2025-01-01", 2.45, 2025, quarter, unit="USD/shares")
+    later_q3 = _filing(source, "2025-09-30", "2026-02-02T20:00:00Z", "10-Q/A")
+    _fact(source, later_q3, "Revenues", "2025-01-01", 390, 2025, "Q3")
+    _fact(source, annual, "ProfitLoss", "2025-01-01", 999, 2025, "FY", unit="EUR")
+
+    fourth, third_view, second_view, _ = _normalize(source)["quarters"]
+    assert (fourth["period_start"], fourth["period_end"], fourth["fiscal_quarter"]) == ("2025-10-01", "2025-12-31", 4)
+    assert fourth["currency"] == "USD"
+    assert fourth["metrics"] == {"revenue": 125, "net_income": 28, "diluted_eps": None,
+                                 "gross_profit": 60, "operating_cash_flow": 45, "gross_margin_pct": 48}
+    assert fourth["metric_methods"]["revenue"] == "annual_less_ytd"
+    assert [row["accession"] for row in fourth["metric_filings"]["revenue"]] == [annual["accession"], third["accession"]]
+    assert third_view["metrics"]["operating_cash_flow"] == 30
+    assert second_view["metrics"]["operating_cash_flow"] == 35
+    assert third_view["metric_methods"]["operating_cash_flow"] == "ytd_difference"
+
+
+def test_yoy_profit_turn_and_eps_require_same_scale_comparative_evidence():
+    source = _source()
+    before = _filing(source, "2024-03-31", "2024-05-01T20:00:00Z")
+    after = _filing(source, "2025-03-31", "2025-05-01T20:00:00Z")
+    _core(source, before, "2024-01-01", 2024, "Q1", 100, -10, -.1)
+    _core(source, after, "2025-01-01", 2025, "Q1", 125, 5, .05)
+    _fact(source, after, "EarningsPerShareDiluted", "2024-01-01", -.1, 2025, "Q1", end="2024-03-31", unit="USD/shares")
+    compared = _normalize(source)["quarters"][0]["comparisons"]
+    assert compared["qoq"] == {}
+    assert compared["yoy"]["revenue"]["change_pct"] == 25
+    assert compared["yoy"]["net_income"]["turn"] == "loss_to_profit"
+    assert compared["yoy"]["net_income"]["change_pct"] is None
+    assert compared["yoy"]["diluted_eps"]["previous_period_end"] == "2024-03-31"
+
+    rows = source["facts"]["facts"]["us-gaap"]["EarningsPerShareDiluted"]["units"]["USD/shares"]
+    rows[-1]["val"] = -.05  # Later filing retrospectively changed the per-share scale.
+    current = _normalize(source)["quarters"][0]
+    assert current["metrics"]["diluted_eps"] == .05
+    assert "diluted_eps" not in current["comparisons"]["yoy"]
+
+
+def test_cumulative_cash_is_not_subtracted_over_different_fiscal_starts_or_currencies():
+    source = _source()
+    first = _filing(source, "2025-03-31", "2025-04-29T20:00:00Z")
+    second = _filing(source, "2025-06-30", "2025-07-30T20:00:00Z")
+    _core(source, first, "2025-01-01", 2025, "Q1", 30, 0)
+    _core(source, second, "2025-04-01", 2025, "Q2", 40, -10)
+    _fact(source, first, "NetCashProvidedByUsedInOperatingActivities", "2025-01-01", 50, 2025, "Q1")
+    _fact(source, second, "NetCashProvidedByUsedInOperatingActivities", "2025-01-05", 90, 2025, "Q2")
+    _fact(source, second, "NetCashProvidedByUsedInOperatingActivities", "2025-01-01", 150, 2025, "Q2", unit="EUR")
+    current = _normalize(source)["quarters"][0]
+    assert current["metrics"]["operating_cash_flow"] is None
+    assert current["comparisons"]["qoq"]["net_income"] == {
+        "previous": 0, "current": -10, "delta": -10, "change_pct": None, "turn": None, "previous_period_end": "2025-03-31",
+    }
+
+
+def test_recent_results_announcements_are_independent_and_respect_as_of():
+    source = _source()
+    original = _filing(source, "2025-03-31", "2025-04-25T20:00:00Z", "8-K", "2.02,9.01")
+    periodic = _filing(source, "2025-03-31", "2025-04-30T20:00:00Z")
+    _core(source, periodic, "2025-01-01", 2025, "Q1", 100, 20, .2)
+    _filing(source, "2025-06-01", "2025-06-24T20:00:00Z", "8-K", "2.01,2.020")
+    recent = _filing(source, "2025-07-15", "2025-07-15T20:00:00Z", "8-K", "2.02,9.01")
+    update = _filing(source, "2025-07-15", "2025-07-17T20:00:00Z", "8-K/A", ["2.02"])
+    _filing(source, "2025-08-01", "2025-08-01T20:00:00Z", "8-K", "2.02")
+    early = _normalize(source, _moment("2025-04-26T16:00:00Z"))
+    assert not early["quarters"]
+    assert [item["accession"] for item in early["recent_announcements"]] == [original["accession"]]
+
+    as_of = _normalize(source, _moment("2025-07-16T16:00:00Z"))
+    assert [item["accession"] for item in as_of["recent_announcements"]] == [recent["accession"]]
+    assert len(as_of["quarters"]) == 1
+    later = _normalize(source, _moment("2025-07-18T16:00:00Z"))
+    assert [item["accession"] for item in later["recent_announcements"]] == [update["accession"], recent["accession"]]
+    assert len(later["quarters"]) == 1
+
+
+def test_service_preserves_stale_source_date_and_separate_metrics_coverage(monkeypatch):
+    source = _source()
+    filing = _filing(source, "2025-03-31", "2025-04-30T20:00:00Z")
+    _core(source, filing, "2025-01-01", 2025, "Q1", 80, 10, .10)
+    source.update(source_quality="stale", source_fetched_at="2025-05-01T15:00:00Z", reason="stale_source")
+    monkeypatch.setattr(us_filing_source, "get_filing_source", lambda code, **_: source)
+    payload = load_quarterly_earnings("AAPL.US", as_of=_moment("2025-05-02T16:00:00Z"))
+    assert payload["symbol"] == "AAPL"
+    assert payload["status"] == "partial" and payload["reason"] == "stale_source"
+    assert payload["coverage_reason"] == "limited_quarter_coverage"
+    assert payload["source_fetched_at"] == "2025-05-01T15:00:00+00:00"
+    assert payload["quarters"][0]["filing"]["accepted_at"] == "2025-04-30T20:00:00+00:00"
+
+
+def test_returns_exactly_eight_complete_quarters_latest_first_with_older_comparison():
+    source = _source()
+    for year in (2023, 2024, 2025):
+        for quarter, start, end, accepted in (
+            (1, "01-01", "03-31", "04-30"), (2, "04-01", "06-30", "07-30"),
+            (3, "07-01", "09-30", "10-30"), (4, "10-01", "12-31", "02-02"),
+        ):
+            filing = _filing(source, f"{year}-{end}", f"{year + (quarter == 4)}-{accepted}T20:00:00Z", "10-K" if quarter == 4 else "10-Q")
+            _core(source, filing, f"{year}-{start}", year, "FY" if quarter == 4 else f"Q{quarter}", year + quarter, 10, .2)
+    result = _normalize(source)
+    assert result["status"] == "available"
+    quarters = result["quarters"]
+    assert len(quarters) == 8
+    assert quarters[0]["period_end"] == "2025-12-31" and quarters[-1]["period_end"] == "2024-03-31"
+    assert quarters[-1]["comparisons"]["yoy"]["revenue"]["previous_period_end"] == "2023-03-31"
+    assert quarters[0]["comparisons"]["qoq"]["revenue"]["delta"] == 1
+
+
+@pytest.mark.parametrize("shape", ["mismatched_cik", "bad_filing_link", "not_yet_filed"])
+def test_reject_wrong_issuer_wrong_link_and_future_official_filing_dates(shape):
+    source = _source()
+    filing = _filing(source, "2025-03-31", "2025-04-30T20:00:00Z")
+    _core(source, filing, "2025-01-01", 2025, "Q1", 80, 10, .10)
+    if shape == "mismatched_cik":
+        source["facts"]["cik"] = 1045810
+    elif shape == "bad_filing_link":
+        filing["url"] = filing["url"].replace("www.sec.gov", "example.com")
+    else:
+        filing["filed"] = "2025-05-02"
+    assert not _normalize(source, _moment("2025-05-01T18:00:00Z"))["quarters"]

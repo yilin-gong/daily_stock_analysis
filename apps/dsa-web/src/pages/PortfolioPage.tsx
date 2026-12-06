@@ -1,15 +1,18 @@
 import type React from 'react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AlertTriangle, Layers3, ShieldCheck } from 'lucide-react';
+import { AlertTriangle, FileChartColumn, Layers3, ShieldCheck } from 'lucide-react';
 import { decisionSignalsApi } from '../api/decisionSignals';
 import { portfolioApi } from '../api/portfolio';
 import type { ParsedApiError } from '../api/error';
 import { getParsedApiError } from '../api/error';
-import { ApiErrorAlert, Card, Badge, ConfirmDialog, EmptyState, InlineAlert, StatusDot } from '../components/common';
+import { ApiErrorAlert, Card, Badge, ConfirmDialog, EmptyState, InlineAlert, StatusDot, Tooltip } from '../components/common';
 import { PortfolioSignalSummary } from '../components/decision-signals/DecisionSignalDisplay';
 import { EarningsCalendar } from '../components/earnings/EarningsCalendar';
+import { StockEarningsHistoryDrawer } from '../components/earnings/StockEarningsHistory';
+import { STOCK_EARNINGS_TEXT } from '../components/earnings/stockEarningsText';
 import { PortfolioSectorDailyPnl } from '../components/portfolio/PortfolioSectorDailyPnl';
 import { ReportMarkdownDrawer } from '../components/report/ReportMarkdownDrawer';
+import { getUsQuoteKey, US_INDEX_CODES } from '../components/watchlist/watchlistRowState';
 import { useUiLanguage } from '../contexts/UiLanguageContext';
 import { formatUiText } from '../i18n/uiText';
 import { PORTFOLIO_TEXT } from '../locales/featureText';
@@ -819,6 +822,22 @@ async function loadPortfolioSignalLookup(lookup: PortfolioSignalLookup): Promise
   } catch (err) {
     return { error: getParsedApiError(err).message };
   }
+}
+
+function PositionEarningsAction({ stockCode }: { stockCode: string }) {
+  const { language } = useUiLanguage();
+  const label = STOCK_EARNINGS_TEXT[language].title;
+  const [open, setOpen] = useState(false);
+  return <>
+    <Tooltip content={label}>
+      <button type="button" aria-label={`${label} · ${stockCode}`} aria-haspopup="dialog"
+        className="grid size-11 place-items-center rounded-md text-secondary hover:bg-hover hover:text-foreground focus-visible:outline-2 focus-visible:outline-cyan"
+        onClick={() => setOpen(true)}>
+        <FileChartColumn size={16} aria-hidden="true" />
+      </button>
+    </Tooltip>
+    {open ? <StockEarningsHistoryDrawer scope={{ stockCode }} onClose={() => setOpen(false)} /> : null}
+  </>;
 }
 
 const PortfolioPage: React.FC = () => {
@@ -2037,6 +2056,7 @@ const PortfolioPage: React.FC = () => {
                 <tbody>
                   {positionRows.map((row) => {
                     const rowKey = `${row.accountId}-${row.symbol}-${row.market}`;
+                    const usTicker = row.market === 'us' ? getUsQuoteKey(row.symbol) : '';
                     const analyzing = positionAnalysisLoadingKey === rowKey;
                     const usingSnapshotSignal = Boolean(row.decisionSignalState);
                     const legacySignal = usingSnapshotSignal ? undefined
@@ -2099,14 +2119,19 @@ const PortfolioPage: React.FC = () => {
                         />
                       </td>
                       <td className="py-2 text-right">
-                        <button
-                          type="button"
-                          onClick={() => void handleAnalyzePosition(row)}
-                          disabled={analyzing}
-                          className="btn-secondary px-2 py-1 text-xs disabled:cursor-wait disabled:opacity-60"
-                        >
-                          {analyzing ? text.submitting : text.analyze}
-                        </button>
+                        <div className="inline-flex items-center gap-1 whitespace-nowrap">
+                          {snapshotMatchesAccountScope && usTicker && !US_INDEX_CODES.has(usTicker) ? (
+                            <PositionEarningsAction key={refreshViewKey} stockCode={row.symbol} />
+                          ) : null}
+                          <button
+                            type="button"
+                            onClick={() => void handleAnalyzePosition(row)}
+                            disabled={analyzing}
+                            className="btn-secondary px-2 py-1 text-xs disabled:cursor-wait disabled:opacity-60"
+                          >
+                            {analyzing ? text.submitting : text.analyze}
+                          </button>
+                        </div>
                       </td>
                     </tr>
                     );

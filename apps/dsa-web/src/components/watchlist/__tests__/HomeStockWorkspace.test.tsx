@@ -1,6 +1,7 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { earningsCalendarApi } from '../../../api/earningsCalendar';
+import { stockEarningsApi } from '../../../api/stockEarnings';
 import { watchlistQuotesApi } from '../../../api/watchlistQuotes';
 import { watchlistSessionChartApi } from '../../../api/watchlistSessionChart';
 import { watchlistTechnicalChartApi } from '../../../api/watchlistTechnicalChart';
@@ -15,6 +16,10 @@ vi.mock('../../../api/watchlistQuotes', () => ({
 
 vi.mock('../../../api/earningsCalendar', () => ({
   earningsCalendarApi: { getSnapshot: vi.fn() },
+}));
+vi.mock('../../../api/stockEarnings', async (original) => ({
+  ...await original<typeof import('../../../api/stockEarnings')>(),
+  stockEarningsApi: { getHistory: vi.fn(), getCall: vi.fn() },
 }));
 vi.mock('../../../api/watchlistSessionChart', () => ({ watchlistSessionChartApi: { getChart: vi.fn() } }));
 vi.mock('../../../api/watchlistTechnicalChart', () => ({ watchlistTechnicalChartApi: { getChart: vi.fn() } }));
@@ -102,11 +107,36 @@ describe('HomeStockWorkspace', () => {
     vi.mocked(watchlistQuotesApi.getSnapshot).mockImplementation(() => new Promise(() => undefined));
     vi.mocked(earningsCalendarApi.getSnapshot).mockReset();
     vi.mocked(earningsCalendarApi.getSnapshot).mockImplementation(() => new Promise(() => undefined));
+    vi.mocked(stockEarningsApi.getHistory).mockReset();
+    vi.mocked(stockEarningsApi.getCall).mockReset();
     vi.mocked(watchlistTechnicalChartApi.getChart).mockReset().mockImplementation(() => new Promise(() => undefined));
     vi.mocked(watchlistSessionChartApi.getChart).mockReset().mockImplementation(() => new Promise(() => undefined));
   });
 
   afterEach(() => window.localStorage.removeItem(WATCHLIST_SORT_STORAGE_KEY));
+
+  it('opens earnings for an eligible watchlist stock without requiring a saved report', async () => {
+    vi.mocked(stockEarningsApi.getHistory).mockResolvedValue({
+      symbol: 'AAPL', reportId: null, asOf: '2026-12-04T22:00:00Z', source: 'sec_edgar',
+      status: 'unavailable', reason: 'no_verified_quarters', quarters: [],
+    });
+    const workspace = renderWorkspace({ watchlistRows: [
+      { code: 'AAPL', stockName: 'Apple', analyzedToday: false },
+      { code: 'SPX', assetType: 'index', analyzedToday: false },
+    ] });
+    expect(stockEarningsApi.getHistory).not.toHaveBeenCalled();
+    expect(screen.queryByRole('button', { name: '查看 SPX 财报' })).not.toBeInTheDocument();
+    const button = screen.getByRole('button', { name: '查看 AAPL 财报' });
+    button.focus();
+    fireEvent.click(button);
+    const drawer = screen.getByRole('dialog', { name: '历史财报 · Apple (AAPL)' });
+    expect(await within(drawer).findByText('暂无可核实的季度财报。')).toBeVisible();
+    expect(stockEarningsApi.getHistory).toHaveBeenCalledExactlyOnceWith('AAPL', null, expect.any(AbortSignal));
+    expect(stockEarningsApi.getCall).not.toHaveBeenCalled();
+    expect(workspace.onHistoryItemClick).not.toHaveBeenCalled();
+    fireEvent.keyDown(drawer, { key: 'Escape' });
+    expect(button).toHaveFocus();
+  });
 
   it('shows the latest saved advice beside the symbol and preserves explicit missing advice', () => {
     const stockDate = '2026-12-04T09:15:00-05:00';

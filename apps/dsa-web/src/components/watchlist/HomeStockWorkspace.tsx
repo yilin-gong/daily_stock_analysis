@@ -7,6 +7,7 @@ import {
   CalendarDays,
   CheckCircle2,
   ChartCandlestick,
+  FileChartColumn,
   Minus,
   Play,
   Plus,
@@ -16,6 +17,7 @@ import {
 import { Badge, Button, InlineAlert, Input, ScrollArea, StatusDot, Tooltip } from '../common';
 import { DashboardPanelHeader, DashboardStateBlock } from '../dashboard';
 import { EarningsCalendar } from '../earnings/EarningsCalendar';
+import { StockEarningsHistoryDrawer } from '../earnings/StockEarningsHistory';
 import { StockBar } from '../history';
 import type { WatchlistQuote, WatchlistQuotesSnapshot, WatchlistSession } from '../../api/watchlistQuotes';
 import { useWatchlistQuotes, type WatchlistQuotesState } from '../../hooks/useWatchlistQuotes';
@@ -403,10 +405,11 @@ const WatchlistRowItem: React.FC<{
   onRemove: (code: string) => Promise<void>;
   onOpenDetail: (row: HomeWatchlistRow) => void;
   onOpenChart?: () => void;
+  onOpenEarnings?: () => void;
   managing: boolean;
   disabled: boolean;
   selected: boolean;
-}> = ({ row, showQuote, quote, session, quotesPending, quotesUnavailable, onRemove, onOpenDetail, onOpenChart, managing, disabled, selected }) => {
+}> = ({ row, showQuote, quote, session, quotesPending, quotesUnavailable, onRemove, onOpenDetail, onOpenChart, onOpenEarnings, managing, disabled, selected }) => {
   const { t, language } = useUiLanguage();
   const signalDescriptionId = useId();
   const quoteDescriptionId = useId();
@@ -498,12 +501,19 @@ const WatchlistRowItem: React.FC<{
         ) : null}
       </button>
       {managing || onOpenChart ? (
-        <div className={styles.rowActions}>
+        <div className={styles.rowActions} data-stock-tools={Boolean(onOpenChart && onOpenEarnings)}>
           {onOpenChart ? (
             <button type="button" className={styles.openChart} onClick={onOpenChart}
               aria-label={adviceText.chartFor(row.code)} aria-haspopup="dialog">
               <ChartCandlestick size={15} aria-hidden="true" />
               <span>{adviceText.chart}</span>
+            </button>
+          ) : null}
+          {onOpenEarnings ? (
+            <button type="button" className={styles.openChart} onClick={onOpenEarnings}
+              aria-label={adviceText.earningsFor(row.code)} aria-haspopup="dialog">
+              <FileChartColumn size={15} aria-hidden="true" />
+              <span>{adviceText.earnings}</span>
             </button>
           ) : null}
           {managing ? (
@@ -580,6 +590,7 @@ export const HomeStockWorkspace: React.FC<HomeStockWorkspaceProps> = ({
   const [draftCode, setDraftCode] = useState('');
   const [session, setSession] = useState<WatchlistSession>('regular');
   const [chart, setChart] = useState<{ code: string; name?: string } | null>(null);
+  const [earnings, setEarnings] = useState<{ code: string; name?: string } | null>(null);
   const [sort, setSort] = useState(readWatchlistSort);
   const [manageOpen, setManageOpen] = useState(false);
   const [scheduleOpen, setScheduleOpen] = useState(false);
@@ -961,15 +972,18 @@ export const HomeStockWorkspace: React.FC<HomeStockWorkspaceProps> = ({
                 </div>
               </div>
               <ul aria-label={t('watchlist.title')}>
-                {sortedRows.map((row) => (
-                  <WatchlistRowItem
+                {sortedRows.map((row) => {
+                  const quoteKey = getUsQuoteKey(row.code);
+                  const hasStockTools = Boolean(quoteKey && row.assetType !== 'index' && !US_INDEX_CODES.has(quoteKey));
+                  const instrument = { code: row.code, name: row.latestItem?.stockName ?? row.stockName };
+                  return <WatchlistRowItem
                     key={row.code}
                     row={row}
-                    showQuote={Boolean(getUsQuoteKey(row.code))}
-                    quote={quotesByCode.get(getUsQuoteKey(row.code))}
+                    showQuote={Boolean(quoteKey)}
+                    quote={quotesByCode.get(quoteKey)}
                     session={session}
-                    onOpenChart={getUsQuoteKey(row.code) && row.assetType !== 'index' && !US_INDEX_CODES.has(getUsQuoteKey(row.code))
-                      ? () => setChart({ code: row.code, name: row.latestItem?.stockName ?? row.stockName }) : undefined}
+                    onOpenChart={hasStockTools ? () => setChart(instrument) : undefined}
+                    onOpenEarnings={hasStockTools ? () => setEarnings(instrument) : undefined}
                     quotesPending={quotesPending}
                     quotesUnavailable={quotesState.isError}
                     onRemove={async (code) => {
@@ -989,8 +1003,8 @@ export const HomeStockWorkspace: React.FC<HomeStockWorkspaceProps> = ({
                         )
                       )
                     }
-                  />
-                ))}
+                  />;
+                })}
               </ul>
             </div>
             {hasUsQuotes ? (
@@ -1047,6 +1061,9 @@ export const HomeStockWorkspace: React.FC<HomeStockWorkspaceProps> = ({
       )}
       {chart ? (
         <WatchlistSessionChart key={chart.code} stockCode={chart.code} stockName={chart.name} onClose={() => setChart(null)} />
+      ) : null}
+      {earnings ? (
+        <StockEarningsHistoryDrawer scope={{ stockCode: earnings.code }} stockName={earnings.name} onClose={() => setEarnings(null)} />
       ) : null}
     </aside>
   );

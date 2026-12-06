@@ -20,6 +20,7 @@ from fastapi import APIRouter, File, HTTPException, Query, Request, UploadFile, 
 
 from api.deps import get_config_dep, get_database_manager, get_system_config_service
 
+from api.v1.endpoints.stock_earnings import router as stock_earnings_router
 from api.v1.schemas.stocks import (
     AnalystPriceTargetsResponse,
     EarningsCalendarLookup,
@@ -64,6 +65,7 @@ from data_provider.us_index_mapping import is_us_stock_code
 logger = logging.getLogger(__name__)
 
 router = APIRouter()
+router.include_router(stock_earnings_router)
 
 # 须在 /{stock_code} 路由之前定义
 ALLOWED_MIME_STR = ", ".join(ALLOWED_MIME)

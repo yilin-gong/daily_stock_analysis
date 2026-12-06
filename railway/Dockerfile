@@ -170,6 +170,9 @@ FROM dsa-base
 RUN apt-get update && apt-get install -y --no-install-recommends tini \
     && rm -rf /var/lib/apt/lists/*
 
+# Read issuer-published PDF earnings call transcripts.
+RUN python -m pip install --no-cache-dir --only-binary=:all: --no-deps pypdf==6.21.4
+
 ENV ENV_FILE=/app/data/runtime.env \
     DATABASE_PATH=/app/data/stock_analysis.db \
     TZ=America/New_York \

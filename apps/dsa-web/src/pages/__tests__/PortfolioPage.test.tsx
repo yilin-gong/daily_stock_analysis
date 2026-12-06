@@ -4,6 +4,7 @@ import { decisionSignalsApi } from '../../api/decisionSignals';
 import { earningsCalendarApi } from '../../api/earningsCalendar';
 import { createApiError, createParsedApiError } from '../../api/error';
 import { historyApi } from '../../api/history';
+import { stockEarningsApi } from '../../api/stockEarnings';
 import { UiLanguageProvider } from '../../contexts/UiLanguageContext';
 import type { DecisionSignalItem } from '../../types/decisionSignals';
 import type { PortfolioSectorDailyPnl } from '../../types/portfolio';
@@ -405,6 +406,44 @@ describe('PortfolioPage FX refresh', () => {
     await waitFor(() => expect(lookup).toHaveBeenCalledWith(['AAPL', 'MSFT'], expect.any(AbortSignal)));
     fireEvent.change(screen.getByRole('combobox', { name: '账户视图' }), { target: { value: '2' } });
     await waitFor(() => expect(lookup).toHaveBeenLastCalledWith(['MSFT'], expect.any(AbortSignal)));
+  });
+
+  it('opens stock-specific earnings on demand for US positions only', async () => {
+    getAccounts.mockResolvedValue(makeAccounts([{ id: 1, name: 'First account' }, { id: 2, name: 'Second account' }]));
+    const first = makeSnapshot({ accountId: 1, positions: [
+      makePosition({ symbol: 'AAPL', market: 'us' }), makePosition({ symbol: '^GSPC', market: 'us' }),
+    ] });
+    const second = makeSnapshot({ accountId: 2, positions: [
+      makePosition({ symbol: 'MSFT', market: 'us' }), makePosition({ symbol: '00700', market: 'hk' }),
+    ] });
+    getSnapshot.mockImplementation(async ({ accountId }: { accountId?: number } = {}) => {
+      if (accountId === 1) return first;
+      if (accountId === 2) return second;
+      return { ...first, accountCount: 2, accounts: [...first.accounts, ...second.accounts] };
+    });
+    const getHistory = vi.spyOn(stockEarningsApi, 'getHistory').mockResolvedValue({
+      symbol: 'AAPL', reportId: null, asOf: null, status: 'unavailable', source: 'sec_edgar', reason: null, quarters: [],
+    });
+    try {
+      render(<PortfolioPage />);
+      const aapl = await screen.findByRole('button', { name: '历史财报 · AAPL' });
+      const account = screen.getByRole('combobox', { name: '账户视图' });
+      expect(screen.queryByRole('button', { name: '历史财报 · ^GSPC' })).toBeNull();
+      expect(screen.queryByRole('button', { name: '历史财报 · 00700' })).toBeNull();
+      expect(getHistory).not.toHaveBeenCalled();
+
+      fireEvent.click(aapl);
+      expect(await screen.findByRole('dialog', { name: '历史财报 · AAPL' })).toBeInTheDocument();
+      expect(getHistory).toHaveBeenCalledExactlyOnceWith('AAPL', null, expect.any(AbortSignal));
+      expect(analyzePosition).not.toHaveBeenCalled();
+
+      fireEvent.change(account, { target: { value: '2' } });
+      expect(await screen.findByRole('button', { name: '历史财报 · MSFT' })).toBeInTheDocument();
+      expect(screen.queryByRole('dialog', { name: '历史财报 · AAPL' })).toBeNull();
+      expect(getHistory).toHaveBeenCalledTimes(1);
+    } finally {
+      getHistory.mockRestore();
+    }
   });
 
   it('never renders late holdings or risk from a previous account', async () => {

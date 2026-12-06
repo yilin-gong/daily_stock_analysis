@@ -129,6 +129,14 @@
   justify-items: center;
 }
 
+.rowActions[data-stock-tools='true'] {
+  grid-template-columns: repeat(2, 44px);
+}
+
+.rowActions[data-stock-tools='true'] .remove {
+  grid-column: 2;
+}
+
 .openChart {
   display: grid;
   min-height: 44px;
@@ -205,6 +213,11 @@
 .columnHeader[data-managing='false'][data-chart='false'],
 .row[data-managing='false'][data-chart='false'] {
   grid-template-columns: minmax(0, 1fr);
+}
+
+.columnHeader[data-chart='true'],
+.row[data-chart='true'] {
+  grid-template-columns: minmax(0, 1fr) 88px;
 }
 
 .columnHeaderMain,
