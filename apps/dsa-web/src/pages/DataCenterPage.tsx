@@ -4,6 +4,7 @@ import { Database, RefreshCw, Settings2 } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { dataCapabilityApi } from '../api/dataCapability';
 import { AppPage, Badge, Button, Card, EmptyState, InlineAlert, Loading, PageHeader } from '../components/common';
+import { MarketNewsSourceMonitor } from '../components/intelligence/MarketNews';
 import { useUiLanguage } from '../contexts/UiLanguageContext';
 import type { UiTextKey } from '../i18n/uiText';
 import type { DataCapabilityOverview, DataDatasetQuality, DataDatasetStatus, DataProviderCapability, DatasetQualityStatus } from '../types/dataCapability';
@@ -305,6 +306,7 @@ const DataCenterPage: React.FC = () => {
   const [overview, setOverview] = useState<DataCapabilityOverview | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadFailed, setLoadFailed] = useState(false);
+  const [newsRefresh, setNewsRefresh] = useState(0);
   const requestGeneration = useRef(0);
   const timestampFormatter = useMemo(() => new Intl.DateTimeFormat(language === 'zh' ? 'zh-CN' : 'en-US', {
     year: 'numeric', month: '2-digit', day: '2-digit',
@@ -401,11 +403,16 @@ const DataCenterPage: React.FC = () => {
           >
             <Settings2 className="h-4 w-4" aria-hidden="true" />{t('dataCenter.openSettings')}
           </Link>
-          <Button size="sm" variant="secondary" className="min-h-11" isLoading={loading} loadingText={t('dataCenter.refreshing')} onClick={() => void load()}>
+          <Button size="sm" variant="secondary" className="min-h-11" isLoading={loading} loadingText={t('dataCenter.refreshing')} onClick={() => {
+            setNewsRefresh((value) => value + 1);
+            void load();
+          }}>
             <RefreshCw className="h-4 w-4" aria-hidden="true" />{t('dataCenter.refresh')}
           </Button>
         </div>
       </div>
+
+      {market === 'all' || market === 'us' ? <MarketNewsSourceMonitor refresh={newsRefresh} /> : null}
 
       {loadFailed ? (
         <InlineAlert

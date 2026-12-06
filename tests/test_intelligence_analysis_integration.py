@@ -4,10 +4,11 @@
 from __future__ import annotations
 
 from dataclasses import replace
+import json
 import os
 import tempfile
 import unittest
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from unittest.mock import patch
 
 from src.config import Config, get_config
@@ -74,6 +75,37 @@ class PersistedIntelligenceAnalysisIntegrationTestCase(unittest.TestCase):
         self.assertIn("本地资讯证据池", context)
         self.assertIn("Company wins major AI order", context)
         self.assertIn("https://news.example.com/symbol", context)
+
+    def test_us_report_uses_matching_monitor_items_and_keeps_generic_sources(self) -> None:
+        repo = IntelligenceRepository()
+        stamp = (datetime.now(timezone.utc) - timedelta(minutes=2)).replace(tzinfo=None)
+        common = {"scope_type": "market", "scope_value": None, "market": "us", "published_at": stamp, "fetched_at": stamp}
+        repo.upsert_items([
+            {**common, "source_name": "Global live", "source_type": "wallstreetcn", "market": "global",
+             "title": "$NVDA company bulletin", "url": "https://wallstreetcn.com/livenews/3211101"},
+            {**common, "source_name": "US live", "source_type": "wallstreetcn",
+             "title": "Unrelated company bulletin", "url": "https://wallstreetcn.com/livenews/3211102"},
+            {**common, "source_name": "Unusual Whales (X)", "source_type": "unusual_whales",
+             "title": "$NVDA post from the selected account", "url": "https://x.com/unusual_whales/status/2010000000000000001",
+             "raw_payload": json.dumps({"source": "unusual_whales", "symbols": ["NVDA"]})},
+            {**common, "source_name": "Unusual Whales (X)", "source_type": "unusual_whales",
+             "title": "$TSLA post from the selected account", "url": "https://x.com/unusual_whales/status/2010000000000000002",
+             "raw_payload": json.dumps({"source": "unusual_whales", "symbols": ["TSLA"]})},
+            {**common, "source_name": "market-feed", "source_type": "rss",
+             "title": "Existing market bulletin", "url": "https://news.example.com/us-market"},
+        ])
+        pipeline = StockAnalysisPipeline.__new__(StockAnalysisPipeline)
+        pipeline.config = replace(self.config, news_intel_auto_fetch_enabled=False)
+        company_links = set()
+        context = pipeline._load_persisted_intelligence_context(
+            code="NVDA", stock_name="NVIDIA", market="us", symbol_links=company_links,
+        ) or ""
+        self.assertIn("https://wallstreetcn.com/livenews/3211101", context)
+        self.assertIn("https://x.com/unusual_whales/status/2010000000000000001", context)
+        self.assertIn("https://news.example.com/us-market", context)
+        self.assertNotIn("3211102", context)
+        self.assertNotIn("2010000000000000002", context)
+        self.assertFalse(company_links)
 
     def test_finnhub_is_used_only_when_linked_ticker_evidence_is_missing(self) -> None:
         repo = IntelligenceRepository()

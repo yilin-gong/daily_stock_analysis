@@ -88,6 +88,7 @@ from src.services.finnhub_news import get_finnhub_company_news_context
 from src.services.yahoo_issuer_news import get_yahoo_issuer_news_context
 from src.services.report_news_evidence import (
     combine_report_news_context,
+    list_monitored_company_news,
     public_report_news_url,
     report_news_context_for_analysis,
     report_news_published_at,
@@ -3486,10 +3487,24 @@ class StockAnalysisPipeline:
                 for scope_value in _symbol_scope_lookup_values(code, market)
             ]
             for filters in symbol_filters + [{"scope_type": "market", "market": market}]:
+                if market == "us" and filters["scope_type"] == "market":
+                    monitored = list_monitored_company_news(
+                        service, code=code, stock_name=stock_name, days=days,
+                        limit=min(3, limit - len(collected)), now=market_now,
+                    )
+                    for item in monitored:
+                        if item["url"] not in seen_urls:
+                            seen_urls.add(item["url"])
+                            collected.append(item)
+                    if len(collected) >= limit:
+                        break
+                    filters.update(exclude_source_types=("wallstreetcn", "unusual_whales"))
                 payload = service.list_items(published_days=days, page=1, page_size=limit, **filters)
                 for item in payload.get("items", []):
                     if not isinstance(item, dict):
                         continue
+                    if item.get("source_type") in {"wallstreetcn", "unusual_whales"}:
+                        continue  # Monitored sources enter only through company matching above.
                     published_at = report_news_published_at(item.get("published_at"))
                     if published_at:
                         if len(published_at) == 10 and published_at > market_now.date().isoformat():

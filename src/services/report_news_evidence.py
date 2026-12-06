@@ -3,7 +3,7 @@
 import json
 import re
 from collections.abc import Callable, Generator, Iterator
-from datetime import date, datetime
+from datetime import date, datetime, timedelta, timezone
 from ipaddress import ip_address
 from urllib.parse import parse_qsl, urlsplit
 from zoneinfo import ZoneInfo
@@ -28,6 +28,15 @@ SOURCE_METADATA = "source_metadata"
 _MAX_URL_LENGTH = 2048
 _MAX_TITLE_LENGTH = 300
 _MAX_SNIPPET_LENGTH = 200
+_WALLSTREETCN_LIVE_PATH = re.compile(r"/livenews/[1-9][0-9]{0,18}/?")
+_UNUSUAL_WHALES_STATUS_PATH = re.compile(r"/unusual_whales/status/[1-9][0-9]{0,19}/?")
+_MONITORED_NEWS = {
+    "wallstreetcn": ("wallstreetcn.com", _WALLSTREETCN_LIVE_PATH, "华尔街见闻", ("us", "global")),
+    "unusual_whales": ("x.com", _UNUSUAL_WHALES_STATUS_PATH, "Unusual Whales (X)", ("us",)),
+}
+_TICKER_CONTEXT = re.compile(r"美股|股价|收盘|财报|期权|nasdaq|nyse|earnings|shares|stocks?", re.I)
+_APPLE_COMPANY_CONTEXT = re.compile(r"苹果(?:公司|股价|财报|发布|宣布)|Apple Inc\.|iPhone|iPad|App Store|Tim Cook|库克", re.I)
+_MONITORED_ROWS_PER_FEED = 60
 
 
 def _web_url(value: str | None) -> str:
@@ -155,6 +164,83 @@ def report_news_published_at(value: object) -> str:
         return stamp.isoformat() if stamp.utcoffset() is not None else stamp.date().isoformat()
     except ValueError:
         return ""
+
+
+def _wallstreetcn_company_headline_match(title, code, names):
+    from src.search_service import SearchService
+
+    code_pattern = re.escape(code).replace(r"\.", "[.-]")
+    if re.search(rf"(?<![A-Za-z])(?:\$|(?i:NYSE|NASDAQ|AMEX)\s*:\s*){code_pattern}(?![A-Za-z0-9.])", title):
+        return True
+    if len(code) >= 3 and re.search(rf"(?<![A-Za-z0-9.]){code_pattern}(?=$|[^A-Za-z0-9.]|\.(?:US|O|N)\b)", title):
+        return True
+    return any(SearchService._contains_identity_term(title, name) and (
+        bool(_APPLE_COMPANY_CONTEXT.search(title)) if name.casefold() in {"苹果", "apple"}
+        else name.casefold() not in SearchService._AMBIGUOUS_EN_COMPANY_NAMES or bool(_TICKER_CONTEXT.search(title))
+    ) for name in names)
+
+
+def list_monitored_company_news(service, *, code, days, limit=2, stock_name="", now=None, include_social=True):
+    """Read bounded, dated company evidence from the selected monitored publishers."""
+    from data_provider.us_index_mapping import is_us_stock_code
+    from src.data.stock_index_loader import get_stock_name_index_map
+    from src.data.stock_mapping import STOCK_ENGLISH_NAME_MAP, STOCK_NAME_MAP
+
+    code = code.strip().upper().removesuffix(".US").replace("-", ".")
+    if not is_us_stock_code(code) or limit < 1:
+        return []
+    canonical_name = STOCK_NAME_MAP.get(code) or get_stock_name_index_map().get(code)
+    names = {name for name in (canonical_name, stock_name, *STOCK_ENGLISH_NAME_MAP.get(code, ()))
+             if isinstance(name, str) and name.casefold() != code.casefold() and len(name) >= 2}
+    cutoff = now or datetime.now(timezone.utc)
+    earliest = cutoff - timedelta(days=days)
+    items = {}
+    for source_type, (host, article_path, publisher, markets) in _MONITORED_NEWS.items():
+        if source_type == "unusual_whales" and not include_social:
+            continue
+        for market in markets:
+            try:
+                response = service.list_items(
+                    scope_type="market", market=market, source_type=source_type, published_days=days,
+                    page=1, page_size=_MONITORED_ROWS_PER_FEED,
+                )
+            except Exception:
+                continue
+            for row in response.get("items", []):
+                if (not isinstance(row, dict) or row.get("source_type") != source_type
+                        or row.get("scope_type") != "market" or row.get("market") != market):
+                    continue
+                title = " ".join(str(row.get("title") or "").split())[:_MAX_TITLE_LENGTH]
+                url = public_report_news_url(row.get("url"))
+                if not title or not url:
+                    continue
+                parsed = urlsplit(url)
+                if parsed.scheme != "https" or parsed.hostname != host or not article_path.fullmatch(parsed.path):
+                    continue
+                stamp = _monitored_news_timestamp(row.get("published_at"))
+                if not stamp or not earliest <= stamp <= cutoff:
+                    continue
+                if source_type == "unusual_whales":
+                    symbols = row.get("symbols")
+                    if not isinstance(symbols, (list, tuple)) or code not in symbols:
+                        continue
+                elif not _wallstreetcn_company_headline_match(title, code, names):
+                    continue
+                canonical = f"https://{host}{parsed.path.rstrip('/')}"
+                items.setdefault(canonical, {**row, "title": title, "url": canonical, "source": publisher,
+                                             "published_at": stamp.isoformat()})
+    return sorted(items.values(), key=lambda row: datetime.fromisoformat(row["published_at"]), reverse=True)[:limit]
+
+
+def _monitored_news_timestamp(value):
+    # Both monitors explicitly store timestamps in UTC, including on the older SQLite schema.
+    if not isinstance(value, str) or len(value) <= 10:
+        return None
+    try:
+        stamp = datetime.fromisoformat(value)
+        return stamp.replace(tzinfo=timezone.utc) if stamp.utcoffset() is None else stamp
+    except ValueError:
+        return None
 
 
 def _saved_evidence(news_content: str | None, code: str) -> Iterator[dict[str, str]]:

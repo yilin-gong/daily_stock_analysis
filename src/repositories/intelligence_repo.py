@@ -3,13 +3,15 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
-from sqlalchemy import and_, delete, desc, func, or_, select
+from sqlalchemy import and_, delete, desc, func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 
 from src.storage import DatabaseManager, IntelligenceItem, IntelligenceSource, INTELLIGENCE_ITEM_NULL_SCOPE_VALUE
+
+_MONITORED_SOURCE_TYPES = ("wallstreetcn", "unusual_whales")
 
 
 class IntelligenceRepository:
@@ -46,7 +48,8 @@ class IntelligenceRepository:
             if row is None:
                 return
             row.enabled = bool(enabled)
-            row.updated_at = datetime.now()
+            row.updated_at = (datetime.now(timezone.utc).replace(tzinfo=None) if row.source_type in _MONITORED_SOURCE_TYPES
+                              else datetime.now())
             session.commit()
 
     def list_sources(
@@ -105,6 +108,30 @@ class IntelligenceRepository:
             row.updated_at = datetime.now()
             session.commit()
 
+    def claim_monitored_fetch(self, source_id: int, *, now: datetime, interval: timedelta) -> bool:
+        source = IntelligenceSource
+        expired = and_(source.last_status == "fetching", source.updated_at <= now - timedelta(minutes=2))
+        idle = or_(source.last_status.is_(None), source.last_status != "fetching", expired)
+        due = or_(source.last_status.is_(None), source.updated_at <= now - interval, expired)
+        with self.db.get_session() as session:
+            claimed = session.execute(update(source).where(
+                source.id == source_id, source.source_type.in_(_MONITORED_SOURCE_TYPES), source.enabled.is_(True), idle, due,
+            ).values(last_status="fetching", last_error=None, updated_at=now))
+            session.commit()
+            return claimed.rowcount == 1
+
+    def finish_monitored_fetch(
+        self, source_id: int, *, claimed_at: datetime, now: datetime, error: str | None = None,
+    ) -> None:
+        source = IntelligenceSource
+        fields = {"last_status": "failed" if error is not None else "success", "last_error": error, "updated_at": now}
+        if error is None:
+            fields["last_fetched_at"] = now
+        with self.db.get_session() as session:
+            session.execute(update(source).where(source.id == source_id, source.source_type.in_(_MONITORED_SOURCE_TYPES),
+                                                 source.last_status == "fetching", source.updated_at == claimed_at).values(**fields))
+            session.commit()
+
     def upsert_items(self, items: Iterable[Dict[str, Any]]) -> int:
         saved = 0
         with self.db.get_session() as session:
@@ -152,6 +179,8 @@ class IntelligenceRepository:
     def list_items(
         self,
         *,
+        source_type: Optional[str] = None,
+        exclude_source_types: tuple[str, ...] = (),
         scope_type: Optional[str] = None,
         scope_value: Optional[str] = None,
         market: Optional[str] = None,
@@ -162,6 +191,10 @@ class IntelligenceRepository:
         page_size: int = 50,
     ) -> Tuple[List[IntelligenceItem], int]:
         conditions = []
+        if source_type:
+            conditions.append(IntelligenceItem.source_type == source_type)
+        if exclude_source_types:
+            conditions.append(IntelligenceItem.source_type.not_in(exclude_source_types))
         if scope_type:
             conditions.append(IntelligenceItem.scope_type == scope_type)
         if scope_value:
@@ -175,10 +208,11 @@ class IntelligenceRepository:
         if query:
             pattern = f"%{query.strip()}%"
             conditions.append(or_(IntelligenceItem.title.like(pattern), IntelligenceItem.summary.like(pattern)))
+        clock = datetime.now(timezone.utc).replace(tzinfo=None) if source_type in _MONITORED_SOURCE_TYPES else datetime.now()
         if days is not None:
-            conditions.append(IntelligenceItem.fetched_at >= datetime.now() - timedelta(days=max(1, int(days))))
+            conditions.append(IntelligenceItem.fetched_at >= clock - timedelta(days=max(1, int(days))))
         if published_days is not None:
-            published_cutoff = datetime.now() - timedelta(days=max(1, int(published_days)))
+            published_cutoff = clock - timedelta(days=max(1, int(published_days)))
             conditions.append(IntelligenceItem.published_at >= published_cutoff)
         where_clause = and_(*conditions) if conditions else True
         safe_page = max(1, int(page))

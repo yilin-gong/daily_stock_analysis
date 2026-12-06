@@ -7,7 +7,7 @@ from typing import List, Literal, Optional
 
 from pydantic import BaseModel, Field
 
-SourceTypeValue = Literal["rss", "atom", "newsnow"]
+SourceTypeValue = Literal["rss", "atom", "newsnow", "wallstreetcn", "unusual_whales"]
 ScopeTypeValue = Literal["symbol", "market", "sector"]
 MarketValue = Literal["cn", "hk", "us", "jp", "kr", "tw", "global"]
 
@@ -101,6 +101,7 @@ class IntelligenceItem(BaseModel):
     scope_type: str
     scope_value: Optional[str] = None
     market: str
+    symbols: List[str] = Field(default_factory=list)
 
 
 class IntelligenceSampleItem(BaseModel):
@@ -126,6 +127,8 @@ class IntelligenceFetchResponse(BaseModel):
     saved_count: Optional[int] = None
     retention_deleted: Optional[int] = None
     dry_run: Optional[bool] = None
+    skipped: Optional[bool] = None
+    reason: Optional[str] = None
     sample_items: List[IntelligenceSampleItem] = Field(default_factory=list)
     results: Optional[List[dict]] = None
     error: Optional[str] = None

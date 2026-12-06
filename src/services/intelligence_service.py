@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import ipaddress
 import json
@@ -11,7 +12,7 @@ import re
 import socket
 import threading
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
 from typing import Any, Dict, List, Optional
 from urllib.parse import parse_qsl, urlencode, urljoin, urlparse, urlunparse
@@ -21,12 +22,12 @@ import requests
 from sqlalchemy.exc import IntegrityError
 
 from src.config import Config, get_config
-from src.repositories.intelligence_repo import IntelligenceRepository
+from src.repositories.intelligence_repo import IntelligenceRepository, _MONITORED_SOURCE_TYPES
 from src.storage import IntelligenceSource, INTELLIGENCE_ITEM_NULL_SCOPE_VALUE
 from src.services.run_diagnostics import sanitize_diagnostic_text
 
 logger = logging.getLogger(__name__)
-_ALLOWED_SOURCE_TYPES = {"rss", "atom", "newsnow"}
+_ALLOWED_SOURCE_TYPES = {"rss", "atom", "newsnow", *_MONITORED_SOURCE_TYPES}
 _ALLOWED_SCOPE_TYPES = {"symbol", "market", "sector"}
 _ALLOWED_MARKETS = {"cn", "hk", "us", "jp", "kr", "tw", "global"}
 _PRIVATE_HOSTNAMES = {"localhost", "localhost.localdomain"}
@@ -37,6 +38,24 @@ _REDIRECT_STATUS_CODES = {301, 302, 303, 307, 308}
 _DISABLE_REQUEST_PROXIES = {"http": None, "https": None}
 _DNS_GUARD_LOCK = threading.Lock()
 _AUTO_FETCH_MIN_INTERVAL_SECONDS = 60 * 60
+_MONITOR_INTERVAL = timedelta(minutes=15)
+_MONITOR_POLL_SECONDS = 60
+_WALLSTREETCN_TEMPLATE_SPECS = (
+    ("us-stock", "华尔街见闻美股快讯", "us", "华尔街见闻官方美股快讯，仅保存公开标题、简短摘要和原文链接。"),
+    ("global", "华尔街见闻全球快讯", "global", "华尔街见闻官方全球快讯，仅保存公开标题、简短摘要和原文链接。"),
+)
+_WALLSTREETCN_TEMPLATES = tuple({
+    "template_id": f"wallstreetcn-{channel}", "name": name, "source_type": "wallstreetcn",
+    "url": f"https://wallstreetcn.com/live/{channel}", "scope_type": "market", "market": market, "description": description,
+} for channel, name, market, description in _WALLSTREETCN_TEMPLATE_SPECS)
+_WALLSTREETCN_CHANNELS = {f"https://wallstreetcn.com/live/{channel}": (channel, market)
+                         for channel, _, market, _ in _WALLSTREETCN_TEMPLATE_SPECS}
+_UNUSUAL_WHALES_PROFILE = "https://x.com/unusual_whales"
+_MONITORED_TEMPLATES = (*_WALLSTREETCN_TEMPLATES, {
+    "template_id": "unusual-whales-x", "name": "Unusual Whales (X)", "source_type": "unusual_whales",
+    "url": _UNUSUAL_WHALES_PROFILE, "scope_type": "market", "market": "us",
+    "description": "通过 FxTwitter 读取 @unusual_whales 官方公开动态，保留原文链接和帖内明确标注的股票代码。",
+})
 _BUILTIN_SOURCE_TEMPLATES = [
     {
         "template_id": "sec-company-news",
@@ -119,6 +138,10 @@ class FeedEntry:
     raw_payload: Dict[str, Any]
 
 
+def _utc_now() -> datetime:
+    return datetime.now(timezone.utc).replace(tzinfo=None)
+
+
 class IntelligenceService:
     """Fetch, validate, persist and query configurable intelligence sources."""
 
@@ -146,7 +169,8 @@ class IntelligenceService:
 
     def create_source(self, payload: Dict[str, Any]) -> Dict[str, Any]:
         fields = self._normalize_source_fields(payload)
-        self._validate_url(fields["url"])
+        if fields["source_type"] not in _MONITORED_SOURCE_TYPES:
+            self._validate_url(fields["url"])
         try:
             return self._source_to_dict(self.repo.create_source(fields))
         except IntegrityError as exc:
@@ -189,7 +213,7 @@ class IntelligenceService:
         request_fields.setdefault("enabled", False)
         created_count = 0
         items = []
-        for template in self._builtin_source_templates():
+        for template in self._builtin_source_templates(include_monitored=False):
             payload = {key: value for key, value in template.items() if key != "template_id"}
             payload.update({key: value for key, value in request_fields.items() if value is not None})
             existing = self.repo.get_source_by_name(str(payload["name"]))
@@ -206,7 +230,7 @@ class IntelligenceService:
         created_count = 0
         enabled_count = 0
         errors = []
-        templates = self._builtin_source_templates()
+        templates = self._builtin_source_templates(include_monitored=False)
         for template in templates:
             name = str(template["name"])
             try:
@@ -249,20 +273,29 @@ class IntelligenceService:
             "sample_items": [self._feed_entry_to_dict(entry) for entry in entries[:5]],
         }
 
-    def fetch_source(self, source_id: int, *, dry_run: bool = False) -> Dict[str, Any]:
+    def fetch_source(self, source_id: int, *, dry_run: bool = False, respect_monitor_interval: bool = False) -> Dict[str, Any]:
         source = self.repo.get_source(source_id)
         if source is None:
             raise IntelligenceServiceError(f"Intelligence source not found: {source_id}")
         if not source.enabled:
             raise IntelligenceServiceError(f"Intelligence source is disabled: {source_id}")
-        now = datetime.now()
+        monitored = source.source_type in _MONITORED_SOURCE_TYPES
+        now = _utc_now() if monitored else datetime.now()
+        if monitored and not dry_run and not self.repo.claim_monitored_fetch(
+            source.id, now=now, interval=_MONITOR_INTERVAL if respect_monitor_interval else timedelta(),
+        ):
+            return {"ok": True, "source_id": source.id, "skipped": True, "reason": "not_due_or_in_flight", "saved_count": 0}
         try:
             entries = self._fetch_feed_entries(self._source_to_fields(source), limit=self.config.news_intel_max_items_per_source)
-            item_fields = [self._entry_to_item_fields(entry, source, now) for entry in entries]
+            fetched_at = _utc_now() if monitored else now
+            item_fields = [self._entry_to_item_fields(entry, source, fetched_at) for entry in entries]
             saved = 0 if dry_run else self.repo.upsert_items(item_fields)
             deleted = 0 if dry_run else self.repo.apply_retention(self.config.news_intel_retention_days)
             if not dry_run:
-                self.repo.update_source_status(source.id, status="success", error=None, fetched_at=now)
+                if monitored:
+                    self.repo.finish_monitored_fetch(source.id, claimed_at=now, now=fetched_at)
+                else:
+                    self.repo.update_source_status(source.id, status="success", error=None, fetched_at=now)
             return {
                 "ok": True,
                 "source_id": source.id,
@@ -275,7 +308,10 @@ class IntelligenceService:
         except Exception as exc:
             error = self._sanitize_error(exc)
             if not dry_run:
-                self.repo.update_source_status(source.id, status="failed", error=error)
+                if monitored:
+                    self.repo.finish_monitored_fetch(source.id, claimed_at=now, now=_utc_now(), error=error)
+                else:
+                    self.repo.update_source_status(source.id, status="failed", error=error)
             logger.warning("Intelligence source fetch failed id=%s name=%s: %s", source.id, source.name, error)
             raise
 
@@ -288,7 +324,8 @@ class IntelligenceService:
             for row in rows:
                 source_count += 1
                 try:
-                    results.append(self.fetch_source(row.id))
+                    results.append(self.fetch_source(row.id, respect_monitor_interval=True) if row.source_type in _MONITORED_SOURCE_TYPES
+                                   else self.fetch_source(row.id))
                 except Exception as exc:
                     results.append({"ok": False, "source_id": row.id, "error": self._sanitize_error(exc)})
             if source_count >= total:
@@ -357,6 +394,40 @@ class IntelligenceService:
                 cls._auto_fetch_condition.notify_all()
         return result
 
+    def refresh_due_monitored_sources(self) -> Dict[str, Any]:
+        """Monitor the configured built-in feeds without an active report or browser."""
+        if not getattr(self.config, "news_intel_auto_fetch_enabled", False):
+            return {"fetched_count": 0, "saved_count": 0, "error_count": 0}
+        result = {"fetched_count": 0, "saved_count": 0, "error_count": 0}
+        for template in _MONITORED_TEMPLATES:
+            name = template["name"]
+            try:
+                source = self.repo.get_source_by_name(name)
+                if source is None:
+                    try:
+                        payload = {k: v for k, v in template.items() if k != "template_id"}
+                        self.create_source(payload)
+                    except IntelligenceServiceError:
+                        if self.repo.get_source_by_name(name) is None:
+                            raise
+                    source = self.repo.get_source_by_name(name)
+                if source is None or not source.enabled:
+                    continue
+                if (source.source_type, source.url, source.scope_type, source.market) != (
+                    template["source_type"], template["url"], "market", template["market"],
+                ) or source.scope_value:
+                    raise IntelligenceServiceError("built-in monitored source conflicts with an existing source name")
+                fetched = self.fetch_source(source.id, respect_monitor_interval=True)
+                if not fetched.get("skipped"):
+                    result["fetched_count"] += 1
+                    result["saved_count"] += int(fetched.get("saved_count") or 0)
+            except Exception as exc:
+                result["error_count"] += 1
+                logger.warning("News monitor failed for %s (%s)", template["template_id"], type(exc).__name__)
+        if any(result.values()):
+            logger.info("News monitor completed: sources=%s saved=%s errors=%s", *result.values())
+        return result
+
     def _normalize_source_fields(self, payload: Dict[str, Any]) -> Dict[str, Any]:
         name = str(payload.get("name") or "").strip()
         url = str(payload.get("url") or "").strip()
@@ -378,6 +449,10 @@ class IntelligenceService:
             raise IntelligenceServiceError(f"scope_value is required when scope_type={scope_type}")
         if market not in _ALLOWED_MARKETS:
             raise IntelligenceServiceError(f"unsupported market: {market}")
+        if source_type == "wallstreetcn":
+            self._wallstreetcn_channel(url, market, scope_type, scope_value)
+        elif source_type == "unusual_whales":
+            self._validate_unusual_whales_source(url, market, scope_type, scope_value)
         return {
             "name": name[:100],
             "source_type": source_type,
@@ -442,6 +517,10 @@ class IntelligenceService:
     def _fetch_feed_entries(self, fields: Dict[str, Any], *, limit: int) -> List[FeedEntry]:
         if fields["source_type"] == "newsnow":
             return self._fetch_newsnow_entries(fields, limit=limit)
+        if fields["source_type"] == "wallstreetcn":
+            return self._fetch_wallstreetcn_entries(fields, limit=limit)
+        if fields["source_type"] == "unusual_whales":
+            return self._fetch_unusual_whales_entries(fields, limit=limit)
 
         timeout = max(1, min(float(self.config.news_intel_fetch_timeout_sec), 30.0))
         headers = {"User-Agent": "daily-stock-analysis-intel/1.0"}
@@ -496,6 +575,42 @@ class IntelligenceService:
         finally:
             if response is not None:
                 response.close()
+
+    @staticmethod
+    def _wallstreetcn_channel(url: str, market: str, scope_type: str, scope_value: Optional[str]) -> str:
+        match = _WALLSTREETCN_CHANNELS.get(url)
+        if not match or market != match[1] or scope_type != "market" or scope_value:
+            raise IntelligenceServiceError("WallstreetCN sources must use an official channel URL and its market scope")
+        return match[0]
+
+    def _fetch_wallstreetcn_entries(self, fields: Dict[str, Any], *, limit: int) -> List[FeedEntry]:
+        from src.services.wallstreetcn_news import WallstreetCNNewsError, fetch_wallstreetcn_news
+
+        channel = self._wallstreetcn_channel(fields["url"], fields["market"], fields["scope_type"], fields["scope_value"])
+        try:
+            records = fetch_wallstreetcn_news(channel, limit=limit)
+        except WallstreetCNNewsError as exc:
+            raise IntelligenceServiceError("fetch failed: official WallstreetCN feed unavailable") from exc
+        return [FeedEntry(record.title, record.summary, record.url, fields["name"],
+                          record.published_at.astimezone(timezone.utc).replace(tzinfo=None),
+                          {"source": "wallstreetcn", "item_id": record.item_id, "channel": record.channel}) for record in records]
+
+    @staticmethod
+    def _validate_unusual_whales_source(url: str, market: str, scope_type: str, scope_value: Optional[str]) -> None:
+        if url != _UNUSUAL_WHALES_PROFILE or market != "us" or scope_type != "market" or scope_value:
+            raise IntelligenceServiceError("Unusual Whales sources must use the official X profile URL and US market scope")
+
+    def _fetch_unusual_whales_entries(self, fields: Dict[str, Any], *, limit: int) -> List[FeedEntry]:
+        from src.services.unusual_whales_social import UnusualWhalesSocialError, fetch_unusual_whales_posts
+
+        self._validate_unusual_whales_source(fields["url"], fields["market"], fields["scope_type"], fields["scope_value"])
+        try:
+            records = fetch_unusual_whales_posts(limit=limit)
+        except UnusualWhalesSocialError as exc:
+            raise IntelligenceServiceError("fetch failed: official Unusual Whales profile timeline unavailable") from exc
+        return [FeedEntry(record.title, record.summary, record.url, fields["name"],
+                          record.published_at.astimezone(timezone.utc).replace(tzinfo=None),
+                          {"source": "unusual_whales", "post_id": record.post_id, "symbols": list(record.symbols)}) for record in records]
 
     def _fetch_newsnow_entries(self, fields: Dict[str, Any], *, limit: int) -> List[FeedEntry]:
         timeout = max(1, min(float(self.config.news_intel_fetch_timeout_sec), 30.0))
@@ -716,7 +831,7 @@ class IntelligenceService:
             "description": source.description,
             "last_status": source.last_status,
             "last_error": source.last_error,
-            "last_fetched_at": IntelligenceService._iso(source.last_fetched_at),
+            "last_fetched_at": IntelligenceService._iso(source.last_fetched_at, utc=source.source_type in _MONITORED_SOURCE_TYPES),
             "created_at": IntelligenceService._iso(source.created_at),
             "updated_at": IntelligenceService._iso(source.updated_at),
         }
@@ -732,14 +847,28 @@ class IntelligenceService:
             "summary": item.summary,
             "url": item.url,
             "source": item.source,
-            "published_at": IntelligenceService._iso(item.published_at),
-            "fetched_at": IntelligenceService._iso(item.fetched_at),
+            "published_at": IntelligenceService._iso(item.published_at, utc=item.source_type in _MONITORED_SOURCE_TYPES),
+            "fetched_at": IntelligenceService._iso(item.fetched_at, utc=item.source_type in _MONITORED_SOURCE_TYPES),
             "scope_type": item.scope_type,
             "scope_value": None if (
                 item.scope_type == "market" and item.scope_value == INTELLIGENCE_ITEM_NULL_SCOPE_VALUE
             ) else item.scope_value,
             "market": item.market,
+            "symbols": IntelligenceService._verified_symbols(item),
         }
+
+    @staticmethod
+    def _verified_symbols(item: Any) -> List[str]:
+        if item.source_type != "unusual_whales" or not item.raw_payload:
+            return []
+        try:
+            payload = json.loads(item.raw_payload)
+        except (TypeError, ValueError):
+            return []
+        symbols = payload.get("symbols") if isinstance(payload, dict) and payload.get("source") == "unusual_whales" else None
+        if not isinstance(symbols, list) or len(symbols) > 20:
+            return []
+        return [symbol for symbol in symbols if isinstance(symbol, str) and re.fullmatch(r"[A-Z][A-Z0-9]{0,5}(?:[.-][A-Z]{1,2})?", symbol)]
 
     @staticmethod
     def _feed_entry_to_dict(entry: FeedEntry) -> Dict[str, Any]:
@@ -748,7 +877,7 @@ class IntelligenceService:
             "summary": entry.summary,
             "url": entry.url,
             "source": entry.source,
-            "published_at": IntelligenceService._iso(entry.published_at),
+            "published_at": IntelligenceService._iso(entry.published_at, utc=entry.raw_payload.get("source") in _MONITORED_SOURCE_TYPES),
         }
 
     @staticmethod
@@ -805,8 +934,10 @@ class IntelligenceService:
             return cls._parse_datetime_or_timestamp(float(raw))
         return cls._parse_datetime(raw)
 
-    def _builtin_source_templates(self) -> List[Dict[str, Any]]:
+    def _builtin_source_templates(self, *, include_monitored: bool = True) -> List[Dict[str, Any]]:
         templates = [dict(template) for template in _BUILTIN_SOURCE_TEMPLATES]
+        if include_monitored:
+            templates.extend(dict(template) for template in _MONITORED_TEMPLATES)
         for item in _NEWSNOW_DEFAULT_SOURCE_DEFS:
             templates.append({
                 "template_id": item["template_id"],
@@ -828,5 +959,18 @@ class IntelligenceService:
 
 
     @staticmethod
-    def _iso(value: Optional[datetime]) -> Optional[str]:
+    def _iso(value: Optional[datetime], *, utc: bool = False) -> Optional[str]:
+        if value and utc and value.tzinfo is None:
+            value = value.replace(tzinfo=timezone.utc)
         return value.isoformat() if value else None
+
+
+async def run_news_monitor_worker() -> None:
+    while True:
+        try:
+            config = get_config()
+            if getattr(config, "news_intel_auto_fetch_enabled", False):
+                await asyncio.to_thread(lambda: IntelligenceService(config=config).refresh_due_monitored_sources())
+        except Exception as exc:
+            logger.warning("News monitor worker tick failed (%s)", type(exc).__name__)
+        await asyncio.sleep(_MONITOR_POLL_SECONDS)

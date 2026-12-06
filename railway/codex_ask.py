@@ -28,7 +28,7 @@ from src.llm.generation_backend import GenerationError, GenerationErrorCode
 from src.llm.local_cli_backend import CODEX_CLI_PRESET, LocalCliGenerationBackend
 from src.services.history_service import HistoryService
 from src.services.intelligence_service import IntelligenceService
-from src.services.report_news_evidence import public_report_news_url
+from src.services.report_news_evidence import list_monitored_company_news, normalize_report_news_url, public_report_news_url
 from src.storage import persist_llm_usage
 
 
@@ -632,20 +632,30 @@ def _news(intel, symbol):
     chosen.extend(row for row in rows if row not in first.values())
     result = []
     seen_urls = set()
-    for row in chosen:
-        url = _source_url(row.get("url"))
-        if not url or url in seen_urls:
-            continue
-        seen_urls.add(url)
-        result.append({
-            "title": str(row.get("title") or "")[:240],
-            "summary": str(row.get("summary") or "")[:350],
-            "source": str(row.get("source") or row.get("source_name") or "")[:120],
-            "published_at": row.get("published_at"),
-            "url": url,
-        })
-        if len(result) == 4:
-            break
+
+    def append_items(items, limit):
+        for row in items:
+            url = _source_url(row.get("url"))
+            if not url or (key := normalize_report_news_url(url)) in seen_urls:
+                continue
+            seen_urls.add(key)
+            result.append({
+                "title": str(row.get("title") or "")[:240],
+                "summary": str(row.get("summary") or "")[:350],
+                "source": str(row.get("source") or row.get("source_name") or "")[:120],
+                "published_at": row.get("published_at"),
+                "url": url,
+            })
+            if len(result) == limit:
+                break
+
+    append_items(chosen, 4)
+    try:
+        supplemental = list_monitored_company_news(intel, code=symbol, days=3, include_social=False)
+    except Exception:
+        logger.warning("Ask monitored company news unavailable")
+    else:
+        append_items(supplemental, 6)
     return result
 
 

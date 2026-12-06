@@ -238,6 +238,7 @@ def _load_runtime_scheduler_args() -> dict:
 @asynccontextmanager
 async def app_lifespan(app: FastAPI):
     """Initialize and release shared services for the app lifecycle."""
+    from src.services.intelligence_service import run_news_monitor_worker
     from src.services.us_session_scheduler import (
         run_us_session_automation, us_session_automation_enabled, us_session_report_schedule,
     )
@@ -309,9 +310,14 @@ async def app_lifespan(app: FastAPI):
         asyncio.create_task(run_watchlist_quote_worker()) if watchlist_quotes_enabled() else None
     )
     us_session_task = asyncio.create_task(run_us_session_automation()) if us_automation_enabled else None
+    news_monitor_task = asyncio.create_task(run_news_monitor_worker()) if not runtime_suppress_start else None
     try:
         yield
     finally:
+        if news_monitor_task is not None:
+            news_monitor_task.cancel()
+            with suppress(asyncio.CancelledError):
+                await news_monitor_task
         if us_session_task is not None:
             us_session_task.cancel()
             with suppress(asyncio.CancelledError):

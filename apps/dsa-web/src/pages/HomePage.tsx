@@ -17,6 +17,7 @@ import { ReportMarkdownDrawer } from '../components/report/ReportMarkdownDrawer'
 import { MarketReviewReportView } from '../components/report/MarketReviewReportView';
 import { MarketReviewRegionSelector } from '../components/market-review/MarketReviewRegionSelector';
 import { HomeUsSectors } from '../components/market-review/HomeUsSectors';
+import { HomeMarketNews } from '../components/intelligence/MarketNews';
 import { ReportSummary } from '../components/report/ReportSummary';
 import { RunFlowPanel } from '../components/run-flow';
 import { TaskPanel } from '../components/tasks';
@@ -1739,6 +1740,7 @@ const HomePage: React.FC = () => {
           </div>
           <aside className="research-rail" aria-label={t(usEdition ? 'home.marketAndCalendar' : 'home.reportsAndTools')}>
             {usEdition && <HomeUsSectors active={!readingReport} />}
+            {usEdition && !readingReport && <HomeMarketNews />}
             <TaskPanel
               tasks={activeTasks}
               onOpenRunFlow={openTaskRunFlow}

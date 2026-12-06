@@ -1,8 +1,9 @@
 import json
 import sys
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from types import SimpleNamespace
-from unittest.mock import Mock, patch
+from types import ModuleType, SimpleNamespace
+from unittest.mock import Mock, call, patch
 
 import pytest
 
@@ -73,9 +74,11 @@ def test_ask_links_only_local_news_and_completed_web_open_url():
     assert result.success and result.total_steps == 1
     search.assert_not_called()
     refresh.assert_not_called()
-    local_repo.list_items.assert_called_once_with(
-        scope_type="symbol", scope_value="AAPL", market="us", published_days=3, page=1, page_size=60,
-    )
+    assert local_repo.list_items.call_args_list == [
+        call(scope_type="symbol", scope_value="AAPL", market="us", published_days=3, page=1, page_size=60),
+        call(scope_type="market", source_type="wallstreetcn", market="us", published_days=3, page=1, page_size=60),
+        call(scope_type="market", source_type="wallstreetcn", market="global", published_days=3, page=1, page_size=60),
+    ]
     assert 'web_search="live"' in cli.call_args.kwargs["preset"].argv
     assert f"[W1](<{opened_url.replace('&', '&amp;')}>)" in result.final_answer
     assert f"[N1](<{local_url}>)" in result.final_answer
@@ -184,10 +187,10 @@ def test_tradytics_selects_current_turn_scoped_datasets(message, mode, expected)
 ])
 def test_packaged_stock_question_resolves_explicit_us_subject(message):
     file = Path(__file__).resolve().parents[1] / "src/agent/chat_object_decision.py"
-    namespace = {"__name__": "src.agent.chat_object_decision", "__file__": str(file)}
-    exec(compile(patch_codex_ask.patch_stock_questions(file.read_text()), str(file), "exec"), namespace)
-    with patch.dict(sys.modules, {"src.services.codex_ask": codex_ask}):
-        decision = namespace["decide_chat_object"](message, None, IndexRegistry([]), {"codes": {}, "names": {}})
+    patched = ModuleType("_packaged_chat_object_decision")
+    with patch.dict(sys.modules, {patched.__name__: patched, "src.services.codex_ask": codex_ask}):
+        exec(compile(patch_codex_ask.patch_stock_questions(file.read_text()), str(file), "exec"), vars(patched))
+        decision = patched.decide_chat_object(message, None, IndexRegistry([]), {"codes": {}, "names": {}})
     assert decision.kind == "confirm" and decision.target.identity.stock_code == "NVDA"
 
 
@@ -248,3 +251,54 @@ def test_requested_tradytics_pending_stays_visible_without_model_citation():
     }])
     assert "Tradytics 暗池成交价位" in output and "数据正在更新，请稍后重试" in output
     assert "https://tradytics.com" not in output
+
+
+def test_monitored_company_news_checks_ticker_publication_and_exact_primary_links():
+    as_of = datetime(2026, 12, 4, 18, tzinfo=timezone.utc)
+
+    def story(post_id, title, *, market="us", source_type="wallstreetcn", at="2026-12-04T16:01:00", **extra):
+        url = (f"https://wallstreetcn.com/livenews/{post_id}" if source_type == "wallstreetcn"
+               else f"https://x.com/unusual_whales/status/{post_id}")
+        return {"title": title, "scope_type": "market", "market": market, "source_type": source_type,
+                "url": url, "published_at": at, **extra}
+
+    rows = [
+        story(101, "英伟达公布最新财报"),
+        story(102, "美联储宣布利率决议", summary="背景提及 NVDA"),
+        story(103, "NVDA 发布声明", at="2026-12-04T19:00:00Z"),
+        story(104, "NVDA 公布说明", at="2026-11-27T17:00:00Z"),
+        story(105, "NVDA 发布公告", at="2026-12-04"),
+        {**story(101, "NVIDIA 发布财报", market="global"), "url": "https://wallstreetcn.com/livenews/101/?utm_source=feed"},
+        story(106, "NVIDIA confirms details", market="global", at="2026-12-04T15:05:00-02:00"),
+        {**story(107, "NVDA 最新报道", market="global"), "url": "https://wallstreetcn.example.com/livenews/107"},
+        story(201, "News for a verified ticker", source_type="unusual_whales", symbols=["NVDA"], at="2026-12-04T17:30:00Z"),
+        story(202, "Headline mentions NVDA", source_type="unusual_whales", symbols=["MSFT"]),
+        {**story(203, "Counterfeit NVDA post", source_type="unusual_whales", symbols=["NVDA"]),
+         "url": "https://x.com/copy_of_unusual_whales/status/203"},
+    ]
+    intel = SimpleNamespace(list_items=Mock(return_value={"items": rows}))
+    result = codex_ask.list_monitored_company_news(intel, code="NVDA", days=3, limit=6, now=as_of)
+    assert [row["url"] for row in result] == [
+        "https://x.com/unusual_whales/status/201", "https://wallstreetcn.com/livenews/106", "https://wallstreetcn.com/livenews/101",
+    ]
+    assert [row["source"] for row in result] == ["Unusual Whales (X)", "华尔街见闻", "华尔街见闻"]
+    assert result[2]["published_at"] == "2026-12-04T16:01:00+00:00"
+    assert len(intel.list_items.call_args_list) == 3
+
+
+def test_ask_keeps_company_news_and_supplements_only_related_wallstreetcn_releases():
+    stamp = (datetime.now(timezone.utc) - timedelta(minutes=30)).isoformat()
+    local = [{"title": "Official release", "source_id": 1, "url": "https://company.example.com/release"}]
+    wallstreetcn = [dict(title=title, url=f"https://wallstreetcn.com/livenews/{ident}", scope_type="market",
+                        market="us", source_type="wallstreetcn", published_at=stamp)
+                   for ident, title in ((101, "苹果期货价格上涨"), (102, "苹果公司公布财报"), (103, "美元指数上涨"))]
+    intel = SimpleNamespace(list_items=Mock(side_effect=lambda **filters: {
+        "items": local if filters["scope_type"] == "symbol" else wallstreetcn,
+    }), refresh_auto_sources=Mock(side_effect=AssertionError("Ask must use persisted updates")))
+
+    result = codex_ask._news(intel, "AAPL")
+
+    assert [row["url"] for row in result] == ["https://company.example.com/release", "https://wallstreetcn.com/livenews/102"]
+    assert result[1]["source"] == "华尔街见闻" and result[1]["published_at"] == stamp
+    assert {entry.kwargs.get("source_type") for entry in intel.list_items.call_args_list} == {None, "wallstreetcn"}
+    intel.refresh_auto_sources.assert_not_called()

@@ -10,6 +10,11 @@ vi.mock('../../api/dataCapability', () => ({
   dataCapabilityApi: { getOverview: () => getOverview() },
 }));
 
+vi.mock('../../api/marketNews', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../../api/marketNews')>(),
+  marketNewsApi: { getSources: vi.fn().mockResolvedValue([]) },
+}));
+
 const overview = {
   asOf: '2026-08-29T09:30:00+08:00',
   providers: [
