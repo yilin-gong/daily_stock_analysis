@@ -164,7 +164,10 @@ def add_earnings_expectations(history, *, symbol, as_of, db_manager=None, live=F
         try:
             rows, pending_periods = reader(symbol, **params)
             _add(rows, estimates, selected, symbol=symbol, cutoff=datetime.now(timezone.utc) if live else cutoff, periods=periods)
-            potential.update((period, metric) for period in recent & pending_periods for metric in metrics)
+            # The historical table refresh covers the full chart. The EPS-only
+            # fallback searches for missing recent periods when refreshed.
+            eligible = recent if reader is _eps_history else periods
+            potential.update((period, metric) for period in eligible & pending_periods for metric in metrics)
         except Exception as exc:
             logger.warning("Historical consensus %s unavailable for %s (%s)", reader.__name__, symbol, type(exc).__name__)
     result = []

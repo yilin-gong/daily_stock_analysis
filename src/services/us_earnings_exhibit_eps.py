@@ -54,7 +54,8 @@ _WORKERS = ThreadPoolExecutor(max_workers=2, thread_name_prefix="sec-quarter-eps
 _LOCK = Lock()
 _JOBS: dict[tuple, Future] = {}
 _WAIT = 1.25
-_MAX_SCAN = 2
+_MAX_CANDIDATES = 2
+_MAX_QUARTERS = 3
 _TTL = 14 * 24 * 3600
 
 
@@ -322,7 +323,7 @@ def _candidates(rows: list[dict], annual: dict, cik: str, cutoff: datetime) -> l
         if not 5 <= (accepted.date() - end).days <= 105 or not -45 <= (accepted - formal_time).days <= 5:
             continue
         candidates.append((abs(accepted - formal_time), accepted, row))
-    return [candidate for _, _, candidate in sorted(candidates, key=lambda item: item[:2])][:_MAX_SCAN]
+    return [candidate for _, _, candidate in sorted(candidates, key=lambda item: item[:2])][:_MAX_CANDIDATES]
 
 
 def _collect(symbol: str, cik: str, targets: list[dict], cutoff: datetime, db_manager) -> _Observation:
@@ -414,7 +415,7 @@ def supplement_filed_quarter_eps(history: dict, *, symbol: str, as_of: datetime,
     path = _cache_path(db_manager)
     if path is not None:
         path = path.with_name(path.name.removesuffix(".us-edgar.sqlite3") + ".us-edgar-exhibits.sqlite3")
-    pending = pending[:_MAX_SCAN]
+    pending = pending[:_MAX_QUARTERS]
     key = "exhibit-eps-v1:" + ":".join([cik, *(row["filing"]["accession"] for row in pending)])
     cached = _read_cache(path, key)
     if cached is not None and cached.expires > time():

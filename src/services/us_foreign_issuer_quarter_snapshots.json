@@ -1,5 +1,5 @@
 {
-  "observed_at": "2026-12-06T02:07:28.869603+00:00",
+  "observed_at": "2026-12-06T05:02:01.950258+00:00",
   "issuers": {
     "ARM": [
       {
@@ -209,6 +209,64 @@
         "metric_methods": {
           "gross_margin_pct": "derived_ratio"
         }
+      },
+      {
+        "symbol": "ARM",
+        "fiscal_year": 2025,
+        "fiscal_quarter": 2,
+        "period_start": "2024-07-01",
+        "period_end": "2024-09-30",
+        "published_date": "2024-11-06",
+        "published_at": "2024-11-06T21:02:39+00:00",
+        "known_by": "2024-11-06T21:02:39+00:00",
+        "source_url": "https://www.sec.gov/Archives/edgar/data/1973239/000197323924000036/exhibit992fye25q230-sepx24.htm",
+        "source_label": "Arm Form 6-K, Exhibit 99.2",
+        "accounting_basis": "us_gaap",
+        "currency": "USD",
+        "metrics": {
+          "revenue": 844000000,
+          "gross_profit": 812000000,
+          "net_income": 107000000,
+          "diluted_eps": 0.1
+        },
+        "comparison_metrics": {
+          "2023-09-30": {
+            "diluted_eps": -0.11
+          }
+        },
+        "comparison_eps": {
+          "2023-09-30": -0.11
+        },
+        "metric_methods": {}
+      },
+      {
+        "symbol": "ARM",
+        "fiscal_year": 2025,
+        "fiscal_quarter": 1,
+        "period_start": "2024-04-01",
+        "period_end": "2024-06-30",
+        "published_date": "2024-07-31",
+        "published_at": "2024-07-31T20:01:34+00:00",
+        "known_by": "2024-07-31T20:01:34+00:00",
+        "source_url": "https://www.sec.gov/Archives/edgar/data/1973239/000197323924000017/exhibit992fye25q130-junx24.htm",
+        "source_label": "Arm Form 6-K, Exhibit 99.2",
+        "accounting_basis": "us_gaap",
+        "currency": "USD",
+        "metrics": {
+          "revenue": 939000000,
+          "gross_profit": 906000000,
+          "net_income": 223000000,
+          "diluted_eps": 0.21
+        },
+        "comparison_metrics": {
+          "2023-06-30": {
+            "diluted_eps": 0.1
+          }
+        },
+        "comparison_eps": {
+          "2023-06-30": 0.1
+        },
+        "metric_methods": {}
       },
       {
         "symbol": "ARM",
@@ -781,6 +839,74 @@
         "comparison_metrics": {
           "2023-12-31": {
             "diluted_eps": 0.08
+          }
+        }
+      },
+      "2024-09-30": {
+        "currency": "USD",
+        "source_label": "Arm Form 6-K, Exhibit 99.2",
+        "source_url": "https://www.sec.gov/Archives/edgar/data/1973239/000197323924000036/exhibit992fye25q230-sepx24.htm",
+        "published_date": "2024-11-06",
+        "published_at": "2024-11-06T21:02:39+00:00",
+        "known_by": "2024-11-06T21:02:39+00:00",
+        "comparison_metrics": {
+          "2023-09-30": {
+            "diluted_eps": -0.11
+          }
+        },
+        "metrics": {
+          "diluted_eps": 0.1
+        },
+        "release_revenue": 844000000
+      },
+      "2024-06-30": {
+        "currency": "USD",
+        "source_label": "Arm Form 6-K, Exhibit 99.2",
+        "source_url": "https://www.sec.gov/Archives/edgar/data/1973239/000197323924000017/exhibit992fye25q130-junx24.htm",
+        "published_date": "2024-07-31",
+        "published_at": "2024-07-31T20:01:34+00:00",
+        "known_by": "2024-07-31T20:01:34+00:00",
+        "comparison_metrics": {
+          "2023-06-30": {
+            "diluted_eps": 0.1
+          }
+        },
+        "metrics": {
+          "diluted_eps": 0.21
+        },
+        "release_revenue": 939000000
+      },
+      "2024-03-31": {
+        "currency": "USD",
+        "source_label": "Arm Form 6-K, Exhibit 99.2",
+        "source_url": "https://www.sec.gov/Archives/edgar/data/1973239/000197323924000007/exhibit992fye24q431-marx24.htm",
+        "published_date": "2024-05-08",
+        "published_at": "2024-05-08T20:06:45+00:00",
+        "known_by": "2024-05-08T20:06:45+00:00",
+        "metrics": {
+          "diluted_eps": 0.21
+        },
+        "release_revenue": 928000000,
+        "comparison_metrics": {
+          "2023-03-31": {
+            "diluted_eps": 0.0
+          }
+        }
+      },
+      "2023-12-31": {
+        "currency": "USD",
+        "source_label": "Arm Form 6-K, Exhibit 99.2",
+        "source_url": "https://www.sec.gov/Archives/edgar/data/1973239/000197323924000002/exhibit992fye24q331-decx23.htm",
+        "published_date": "2024-02-07",
+        "published_at": "2024-02-07T21:06:33+00:00",
+        "known_by": "2024-02-07T21:06:33+00:00",
+        "metrics": {
+          "diluted_eps": 0.08
+        },
+        "release_revenue": 824000000,
+        "comparison_metrics": {
+          "2022-12-31": {
+            "diluted_eps": 0.18
           }
         }
       }

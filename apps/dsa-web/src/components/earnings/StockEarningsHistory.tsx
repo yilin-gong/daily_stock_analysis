@@ -12,6 +12,7 @@ import { easternSessionDate, hourTimestamp, sessionTimestamp } from '../../utils
 import { Button, Drawer } from '../common';
 import { getUsQuoteKey } from '../watchlist/watchlistRowState';
 import { QuarterlyEarningsTrend } from './QuarterlyEarningsTrend';
+import { EXPECTATION_TEXT } from './quarterlyExpectationText';
 import { STOCK_EARNINGS_TEXT } from './stockEarningsText';
 
 type Copy = (typeof STOCK_EARNINGS_TEXT)[ReportLanguage];
@@ -88,6 +89,7 @@ function visibleQuarters(history: StockEarningsHistory, report: boolean) {
     }
     const expectations: EarningsQuarter['expectations'] = {};
     const analystEstimates: EarningsQuarter['analystEstimates'] = {};
+    const issuerGuidance: EarningsQuarter['issuerGuidance'] = {};
     for (const metric of EARNINGS_EXPECTATION_METRICS) {
       const estimate = quarter.analystEstimates?.[metric];
       const estimateUrl = safeSource(estimate?.sourceUrl);
@@ -101,8 +103,27 @@ function visibleQuarters(history: StockEarningsHistory, report: boolean) {
         && [point.actual, point.estimate, point.delta].every(finite) && /^[A-Z]{3}$/.test(point.currency)
         && ['beat', 'miss', 'met'].includes(point.outcome) && ['reported', 'adjusted', 'provider_comparable'].includes(point.basis)
         && hourTimestamp(point.knownBy) <= asOf) expectations[metric] = { ...point, sourceUrl, actualSourceUrl: safeSource(point.actualSourceUrl) };
+      const guidance = quarter.issuerGuidance?.[metric];
+      const guidanceUrl = safeSource(guidance?.sourceUrl);
+      if (!guidance || !guidanceUrl || typeof guidance.sourceLabel !== 'string' || !guidance.sourceLabel.trim()
+        || !finite(guidance.low) || !finite(guidance.high) || guidance.low > guidance.high || !/^[A-Z]{3}$/.test(guidance.currency)
+        || !['reported', 'adjusted'].includes(guidance.basis) || !(hourTimestamp(guidance.knownBy) <= asOf)) continue;
+
+      const actualUrl = safeSource(guidance.actualSourceUrl);
+      const actualTime = hourTimestamp(guidance.actualKnownBy);
+      const financialMetric = metric === 'eps' ? 'dilutedEps' : 'revenue';
+      const matchesFiling = guidance.basis === 'reported' && guidance.currency === quarter.currency && guidance.actual === metrics[financialMetric];
+      const filedActualUrl = matchesFiling ? disclosureUrl(quarter.metricFilings?.[financialMetric]?.[0] ?? filing) : null;
+      const actualSourceUrl = actualUrl ?? filedActualUrl;
+      const actualTimeAllowed = guidance.actualKnownBy == null ? !report || Boolean(filedActualUrl) : actualTime <= asOf;
+      const actual = finite(guidance.actual) && actualSourceUrl && actualTimeAllowed ? guidance.actual : null;
+      const classified = actual === null ? null : actual > guidance.high ? 'above' : actual < guidance.low ? 'below' : 'within';
+      issuerGuidance[metric] = {
+        ...guidance, sourceUrl: guidanceUrl, actual, actualSourceUrl: actual === null ? null : actualSourceUrl,
+        actualKnownBy: actual === null ? null : guidance.actualKnownBy, outcome: classified === guidance.outcome ? classified : null,
+      };
     }
-    return [{ ...quarter, metrics, expectations, analystEstimates }];
+    return [{ ...quarter, metrics, expectations, analystEstimates, issuerGuidance }];
   });
 }
 
@@ -232,6 +253,46 @@ function ComparisonSourceNote({ change, metric, currency, copy }: {
     {source ? <a href={source} target="_blank" rel="noopener noreferrer"
       className="inline-block min-h-6 min-w-6 text-primary underline underline-offset-2 focus-visible:outline-2">{label}</a> : label}
   </span>;
+}
+
+function CompanyChartReadout({ id, quarter, metric, language }: { id: string; quarter: EarningsQuarter; metric: EarningsMetric; language: ReportLanguage }) {
+  const copy = STOCK_EARNINGS_TEXT[language];
+  const guidance = EXPECTATION_TEXT[language];
+  const value = quarter.metrics[metric];
+  const filings = quarter.metricFilings?.[metric] ?? [quarter.filing];
+  const sourceUrls = new Map(filings.flatMap((source) => {
+    const url = disclosureUrl(source);
+    return url ? [[url, source.sourceLabel || source.form] as const] : [];
+  }));
+  return <section id={id} aria-labelledby={`${id}-heading`} data-testid="stock-earnings-company-comparison" data-inspected-quarter={quarter.periodEnd}
+    className="mt-2 min-w-0 rounded-lg border border-subtle px-2.5 py-2 text-xs">
+    <h4 id={`${id}-heading`} className="text-sm font-semibold text-foreground">
+      {copy.metrics[metric]} · {copy.fiscal(quarter.fiscalYear, quarter.fiscalQuarter)}{' '}
+      <time className="text-xs font-normal text-secondary-text" dateTime={quarter.periodEnd}>{quarter.periodEnd}</time>
+    </h4>
+    <dl className="mt-1 grid grid-cols-3 gap-2 text-secondary-text tabular-nums">
+      <div className="min-w-0"><dt>{guidance.companyActual}</dt><dd className="font-semibold text-foreground [overflow-wrap:anywhere]">
+        {finite(value) ? amount(value, metric, quarter.currency, copy) : copy.actualMissing}
+      </dd></div>
+      {(['qoq', 'yoy'] as const).map((period) => {
+        const change = comparisonFor(quarter, metric, period);
+        return <div key={period} className="min-w-0" data-company-period={period}><dt>{copy[period]}</dt>
+          <dd className="font-semibold text-foreground [overflow-wrap:anywhere]">
+            {change ? <>{changeText(change, metric, quarter.currency, copy)}
+              <ComparisonSourceNote change={change} metric={metric} currency={quarter.currency} copy={copy} />
+            </> : copy.missing}
+          </dd>
+        </div>;
+      })}
+    </dl>
+    {finite(value) && sourceUrls.size ? <div className="flex flex-wrap gap-x-2 text-[11px] text-secondary-text">
+      {quarter.accountingBasis ? <span className="self-center">{copy.accounting[quarter.accountingBasis]}</span> : null}
+      {[...sourceUrls].map(([url, label]) => <a key={url} href={url} target="_blank" rel="noopener noreferrer"
+        className="inline-flex min-h-8 items-center gap-1 break-words text-primary underline underline-offset-2 focus-visible:outline-2">
+        {guidance.companySource}{label ? ` · ${label}` : ''}<ExternalLink size={12} aria-hidden="true" />
+      </a>)}
+    </div> : null}
+  </section>;
 }
 
 function MetricTable({ quarter, copy }: { quarter: EarningsQuarter; copy: Copy }) {
@@ -507,8 +568,9 @@ function EarningsContent({ scope, copy, language }: { scope: Scope; copy: Copy; 
         {preliminary ? (quarter.filing.sourceLabel ? ` · ${quarter.filing.sourceLabel}` : '') : (quarter.filing.form ? ` · ${quarter.filing.form}` : '')}
       </SourceLink> : null}
     </div>
-    {!historical && data.expectationsPending ? <p role="status" className="text-xs text-secondary-text">{copy.checkingEstimates}</p> : null}
-    <QuarterlyEarningsTrend quarters={quarters} selectedPeriodEnd={quarter.periodEnd} onSelectQuarter={changeQuarter} language={language} />
+    <QuarterlyEarningsTrend quarters={quarters} selectedPeriodEnd={quarter.periodEnd} onSelectQuarter={changeQuarter} language={language}
+      estimatesPending={!historical && data.expectationsPending === true}
+      renderCompanyReadout={(inspected, metric, id) => <CompanyChartReadout id={id} quarter={inspected} metric={metric} language={language} />} />
     {announcements}
     {newerFiling}
     {preliminary ? <p className="text-xs leading-relaxed text-secondary-text">{copy.preliminaryNote}</p> : null}
@@ -588,7 +650,7 @@ export function StockEarningsHistoryDrawer({ scope, stockName, onClose, language
   const name = stockName?.trim();
   const symbol = scope.stockCode.trim();
   const instrument = name && name.toUpperCase() !== symbol.toUpperCase() ? `${name} (${symbol})` : symbol;
-  return createPortal(<Drawer isOpen onClose={onClose} title={`${copy.title} · ${instrument}`} width="max-w-3xl" zIndex={100}>
+  return createPortal(<Drawer isOpen onClose={onClose} title={`${copy.title} · ${instrument}`} width="max-w-6xl" zIndex={100}>
     <EarningsDrawerContent key={`${symbol}:${scope.reportId ?? ''}:${scope.reportCutoff ?? ''}`} scope={scope}
       copy={copy} language={contentLanguage} />
   </Drawer>, document.body);

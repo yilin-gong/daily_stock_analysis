@@ -167,6 +167,8 @@ REPAIR_SOURCES = (
     "src/services/us_bea_calendar.py",
     "src/services/us_earnings_calendar.py",
     "src/services/us_earnings_results.py",
+    "src/services/stock_earnings_guidance.py",
+    "src/services/us_historical_issuer_guidance.json",
     "src/services/stock_earnings_history.py",
     "src/services/stock_earnings_expectations.py",
     "src/services/us_dated_earnings_consensus.json",

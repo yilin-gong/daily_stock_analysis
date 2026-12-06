@@ -84,6 +84,8 @@ describe('Stock earnings history', () => {
         .mockResolvedValueOnce(current({ expectationsPending: false }));
       open();
       await act(async () => {});
+      expect(screen.queryByText('正在获取分析师预期，图表会自动更新。')).not.toBeInTheDocument();
+      fireEvent.click(screen.getByRole('radio', { name: '分析师预期 vs 实际' }));
       expect(screen.getByText('正在获取分析师预期，图表会自动更新。')).toBeVisible();
       const quarter = screen.getByLabelText('财季');
       const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden');
@@ -384,6 +386,11 @@ describe('Stock earnings history', () => {
     }] }));
     render(<StockEarningsHistoryReportButton scope={{ stockCode: 'NVDA', reportId: 9, reportCutoff: asOf }} stockName="NVIDIA" />);
     fireEvent.click(screen.getByRole('button', { name: '历史财报' }));
+    const company = await screen.findByTestId('stock-earnings-company-comparison');
+    expect(company.querySelector('[data-company-period="yoy"]')).toHaveTextContent('+25%');
+    expect(within(company).getByRole('link', { name: /查看实际值来源/ })).toHaveAttribute('href', FILING);
+    expect(screen.queryByRole('list', { name: '预期结果图例' })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('radio', { name: '分析师预期 vs 实际' }));
     const detail = await screen.findByTestId('stock-earnings-expectations-detail');
     const legend = within(screen.getByRole('list', { name: '预期结果图例' }));
     for (const label of ['超预期 Beat', '低于预期 Miss', '符合预期 Met', '暂无可比预期']) {
@@ -392,17 +399,45 @@ describe('Stock earnings history', () => {
     expect(within(detail).getByText('可比实际值')).toBeVisible();
     expect(within(detail).getByText('超预期')).toBeVisible();
     const quarter = within(screen.getByRole('group', { name: '选择财季' })).getByRole('button');
-    expect(quarter).toHaveAccessibleName(/营收 · 超预期 · EPS · 暂无可比预期/);
+    expect(quarter).toHaveAccessibleName(/营收.*超预期/);
     expect(quarter).not.toHaveAccessibleName(/Beat/);
     expect(within(detail).getByRole('link', { name: 'Nasdaq' })).toHaveAttribute('href', ISSUER_RELEASE);
     expect(within(detail).getByText(/可核实时间/).querySelector('time')).toHaveAttribute('datetime', asOf);
+    fireEvent.click(screen.getByRole('radio', { name: '稀释 EPS' }));
     expect(within(detail).getByText('暂无可比预期')).toBeVisible();
     expect(within(detail).queryByRole('link', { name: 'Later estimate' })).not.toBeInTheDocument();
     expect(within(detail).queryByRole('link', { name: 'Future standalone estimate' })).not.toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: 'EPS' }));
     expect(quarter.querySelector('[data-earnings-series="actual"]')).toHaveAttribute('data-value', '2.15');
     expect(quarter.querySelector('[data-earnings-series="estimate"]')).not.toBeInTheDocument();
     expect(screen.getByRole('table')).toHaveTextContent('US$2.15');
+  });
+
+  it('filters issuer guidance and its separately sourced actual by the saved cutoff', async () => {
+    const asOf = '2026-11-25T21:00:00Z';
+    const beforeCutoff = '2026-08-03T20:30:00Z';
+    const afterCutoff = '2026-11-25T21:00:01Z';
+    historyClient.mockResolvedValue(current({ asOf, reportId: 9, quarters: [{ ...first, issuerGuidance: {
+      revenue: { low: 9e9, high: 10e9, actual: 11e9, outcome: 'above', basis: 'adjusted', currency: 'USD',
+        sourceLabel: 'Prior company release', sourceUrl: ISSUER_RELEASE, knownBy: beforeCutoff,
+        actualSourceUrl: 'https://investor.nvidia.com/news/not-yet-public', actualKnownBy: afterCutoff },
+      eps: { low: 1, high: 2, basis: 'adjusted', currency: 'USD', sourceLabel: 'Unpublished guidance', sourceUrl: EVENT,
+        knownBy: afterCutoff },
+    } }] }));
+    render(<StockEarningsHistoryReportButton scope={{ stockCode: 'NVDA', reportId: 9, reportCutoff: asOf }} stockName="NVIDIA" />);
+    fireEvent.click(screen.getByRole('button', { name: '历史财报' }));
+    fireEvent.click(await screen.findByRole('radio', { name: '公司指引 vs 实际' }));
+
+    const plot = screen.getByTestId('quarterly-trend-plot');
+    expect(plot.querySelector('[data-earnings-series="guidance"]')).toHaveAttribute('data-low', '9000000000');
+    expect(plot.querySelector('[data-earnings-series="actual"][data-actual-kind="reported"]')).toHaveAttribute('data-value', '10000000000');
+    expect(plot.querySelector('[data-earnings-series="guidance-actual"], [data-guidance-outcome="above"]')).not.toBeInTheDocument();
+    const detail = within(screen.getByTestId('stock-earnings-guidance-detail'));
+    expect(detail.getByRole('link', { name: 'Prior company release' })).toHaveAttribute('href', ISSUER_RELEASE);
+    expect(detail.queryByRole('link', { name: /查看实际值来源/ })).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('radio', { name: '稀释 EPS' }));
+    expect(plot.querySelector('[data-earnings-series="guidance"]')).not.toBeInTheDocument();
+    expect(detail.queryByRole('link', { name: 'Unpublished guidance' })).not.toBeInTheDocument();
   });
 
   it.each([

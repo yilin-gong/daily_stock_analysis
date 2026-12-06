@@ -26,6 +26,7 @@ from src.services.us_filing_source import _cache_path
 from src.services.us_public_earnings import (
     claim_earnings_refresh, read_earnings_observations, write_earnings_observations,
 )
+from src.services.us_quarterly_earnings import _ROWS, _quarter_index
 
 _LOG = logging.getLogger(__name__)
 _ARM_INDEX = "https://investors.arm.com/financials/quarterly-annual-results"
@@ -34,7 +35,7 @@ _NOK_HOST = "https://www.nokia.com/newsroom/"
 _NOK_NEWS = _NOK_HOST + "stock-exchange-releases/"
 _ET = ZoneInfo("America/New_York")
 _HELSINKI = ZoneInfo("Europe/Helsinki")
-_QUARTER_HISTORY = 12
+_COLLECTION_QUARTERS = _ROWS + 4  # Year-scoped caches also serve earlier reports from the same year.
 _LEASE = 75
 _TTL = 6 * 3600
 _RETRY = 15 * 60
@@ -240,7 +241,7 @@ def _arm_candidates(reference: date) -> list[tuple]:
             day = datetime.strptime(_text(clocks[0]), "%d %b %Y").date()
             if day <= reference:
                 candidates[(year, int(quarter[1]))] = (year, int(quarter[1]), day, _ARM_HOST + files[0])
-    return sorted(candidates.values(), reverse=True)[:_QUARTER_HISTORY]
+    return sorted(candidates.values(), reverse=True)[:_COLLECTION_QUARTERS]
 
 
 def _nok_number(text: str, *, percent: bool = False) -> int | float | None:
@@ -362,7 +363,7 @@ def _nok_candidates(reference: date) -> list[tuple]:
     except (requests.RequestException, ValueError, etree.LxmlError):
         pass
     candidates = []
-    for offset in range(1, _QUARTER_HISTORY + 2):
+    for offset in range(1, _COLLECTION_QUARTERS + 2):
         year, index = divmod(current - offset, 4)
         quarter = index + 1
         stem = {
@@ -394,7 +395,7 @@ def _fetch(symbol: str, reference: date) -> list[dict]:
     except (OSError, ValueError, requests.RequestException, etree.LxmlError):
         return []
     with ThreadPoolExecutor(max_workers=4, thread_name_prefix="issuer-quarter-document") as pool:
-        return [row for row in pool.map(convert, candidates) if row][:_QUARTER_HISTORY]
+        return [row for row in pool.map(convert, candidates) if row][:_COLLECTION_QUARTERS]
 
 
 def _cached(path, key):
@@ -420,6 +421,9 @@ def _known_items(items, as_of: datetime, symbol: str) -> dict[str, dict]:
     visible = {}
     for row in items if isinstance(items, list) else []:
         if not isinstance(row, dict) or row.get("symbol") != symbol or not isinstance(row.get("metrics"), dict):
+            continue
+        year, quarter = row.get("fiscal_year"), row.get("fiscal_quarter")
+        if type(year) is not int or type(quarter) is not int or not 1 <= quarter <= 4:
             continue
         try:
             end = date.fromisoformat(row["period_end"])
@@ -508,11 +512,11 @@ def _refresh(path, key, symbol: str, reference: date) -> None:
         merged.update({row["period_end"]: row for row in items})
         observed = datetime.now(timezone.utc).isoformat() if items else old.get("source_fetched_at")
         payload = {
-            "items": sorted(merged.values(), key=lambda row: row["period_end"], reverse=True)[:_QUARTER_HISTORY],
+            "items": sorted(merged.values(), key=lambda row: row["period_end"], reverse=True)[:_COLLECTION_QUARTERS],
             "source_fetched_at": observed,
             "refresh_failed": not items,
         }
-        expires = time() + (_TTL if len(items) >= 8 else _RETRY)
+        expires = time() + (_TTL if len(merged) >= _ROWS else _RETRY)
         if path is not None:
             if write_earnings_observations(path, {key: (expires, payload)}, release=(lease_key, lease)):
                 lease = None
@@ -565,11 +569,14 @@ def get_us_foreign_issuer_results(symbol: str, *, as_of: datetime, db_manager=No
                 if early:
                     combined[period] = early
     if combined:
-        enough = len(combined) >= 8
+        newest = combined[max(combined)]
+        latest_index = _quarter_index(newest["fiscal_year"], newest["fiscal_quarter"])
         out["items"] = [
-            _with_disclosures(combined[period], disclosures, as_of)
-            for period in sorted(combined, reverse=True)[:_QUARTER_HISTORY]
-        ]
+            _with_disclosures(row, disclosures, as_of)
+            for row in sorted(combined.values(), key=lambda item: item["period_end"], reverse=True)
+            if 0 <= latest_index - _quarter_index(row["fiscal_year"], row["fiscal_quarter"]) < _ROWS
+        ][:_ROWS]
+        enough = len(out["items"]) == _ROWS
         out["status"] = "available" if enough else "partial"
         out["source_quality"] = "fresh" if fresh and live and not payload.get("refresh_failed") else "stale"
         out["reason"] = None if enough else "incomplete_source"

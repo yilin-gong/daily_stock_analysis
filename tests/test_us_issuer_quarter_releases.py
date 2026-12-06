@@ -68,11 +68,25 @@ def test_bundled_evidence_cuts_off_unconfirmed_publication_day_and_recovers_offl
     assert current["items"][0]["published_date"] == "2026-11-17"
     assert current["items"][0]["metrics"]["diluted_eps"] == 2.70
     apple = releases.get_issuer_quarter_releases("AAPL", as_of=after, db_manager=db)
-    assert [(q["fiscal_year"], q["metrics"]["diluted_eps"]) for q in apple["items"] if q["fiscal_quarter"] == 4] == [(2026, 2.10), (2025, 1.85)]
+    assert len(current["items"]) == len(apple["items"]) == 12
+    assert current["items"][-1]["period_end"] == "2024-01-28"
+    assert current["items"][-1]["metrics"]["diluted_eps"] == 4.93
+    assert [(q["fiscal_year"], q["metrics"]["diluted_eps"]) for q in apple["items"] if q["fiscal_quarter"] == 4] == [(2026, 2.10), (2025, 1.85), (2024, .97)]
     old_apple = releases.get_issuer_quarter_releases("AAPL", as_of=datetime(2024, 11, 10, tzinfo=timezone.utc), db_manager=db)
     assert old_apple["items"][0]["metrics"]["diluted_eps"] == 0.97
     assert next(q["metrics"]["diluted_eps"] for q in old_apple["items"] if q["fiscal_year"] == 2023 and q["fiscal_quarter"] == 4) == 1.46
     assert all(q["accounting_basis"] == "us_gaap" for q in current["items"] + apple["items"])
+
+
+def test_live_partial_archive_can_reuse_official_older_rows_in_same_window():
+    as_of = datetime(2026, 12, 4, tzinfo=timezone.utc)
+    archive = releases._bundled_releases()["NVDA"]
+    sample = archive.data["items"][:5]
+    limited = releases._Observation({"items": sample}, observed_at=as_of.timestamp())
+    combined = releases._with_archived_rows("NVDA", limited, archive, as_of)
+    rows = releases._visible("NVDA", combined, as_of)
+    assert rows[:5] == sample
+    assert len(rows) == 12 and [r["period_end"] for r in rows[-2:]] == ["2024-04-28", "2024-01-28"]
 
 
 @pytest.mark.parametrize("symbol, accepted, quarter, end, accession, url, metrics, prior_end, prior_eps", [

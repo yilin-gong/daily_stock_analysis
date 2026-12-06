@@ -104,6 +104,9 @@ def test_only_in_flight_providers_for_missing_recent_metrics_prompt_a_live_reche
     monkeypatch.setattr(service, "_history_table", lambda *args, **kwargs: ([], set()))
     archived.add(END)
     assert not read()["expectations_pending"]  # The EPS worker cannot fill the missing revenue pair.
+    monkeypatch.setattr(service, "_history_table", lambda *args, **kwargs: ([], {periods[-1]}))
+    assert read()["expectations_pending"]  # A refreshed history table can also fill older data.
+    assert not read(live=False)["expectations_pending"]
     no_quarters = service.add_earnings_expectations({"quarters": [], "reason": "fund_not_applicable"},
                                                     symbol="SPY", as_of=AS_OF, live=True)
     assert not no_quarters.get("expectations_pending", False)

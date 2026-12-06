@@ -46,8 +46,8 @@ _ANNOUNCEMENT_FORMS = frozenset({"8-K", "8-K/A"})
 _ACCESSION = re.compile(r"[0-9]{10}-[0-9]{2}-[0-9]{6}")
 _CURRENCY = re.compile(r"([A-Z]{3})(/shares)?")
 _ONE_DAY = timedelta(days=1)
-_ROWS = 8
-_OBSERVED_PERIODS = 20  # Keep enough original quarters for all visible comparisons.
+_ROWS = 12
+_OBSERVED_PERIODS = 24  # Retain source quarters before the visible span for comparisons.
 _SEC_TIMEZONE = ZoneInfo("America/New_York")
 
 
@@ -222,6 +222,10 @@ def _facts(raw: Any, filings: Mapping[str, _Filing], cik: str) -> list[_Fact]:
                     if unique.setdefault(key, point) != point:
                         unique[key] = None
     return [item for item in unique.values() if item is not None]
+
+
+def _quarter_index(year: int, quarter: int) -> int:
+    return year * 4 + quarter
 
 
 def _prior_number(year: int, quarter: int) -> tuple[int, int]:
@@ -451,9 +455,11 @@ def normalize_quarterly_earnings(
         if row := _quarter(identity, groups[identity], prior_facts):
             quarters[year, quarter] = row
 
-    shown = list(quarters.values())[:_ROWS]
-    if not shown:
+    if not quarters:
         return result
+    latest = next(iter(quarters.values()))
+    latest_index = _quarter_index(latest.year, latest.number)
+    shown = [row for row in quarters.values() if 0 <= latest_index - _quarter_index(row.year, row.number) < _ROWS]
     result["newer_periodic_filing"] = _newer_periodic_filing(filings, shown[0].end)
     result["quarters"] = [{
         "period_start": row.start.isoformat(), "period_end": row.end.isoformat(), "fiscal_year": row.year, "fiscal_quarter": row.number,
@@ -611,7 +617,7 @@ def load_quarterly_earnings(
     symbol: str, *, as_of: datetime | None = None, db_manager: DatabaseManager | None = None,
     filing_source: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Load the latest eight verified SEC quarters available by the cutoff."""
+    """Load verified SEC quarters within the latest twelve fiscal slots at the cutoff."""
     from src.services.us_filing_source import get_filing_source
 
     now = datetime.now(timezone.utc)

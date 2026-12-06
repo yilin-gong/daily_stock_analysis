@@ -35,6 +35,10 @@ def test_bundled_nee_revenue_is_complete_with_original_filing_cutoffs(nee_snapsh
         "2025-06-30": 6_700_000_000,
         "2025-03-31": 6_247_000_000,
         "2024-12-31": 5_385_000_000,
+        "2024-09-30": 7_567_000_000,
+        "2024-06-30": 6_069_000_000,
+        "2024-03-31": 5_731_000_000,
+        "2023-12-31": 6_878_000_000,
     }
     assert rows["2026-03-31"]["metric_methods"]["revenue"] == "reported"
     for period, annual, interim in (

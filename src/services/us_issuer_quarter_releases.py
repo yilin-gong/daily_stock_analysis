@@ -22,6 +22,7 @@ from lxml import etree, html
 
 from src.services.us_filing_source import _MAX_STALE_AGE, _Observation, _cache_path, _cached, _read_cache
 from src.services.us_public_call_materials import _Q4_REPORTS, _download, _q4_rows
+from src.services.us_quarterly_earnings import _ROWS, _quarter_index
 
 _ET = ZoneInfo("America/New_York")
 _ARCHIVES = {"NVDA": "https://investor.nvidia.com", "AAPL": "https://investor.apple.com"}
@@ -33,8 +34,8 @@ _MONTH_DAY = rf"(?:{'|'.join(_MONTHS)})\s+[0-9]{{1,2}}"
 _DATED = rf"{_MONTH_DAY},?\s+[0-9]{{4}}"
 _YEAR = r"20[0-9]{2}"
 _NUM = r"\d+(?:\.\d+)?"
-_LIMIT = 8
-_MAX_ARTICLES = 14
+_ARCHIVE_YEARS = 5  # Includes date adjacency and later releases filtered from historical views.
+_MAX_ARTICLES = _ARCHIVE_YEARS * 4
 _TTL = 6 * 3600
 _WAIT = 3.5
 _BUNDLED = Path(__file__).with_name("us_issuer_quarter_releases.json")
@@ -335,7 +336,7 @@ def _article(symbol: str, link: _Link, get) -> dict | None:
 
 def _collect(symbol: str, year: int, get) -> _Observation:
     top = year + int(symbol == "NVDA")
-    years = range(top, top - 4, -1)
+    years = range(top, top - _ARCHIVE_YEARS, -1)
     with ThreadPoolExecutor(max_workers=4) as fetch:
         directories = list(fetch.map(lambda current: _directory(symbol, current, get), years))
         links = sorted((link for directory in directories if directory for link in directory),
@@ -396,7 +397,12 @@ def _visible(symbol: str, observation: _Observation, as_of: datetime) -> list[di
                 "source_label": f"SEC EDGAR · Form 8-K Exhibit {exhibit_number}", "accounting_basis": "us_gaap", "currency": "USD",
                 "published_date": accepted.astimezone(_ET).date().isoformat(), "published_at": None, "known_by": row["accepted_at"],
             })
-    return sorted(items, key=lambda item: item["period_end"], reverse=True)[:_LIMIT]
+    ordered = sorted(items, key=lambda item: item["period_end"], reverse=True)
+    if not ordered:
+        return []
+    newest = ordered[0]
+    latest_index = _quarter_index(newest["fiscal_year"], newest["fiscal_quarter"])
+    return [row for row in ordered if 0 <= latest_index - _quarter_index(row["fiscal_year"], row["fiscal_quarter"]) < _ROWS][:_ROWS]
 
 
 def _view(result: dict, observation: _Observation, as_of: datetime) -> dict:
@@ -405,11 +411,22 @@ def _view(result: dict, observation: _Observation, as_of: datetime) -> dict:
         if observation.reason == "provider_pending":
             return {**result, "status": "pending", "reason": "source_pending"}
         return {**result, "reason": observation.reason}
-    reason = "stale_source" if observation.reason == "stale_source" else "limited_quarter_coverage" if len(items) < _LIMIT else None
+    reason = "stale_source" if observation.reason == "stale_source" else "limited_quarter_coverage" if len(items) < _ROWS else None
     fetched = datetime.fromtimestamp(observation.observed_at, tz=timezone.utc).isoformat() if observation.observed_at is not None else None
     return {**result, "status": "partial" if items and reason else "available" if items else "unavailable",
             "reason": reason if items else "no_verified_releases_before_cutoff", "items": items, "source_fetched_at": fetched,
             "source_quality": "stale" if observation.reason == "stale_source" else "fresh"}
+
+
+def _with_archived_rows(symbol: str, observation: _Observation, archive: _Observation | None, as_of: datetime) -> _Observation:
+    if observation.data is None or archive is None:
+        return observation
+    editions = {(row["fiscal_year"], row["fiscal_quarter"]) for row in _visible(symbol, observation, as_of)}
+    older = [row for row in _visible(symbol, archive, as_of) if (row["fiscal_year"], row["fiscal_quarter"]) not in editions]
+    if not older:
+        return observation
+    return _Observation({**observation.data, "items": [*observation.data.get("items", ()), *older]},
+                        observation.reason, observation.observed_at)
 
 
 def get_issuer_quarter_releases(
@@ -429,13 +446,15 @@ def get_issuer_quarter_releases(
     path = _cache_path(db_manager)
     if path is not None:
         path = path.with_name(path.name.removesuffix(".us-edgar.sqlite3") + ".us-issuer-earnings.sqlite3")
-    key = f"issuer-releases-v1:{code}:{year}"
+    key = f"issuer-releases-v2:{code}:{year}"
+    archive = _bundled_releases().get(code)
     cached = _read_cache(path, key)
     if cached and cached.observation.data is not None and cached.expires > wall_time():
-        return _view(result, cached.observation, as_of)
-    fallback = _bundled_releases().get(code)
+        return _view(result, _with_archived_rows(code, cached.observation, archive, as_of), as_of)
+    fallback = archive
     if cached and cached.observation.data is not None and cached.observed_at >= wall_time() - _MAX_STALE_AGE:
-        fallback = _Observation(cached.observation.data, "stale_source", cached.observed_at)
+        stale_cache = _Observation(cached.observation.data, "stale_source", cached.observed_at)
+        fallback = _with_archived_rows(code, stale_cache, archive, as_of)
     scope = (path, key)
     get = request_get or requests.get
     with _LOCK:
@@ -450,4 +469,4 @@ def get_issuer_quarter_releases(
         observation = future.result(timeout=_WAIT) if future else _Observation(reason="provider_pending")
     except TimeoutError:
         observation = _Observation(reason="provider_pending")
-    return _view(result, observation, as_of)
+    return _view(result, _with_archived_rows(code, observation, archive, as_of), as_of)

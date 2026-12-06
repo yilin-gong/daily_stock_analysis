@@ -1,5 +1,5 @@
 import { ExternalLink } from 'lucide-react';
-import { EARNINGS_EXPECTATION_METRICS, type EarningsAnalystEstimate, type EarningsExpectation, type EarningsQuarter } from '../../api/stockEarnings';
+import type { EarningsAnalystEstimate, EarningsExpectation, EarningsExpectationMetric, EarningsQuarter } from '../../api/stockEarnings';
 import type { ReportLanguage } from '../../types/analysis';
 import { hourTimestamp, NEW_YORK } from '../../utils/stockTechnicalTime';
 import { analystEstimateFor, formatEarningsSurprisePercent, matchesEarningsEstimate } from './quarterlyExpectationFormat';
@@ -7,6 +7,7 @@ import { EXPECTATION_TEXT } from './quarterlyExpectationText';
 import { STOCK_EARNINGS_TEXT } from './stockEarningsText';
 
 type Outcome = EarningsExpectation['outcome'] | 'missing';
+type DetailProps = { id: string; quarter: EarningsQuarter; metric: EarningsExpectationMetric; language: ReportLanguage };
 
 const MARKS = {
   beat: ['↑', 'border-success/35 bg-success/10 text-foreground'],
@@ -22,11 +23,11 @@ export function ExpectationMark({ outcome }: { outcome: Outcome }) {
   </span>;
 }
 
-export function QuarterlyExpectationDetails({ id, quarter, language }: { id: string; quarter: EarningsQuarter; language: ReportLanguage }) {
+export function QuarterlyExpectationDetails({ id, quarter, metric, language }: DetailProps) {
   const copy = EXPECTATION_TEXT[language];
   const financial = STOCK_EARNINGS_TEXT[language];
   const observedAt = new Intl.DateTimeFormat(financial.locale, { dateStyle: 'medium', timeStyle: 'short', timeZone: NEW_YORK });
-  const hasComparison = EARNINGS_EXPECTATION_METRICS.some((metric) => quarter.expectations?.[metric]);
+  const hasComparison = Boolean(quarter.expectations?.[metric]);
   const sourceDetails = (source: EarningsAnalystEstimate, perShare: boolean) => {
     const verifiedAt = hourTimestamp(source.knownBy);
     return <div className="flex flex-wrap items-center gap-x-2 text-[11px] leading-snug text-secondary-text">
@@ -47,7 +48,7 @@ export function QuarterlyExpectationDetails({ id, quarter, language }: { id: str
         {copy.title} · {financial.fiscal(quarter.fiscalYear, quarter.fiscalQuarter)}{' '}
         <time dateTime={quarter.periodEnd} className="text-xs font-normal text-secondary-text">{quarter.periodEnd}</time>
       </h4>
-      <div className="grid min-w-0 gap-2 sm:grid-cols-2">{EARNINGS_EXPECTATION_METRICS.map((metric) => {
+      {[metric].map((metric) => {
         const point = quarter.expectations?.[metric];
         const estimate = analystEstimateFor(quarter, metric);
         const sameEstimate = point && estimate && matchesEarningsEstimate(estimate, point);
@@ -102,8 +103,57 @@ export function QuarterlyExpectationDetails({ id, quarter, language }: { id: str
             </a> : null}
           </div> : !estimate ? <p className="text-secondary-text">{copy.outcomes.missing}</p> : null}
         </div>;
-      })}</div>
+      })}
       {hasComparison ? <p className="text-[11px] leading-relaxed text-secondary-text">{copy.help}</p> : null}
     </section>
   );
+}
+
+export function QuarterlyEarningsGuidanceDetails({ id, quarter, metric, language }: DetailProps) {
+  const copy = EXPECTATION_TEXT[language];
+  const financial = STOCK_EARNINGS_TEXT[language];
+  const target = quarter.issuerGuidance?.[metric];
+  const actual = quarter.metrics[metric === 'eps' ? 'dilutedEps' : 'revenue'];
+  const known = hourTimestamp(target?.knownBy);
+  const actualKnown = hourTimestamp(target?.actualKnownBy);
+  const clock = new Intl.DateTimeFormat(financial.locale, { dateStyle: 'medium', timeStyle: 'short', timeZone: NEW_YORK });
+  const amount = (value: number, currency: string | null) => new Intl.NumberFormat(financial.locale, {
+    ...(currency && /^[A-Z]{3}$/.test(currency) ? { style: 'currency', currency } : {}),
+    notation: metric === 'eps' ? 'standard' : 'compact', maximumFractionDigits: metric === 'eps' ? 4 : 3,
+  }).format(value);
+  const compareActual = typeof target?.actual === 'number' ? target.actual : null;
+  const bounds = target ? (target.low === target.high ? amount(target.low, target.currency)
+    : `${amount(target.low, target.currency)} – ${amount(target.high, target.currency)}`) : copy.guidanceMissing;
+  return <section id={id} aria-labelledby={`${id}-heading`} data-testid="stock-earnings-guidance-detail"
+    data-inspected-quarter={quarter.periodEnd} className="mt-2 min-w-0 space-y-1 rounded-lg border border-subtle px-2.5 py-2 text-xs">
+    <h4 id={`${id}-heading`} className="text-sm font-semibold text-foreground">
+      {copy.guidance} · {copy.metrics[metric]} · {financial.fiscal(quarter.fiscalYear, quarter.fiscalQuarter)}
+    </h4>
+    <time dateTime={quarter.periodEnd} className="text-secondary-text">{quarter.periodEnd}</time>
+    <dl className="grid grid-cols-2 gap-x-2 gap-y-1 text-secondary-text sm:grid-cols-3">
+      <div className="min-w-0"><dt>{copy.companyActual}</dt><dd className="font-semibold text-foreground [overflow-wrap:anywhere]">
+        {typeof actual === 'number' && Number.isFinite(actual) ? amount(actual, quarter.currency) : copy.actualMissing}
+      </dd></div>
+      <div className="min-w-0"><dt>{copy.guidance}</dt><dd className="font-semibold text-foreground [overflow-wrap:anywhere]">{bounds}</dd></div>
+      {target ? <div className="min-w-0"><dt>{copy.actual}</dt><dd className="font-semibold text-foreground [overflow-wrap:anywhere]">
+        {compareActual !== null ? amount(compareActual, target.currency) : copy.guidanceNoResult}
+      </dd></div> : null}
+    </dl>
+    {target ? <div className="flex flex-wrap items-center gap-x-2 text-[11px] leading-snug text-secondary-text">
+      <span>{copy.basis[target.basis]} · {target.currency}{metric === 'eps' ? ` · ${copy.perShare}` : ''}</span>
+      {compareActual !== null && target.outcome ? <strong className="font-semibold text-foreground">{copy.guidanceOutcomes[target.outcome]}</strong> : null}
+      <a href={target.sourceUrl} target="_blank" rel="noopener noreferrer"
+        className="inline-flex min-h-8 items-center gap-1 break-words text-primary underline underline-offset-2 focus-visible:outline-2">
+        {target.sourceLabel}<ExternalLink size={12} aria-hidden="true" />
+      </a>
+      {Number.isFinite(known) ? <span>{copy.guidanceAsOf}{' '}<time dateTime={target.knownBy}>{clock.format(known)} {financial.et}</time></span> : null}
+      {compareActual !== null && target.actualSourceUrl ? <a href={target.actualSourceUrl} target="_blank" rel="noopener noreferrer"
+        className="inline-flex min-h-8 items-center gap-1 text-primary underline underline-offset-2 focus-visible:outline-2">
+        {copy.companySource}<ExternalLink size={12} aria-hidden="true" />
+      </a> : null}
+      {compareActual !== null && Number.isFinite(actualKnown) ? <span>{copy.evidenceTime}{' '}
+        <time dateTime={target.actualKnownBy ?? undefined}>{clock.format(actualKnown)} {financial.et}</time>
+      </span> : null}
+    </div> : null}
+  </section>;
 }

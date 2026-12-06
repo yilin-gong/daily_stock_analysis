@@ -2,12 +2,14 @@ from copy import deepcopy
 from datetime import date, datetime, timezone
 from threading import Event
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 from lxml import html
 
 from api.v1.schemas.stock_earnings import EarningsHistoryResponse
 from src.services import us_earnings_exhibit_eps as exhibits
 from src.services.us_filing_source import _Observation
+from src.services.us_quarterly_earnings import _verified_snapshot, normalize_quarterly_earnings
 
 _CIK = "0000789019"
 _ANNUAL = "0001193125-26-323660"
@@ -153,3 +155,43 @@ def test_inflight_exhibit_lookup_preserves_current_rows_until_terminal_gap(tmp_p
         future, = exhibits._JOBS.values()
     future.result(timeout=2)
     assert exhibits.supplement_filed_quarter_eps(original, symbol="MSFT", as_of=_CUTOFF, db_manager=db) == original
+
+
+def test_provider_can_check_three_annual_filings_in_twelve_quarter_span(tmp_path, monkeypatch):
+    original = _history()
+    for year, accession in ((2025, "0001193125-25-323660"), (2024, "0001193125-24-323660")):
+        row = deepcopy(original["quarters"][0])
+        row.update(period_start=f"{year}-04-01", period_end=f"{year}-06-30", fiscal_year=year)
+        row["filing"].update(
+            accession=accession, accepted_at=f"{year}-07-29T20:15:00+00:00",
+            url=f"https://www.sec.gov/Archives/edgar/data/789019/{accession.replace('-', '')}/msft-{year}0630.htm",
+        )
+        original["quarters"].append(row)
+    db = SimpleNamespace(_db_url=f"sqlite:///{tmp_path / 'app.sqlite'}")
+    collect = Mock(return_value=_Observation({"items": []}))
+    monkeypatch.setattr(exhibits, "_bundled", lambda: {})
+    monkeypatch.setattr(exhibits, "_collect", collect)
+    assert exhibits.supplement_filed_quarter_eps(original, symbol="MSFT", as_of=_CUTOFF, db_manager=db) == original
+    collect.assert_called_once()
+    assert [row["period_end"] for row in collect.call_args.args[2]] == ["2026-06-30", "2025-06-30", "2024-06-30"]
+
+
+def test_tesla_archive_keeps_original_diluted_eps_across_twelve_quarters(monkeypatch):
+    cutoff = datetime(2026, 11, 1, tzinfo=timezone.utc)
+    snapshot = _verified_snapshot("TSLA", {}, datetime.now(timezone.utc))
+    assert snapshot is not None
+    history = normalize_quarterly_earnings("TSLA", snapshot, as_of=cutoff)
+    collect = Mock(side_effect=AssertionError("The verified bundle covers all three quarters"))
+    monkeypatch.setattr(exhibits, "_collect", collect)
+    filled = exhibits.supplement_filed_quarter_eps(history, symbol="TSLA", as_of=cutoff)
+
+    quarters = filled["quarters"]
+    assert len(quarters) == 12
+    assert all(row["metrics"]["revenue"] is not None and row["metrics"]["diluted_eps"] is not None for row in quarters)
+    assert quarters[7]["period_end"] == "2024-12-31" and quarters[7]["metrics"]["diluted_eps"] == 0.66
+    original = quarters[-1]
+    assert original["period_end"] == "2023-12-31" and original["metrics"]["diluted_eps"] == 2.27
+    evidence, = original["metric_filings"]["diluted_eps"]
+    assert evidence["accepted_at"] == "2024-01-24T22:24:27+00:00"
+    assert evidence["url"].endswith("/000095017024007073/tsla-ex99_1.htm")
+    collect.assert_not_called()

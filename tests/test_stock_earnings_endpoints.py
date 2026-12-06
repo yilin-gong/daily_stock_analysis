@@ -43,17 +43,26 @@ def stock_view(monkeypatch):
     app.dependency_overrides[get_config_dep] = lambda: None
     app.dependency_overrides[get_database_manager] = lambda: SimpleNamespace(get_analysis_history_by_id=lambda i: record if i == 8 else None)
     monkeypatch.setattr(stock_earnings, "load_stock_earnings_history", history)
+    def guidance(history, *, as_of):
+        seen.append(("guidance", as_of))
+        forecast = {"low": 940, "high": 1030, "basis": "reported", "currency": "USD",
+                    "source_label": "Company release", "source_url": "https://example.org/company-outlook",
+                    "known_by": "2025-06-23T21:00:00Z", "actual": 1000, "outcome": "within",
+                    "actual_source_url": quarter["filing"]["url"]}
+        return {**history, "quarters": [{**quarter, "issuer_guidance": {"revenue": forecast}}]}
+
     def expectations(history, *, symbol, as_of, db_manager, live):
-        assert seen[-1] == ("history", symbol, as_of)
+        assert seen[-2:] == [("history", symbol, as_of), ("guidance", as_of)]
         assert live == (as_of.year != 2025)
         consensus = {"basis": "reported", "currency": "USD", "source_label": "Analysts", "estimate": 980,
                      "source_url": "https://example.org/revenue", "known_by": "2025-11-05T21:00:00Z"}
-        return {**history, "expectations_pending": live, "quarters": [{**quarter, "analyst_estimates": {"revenue": consensus},
+        return {**history, "expectations_pending": live, "quarters": [{**history["quarters"][0], "analyst_estimates": {"revenue": consensus},
             "expectations": {"eps": {
             "actual": 2, "estimate": 1.8, "delta": .2, "surprise_pct": 100 / 9, "outcome": "beat",
             "basis": "adjusted", "currency": "USD", "source_label": "Consensus provider",
             "source_url": "https://example.org/earnings", "known_by": "2025-11-05T21:00:00Z",
         }}}]}
+    monkeypatch.setattr(stock_earnings, "attach_issuer_guidance", guidance)
     monkeypatch.setattr(stock_earnings, "add_earnings_expectations", expectations)
     monkeypatch.setattr(stock_earnings, "get_us_earnings_call", call)
     return TestClient(app), seen, record
@@ -69,13 +78,15 @@ def test_views_resolve_financial_period_and_capture_time_before_loading_call(sto
     assert live.json()["quarters"][0]["expectations"]["eps"]["outcome"] == "beat"
     quarter = live.json()["quarters"][0]
     assert quarter["analyst_estimates"]["revenue"]["estimate"] == 980 and quarter["metrics"]["revenue"] == 1000
+    assert quarter["issuer_guidance"]["revenue"]["outcome"] == "within"
     assert "revenue" not in quarter["expectations"]
     assert live.json()["expectations_pending"] is True
-    assert [item[0] for item in seen] == ["history"]
+    assert [item[0] for item in seen] == ["history", "guidance"]
 
     cutoff = datetime(2025, 11, 7, 15, 12, tzinfo=timezone.utc)
     saved = client.get(path + "history?report_id=8")
-    assert saved.status_code == 200 and seen[-1] == ("history", "BRK.B", cutoff)
+    assert saved.status_code == 200
+    assert seen[-2:] == [("history", "BRK.B", cutoff), ("guidance", cutoff)]
     assert saved.json()["expectations_pending"] is False
     call = client.get(path + "call", params={"period_end": "2025-09-27", "report_id": 8})
     assert call.status_code == 200

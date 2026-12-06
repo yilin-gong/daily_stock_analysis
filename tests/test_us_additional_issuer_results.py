@@ -74,6 +74,7 @@ def test_fiscal_cutoff_keeps_acceptance_evidence_separate_from_retrieval(monkeyp
     parsed = additional._release("GFS", html.fromstring(GFS_RELEASE), date(2026, 9, 30), accepted, url)
     db = SimpleNamespace(_db_url=f"sqlite:///{tmp_path / 'edgar.db'}")
     monkeypatch.setattr(additional.edgar, "get_filing_source", lambda *args, **kwargs: {"cik": "0001709048"})
+    monkeypatch.setattr(additional, "_snapshot", lambda *_args: [])
     checks = []
     def pull(*_args):
         checks.append("transport")
@@ -82,7 +83,8 @@ def test_fiscal_cutoff_keeps_acceptance_evidence_separate_from_retrieval(monkeyp
     early = additional.get_additional_issuer_results("GFS.US", as_of=before, db_manager=db)
     assert early["reason"] == "no_verified_quarters" and not early["items"]
     later = additional.get_additional_issuer_results("GFS", as_of=accepted, db_manager=db)
-    assert later["status"] == "available" and later["source_quality"] == "fresh"
+    assert later["status"] == "partial" and later["source_quality"] == "fresh"
+    assert later["reason"] == "limited_quarter_coverage"
     assert later["items"][0]["known_by"] == accepted.isoformat()
     assert instant(later["source_fetched_at"]) > accepted
     assert checks == ["transport"]
@@ -95,11 +97,19 @@ def test_verified_latest_snapshot_reports_stale_on_provider_failure(monkeypatch,
     assert observed["source_quality"] == "stale" and observed["reason"] == "stale_source"
     assert observed["source_fetched_at"] == additional._SNAPSHOT_CHECKED_AT
     selected = observed["items"][0]
+    assert len(observed["items"]) == 9
     assert selected["period_end"] == "2026-09-30" and selected["metrics"]["revenue"] == 980_800_000
     past = additional.get_additional_issuer_results("NBIS", as_of=instant("2026-11-12T14:22:10+00:00"), db_manager=db)
-    assert [row["period_end"] for row in past["items"]] == ["2026-06-30"]
-    before_both = additional.get_additional_issuer_results("NBIS", as_of=instant("2026-08-12T13:15:22+00:00"), db_manager=db)
-    assert before_both["reason"] == "no_verified_quarters" and not before_both["items"]
+    assert past["items"][0]["period_end"] == "2026-06-30"
+    first = past["items"][-1]
+    assert first["period_end"] == "2024-09-30" and first["metrics"]["diluted_eps"] is None
+    before_first = additional.get_additional_issuer_results("NBIS", as_of=instant("2024-10-31T12:29:55+00:00"), db_manager=db)
+    assert before_first["reason"] == "no_verified_quarters" and not before_first["items"]
+    foundries = additional.get_additional_issuer_results("GFS", as_of=instant("2026-12-06T02:00:00+00:00"), db_manager=db)
+    assert len(foundries["items"]) == 12
+    oldest = foundries["items"][-1]
+    assert oldest["period_end"] == "2023-12-31"
+    assert (oldest["metrics"]["revenue"], oldest["metrics"]["diluted_eps"]) == (1_854_000_000, 0.5)
 
 
 def test_ant_keeps_only_explicit_prospectus_revenue_and_original_acceptance(monkeypatch):
@@ -179,3 +189,30 @@ def test_nebius_uses_current_column_when_prior_year_has_a_footnote():
     assert values["revenue"] == 980_800_000
     assert values["net_income"] == -37_500_000
     assert values["operating_cash_flow"] == -273_000_000
+
+
+def test_nebius_original_quarter_summary_keeps_its_reported_revenue_only():
+    document = html.fromstring("""
+      <h1>Nebius Group N.V. announces third quarter 2024 financial results</h1>
+      <p>Nebius Group N.V. (NASDAQ: NBIS) provides results for the quarter ended September 30, 2024.</p>
+      <table><tr><th></th><th colspan="3">Three months ended September 30</th>
+      <th colspan="3">Nine months ended September 30</th></tr>
+      <tr><th>In USD millions</th><th>2023</th><th>2024</th><th>Change</th><th>2023</th><th>2024</th><th>Change</th></tr>
+      <tr><td>Revenues</td><td>5.0</td><td>43.3</td><td>766</td><td>14.2</td><td>79.6</td><td>461</td></tr>
+      <tr><td>Net loss from continuing operations</td><td>(96.8)</td><td>(51.8)</td></tr>
+      </table>
+    """)
+    at = instant("2024-10-31T12:00:00+00:00")
+    url = "https://www.sec.gov/Archives/edgar/data/1513845/example.htm"
+    row = additional._release("NBIS", document, date(2024, 9, 30), at, url)
+    assert row["metrics"]["revenue"] == 43_300_000
+    assert row["metrics"]["net_income"] is None and row["metrics"]["diluted_eps"] is None
+    assert additional._release("NBIS", document, date(2024, 6, 30), at, url) is None
+
+
+def test_globalfoundries_older_sec_filenames_are_candidates_by_exact_quarter_end():
+    original = {"form": "6-K", "primary_document": "form6-kq325erxconformed.htm", "report_date": "2025-09-30",
+                "accepted_at": "2025-11-12T12:07:56+00:00"}
+    unrelated = {**original, "report_date": "2025-09-29"}
+    archive = additional._candidate_quarters("GFS", [unrelated, original], {})
+    assert archive == [(date(2025, 9, 30), [original])]

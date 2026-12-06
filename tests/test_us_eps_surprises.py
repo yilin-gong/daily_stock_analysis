@@ -1,7 +1,7 @@
 """Point-in-time consensus history from paired provider observations."""
 
 from concurrent.futures import Future
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from types import SimpleNamespace
 
 from src.services import us_eps_surprises as eps
@@ -44,6 +44,30 @@ def test_nasdaq_currency_requires_exact_same_symbol_date_month_pair_and_unambigu
     second = {**_payload()["data"]["earningsSurpriseTable"]["rows"][0], "eps": 99}
     duplicate = [*_payload()["data"]["earningsSurpriseTable"]["rows"], second]
     assert eps._nasdaq_rows("AAPL", _payload(rows=duplicate)) == []
+
+
+def test_returned_and_saved_pairs_reach_the_twelfth_fiscal_period(monkeypatch):
+    periods = [date(year, month, 26) for year in range(2026, 2022, -1) for month in (12, 9, 6, 3)][1:14]
+    days = [period + timedelta(days=31) for period in periods]
+    provider_rows = [{"fiscalQtrEnd": end.strftime("%b %Y"), "dateReported": day.strftime("%m/%d/%Y"),
+                      "eps": "2.05", "consensusForecast": "1.98", "currency": "USD"}
+                     for end, day in zip(periods, days)]
+    observed = "2026-12-03T19:00:00Z"
+    fields = {"source": "nasdaq", "source_url": eps._PAGE.format("aapl"), "observed_at": observed, "published_at": None}
+    rows = [{**row, **fields} for row in eps._nasdaq_rows("AAPL", _payload(rows=provider_rows))]
+    assert len(rows) == 12 and rows[-1]["provider_period_month"] == periods[11].strftime("%Y-%m")
+    monkeypatch.setattr(eps, "_now", lambda: NOW)
+    monkeypatch.setattr(eps, "_bundled", lambda: {"AAPL": rows})
+    quarters = [{**_quarter(end.isoformat()), "filing": {"form": "10-Q", "filed": day.isoformat()}}
+                for end, day in zip(periods, days)]
+    items = eps.get_us_eps_surprises("AAPL", as_of=NOW, quarters=quarters)["items"]
+    assert [item["period_end"] for item in items] == [period.isoformat() for period in periods[:12]]
+
+    revisions = [{**rows[0], "observed_at": f"2026-12-04T{hour:02d}:00:00Z", "eps_estimate": hour / 10}
+                 for hour in range(10, 20)]
+    retained = eps._retain_editions([*rows, *revisions])
+    assert len(retained) == 15  # The oldest quarter and the first estimate edition survive the revisions.
+    assert rows[0] in retained and rows[-1] in retained and revisions[-1] in retained
 
 
 def test_frozen_report_filters_unobserved_pairs_and_no_dollar_currency_guess_for_foreign_issuer(monkeypatch):

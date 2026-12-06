@@ -1,5 +1,6 @@
 """Public company disclosures reaching charts and call scopes, independent of individual feed fixtures."""
 
+import calendar
 from copy import deepcopy
 from datetime import datetime
 
@@ -86,6 +87,24 @@ def test_8k_exhibit_can_prove_an_announced_quarter_before_the_periodic_filing():
     assert proof.accession == candidate["accession"] and proof.url == candidate["source_url"]
     assert not merge(history(), {**candidate, "cik": "0000320193"})["quarters"]
     assert not merge(history(), {**candidate, "source_url": "https://www.sec.gov/foreign.htm"})["quarters"]
+
+
+def test_rolling_twelve_fiscal_slots_excludes_future_and_does_not_fill_gaps_with_old_quarters():
+    def point(year, quarter):
+        month = quarter * 3
+        end = f"{year}-{month:02}-{calendar.monthrange(year, month)[1]}"
+        announced = f"{year + int(quarter == 4)}-{month % 12 + 1:02}-20"
+        return release(year, quarter, f"{year}-{month - 2:02}-01", end, announced, revenue=year * 10 + quarter)
+
+    omitted = (2024, 2)
+    issued = [point(y, q) for y in range(2023, 2027) for q in range(1, 5) if (y, q) != omitted]
+    periodic = [filing(point(y, q)) for y, q in ((2026, 2), (2025, 4), (2023, 4), (2023, 3))]
+    result = merge(history(*periodic), *issued)
+    rows = result["quarters"]
+    assert result["coverage_reason"] == "limited_quarter_coverage"
+    assert len(rows) == 11 and rows[0]["period_end"] == "2026-09-30" and rows[-1]["period_end"] == "2023-12-31"
+    assert all((row["fiscal_year"], row["fiscal_quarter"]) != omitted for row in rows)
+    assert next(row["filing"]["form"] for row in rows if row["period_end"] == "2025-12-31") == "10-Q"
 
 
 def test_conflicts_and_wrong_symbol_are_excluded_and_only_used_sources_affect_freshness():

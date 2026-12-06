@@ -3,6 +3,7 @@ import { toCamelCase } from './utils';
 
 export const EARNINGS_METRICS = ['revenue', 'netIncome', 'dilutedEps', 'grossProfit', 'operatingCashFlow', 'grossMarginPct'] as const;
 export const EARNINGS_EXPECTATION_METRICS = ['revenue', 'eps'] as const;
+export const EARNINGS_HISTORY_QUARTERS = 12;
 export type EarningsMetric = typeof EARNINGS_METRICS[number];
 export type EarningsExpectationMetric = typeof EARNINGS_EXPECTATION_METRICS[number];
 export type EarningsMetricMethod = 'reported' | 'annual_less_ytd' | 'ytd_difference' | 'derived_ratio';
@@ -57,6 +58,20 @@ export interface EarningsExpectation extends EarningsAnalystEstimate {
   actualSourceUrl?: string | null;
 }
 
+export interface EarningsIssuerGuidance {
+  low: number;
+  high: number;
+  basis: 'reported' | 'adjusted';
+  currency: string;
+  sourceLabel: string;
+  sourceUrl: string;
+  knownBy: string;
+  actual?: number | null;
+  actualSourceUrl?: string | null;
+  actualKnownBy?: string | null;
+  outcome?: 'above' | 'within' | 'below' | null;
+}
+
 export interface EarningsQuarter {
   periodStart: string;
   periodEnd: string;
@@ -71,6 +86,7 @@ export interface EarningsQuarter {
   comparisons?: Partial<Record<'qoq' | 'yoy', Partial<Record<EarningsMetric, EarningsComparison>>>>;
   expectations?: Partial<Record<EarningsExpectationMetric, EarningsExpectation>>;
   analystEstimates?: Partial<Record<EarningsExpectationMetric, EarningsAnalystEstimate>>;
+  issuerGuidance?: Partial<Record<EarningsExpectationMetric, EarningsIssuerGuidance>>;
 }
 
 export interface StockEarningsScope {

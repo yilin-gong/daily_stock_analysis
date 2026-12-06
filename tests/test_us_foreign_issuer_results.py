@@ -162,19 +162,36 @@ def test_bundled_arm_eps_retains_separate_exact_filing_evidence(monkeypatch, tmp
     assert latest["source_url"] != eps_source["source_url"]
 
 
-def test_arm_covers_eight_quarters_with_own_gaap_diluted_eps_evidence(monkeypatch, tmp_path):
+def test_arm_covers_twelve_quarters_with_own_gaap_diluted_eps_evidence(monkeypatch, tmp_path):
     database = tmp_path / "test.sqlite"
     monkeypatch.setattr(foreign, "_cache_path", lambda db: database)
     monkeypatch.setattr(foreign, "_JOBS", {(database, "issuer-quarter-v2:ARM:2026")})
     result = foreign.get_us_foreign_issuer_results("ARM", as_of=datetime(2026, 12, 4, tzinfo=timezone.utc))
-    rows = result["items"][:8]
+    rows = result["items"]
     assert [(row["period_end"], row["metrics"]["diluted_eps"]) for row in rows] == [
         ("2026-09-30", 0.12), ("2026-06-30", 0.25), ("2026-03-31", 0.29), ("2025-12-31", 0.21),
         ("2025-09-30", 0.22), ("2025-06-30", 0.12), ("2025-03-31", 0.20), ("2024-12-31", 0.24),
+        ("2024-09-30", 0.10), ("2024-06-30", 0.21), ("2024-03-31", 0.21), ("2023-12-31", 0.08),
     ]
-    evidence = [row["metric_evidence"]["diluted_eps"] for row in rows]
-    assert len({proof["source_url"] for proof in evidence}) == 8
+    evidence = [row.get("metric_evidence", {}).get("diluted_eps", row) for row in rows]
+    assert len({proof["source_url"] for proof in evidence}) == 12
     assert all(proof["source_label"] == "Arm Form 6-K, Exhibit 99.2" for proof in evidence)
+
+
+def test_nokia_quarters_are_complete_and_new_arm_rows_respect_2024_cutoff(monkeypatch, tmp_path):
+    database = tmp_path / "test.sqlite"
+    monkeypatch.setattr(foreign, "_cache_path", lambda db: database)
+    monkeypatch.setattr(foreign, "_JOBS", {(database, "issuer-quarter-v2:NOK:2026"), (database, "issuer-quarter-v2:ARM:2024")})
+    nokia = foreign.get_us_foreign_issuer_results("NOK", as_of=datetime(2026, 12, 4, tzinfo=timezone.utc))["items"]
+    assert len(nokia) == 12 and nokia[-1]["period_end"] == "2023-12-31"
+    assert all(row["currency"] == "EUR" and "diluted_eps" in row["metrics"] for row in nokia)
+
+    accepted = datetime.fromisoformat("2024-11-06T21:02:39+00:00")
+    before = foreign.get_us_foreign_issuer_results("ARM", as_of=accepted - timedelta(seconds=1))["items"]
+    after = foreign.get_us_foreign_issuer_results("ARM", as_of=accepted)["items"]
+    assert before[0]["period_end"] == "2024-06-30"
+    assert after[0]["period_end"] == "2024-09-30" and after[0]["metrics"]["revenue"] == 844_000_000
+    assert after[0]["known_by"] == accepted.isoformat()
 
 
 def test_arm_exact_acceptance_reveals_only_fields_verified_in_that_release(monkeypatch, tmp_path):

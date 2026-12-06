@@ -17322,6 +17322,19 @@
           "comparisons": {
             "$ref": "#/components/schemas/EarningsComparisons"
           },
+          "issuer_guidance": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/IssuerGuidance"
+            },
+            "propertyNames": {
+              "enum": [
+                "revenue",
+                "eps"
+              ]
+            },
+            "type": "object",
+            "title": "Issuer Guidance"
+          },
           "analyst_estimates": {
             "additionalProperties": {
               "$ref": "#/components/schemas/AnalystEstimate"
@@ -17761,6 +17774,115 @@
           "known_by"
         ],
         "title": "AnalystEstimate"
+      },
+      "IssuerGuidance": {
+        "properties": {
+          "low": {
+            "type": "number",
+            "title": "Low"
+          },
+          "high": {
+            "type": "number",
+            "title": "High"
+          },
+          "basis": {
+            "type": "string",
+            "enum": [
+              "reported",
+              "adjusted"
+            ],
+            "title": "Basis"
+          },
+          "currency": {
+            "type": "string",
+            "title": "Currency"
+          },
+          "source_label": {
+            "type": "string",
+            "title": "Source Label"
+          },
+          "source_url": {
+            "type": "string",
+            "title": "Source Url"
+          },
+          "known_by": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Known By"
+          },
+          "actual": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Actual"
+          },
+          "actual_source_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Actual Source Url"
+          },
+          "actual_known_by": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Actual Known By"
+          },
+          "outcome": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "above",
+                  "within",
+                  "below"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Outcome"
+          },
+          "adjustment_basis": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Adjustment Basis"
+          }
+        },
+        "type": "object",
+        "required": [
+          "low",
+          "high",
+          "basis",
+          "currency",
+          "source_label",
+          "source_url",
+          "known_by"
+        ],
+        "title": "IssuerGuidance"
       }
     },
     "securitySchemes": {

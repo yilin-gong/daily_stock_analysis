@@ -53,6 +53,21 @@ class EarningsExpectation(AnalystEstimate):
     actual_source_url: str | None = None
 
 
+class IssuerGuidance(BaseModel):
+    low: FiniteFloat
+    high: FiniteFloat
+    basis: Literal["reported", "adjusted"]
+    currency: str
+    source_label: str
+    source_url: str
+    known_by: AwareDatetime
+    actual: FiniteFloat | None = None
+    actual_source_url: str | None = None
+    actual_known_by: AwareDatetime | None = None
+    outcome: Literal["above", "within", "below"] | None = None
+    adjustment_basis: str | None = None
+
+
 class FiscalQuarter(BaseModel):
     period_start: date
     period_end: date
@@ -65,6 +80,7 @@ class FiscalQuarter(BaseModel):
     metric_methods: dict[str, Literal["reported", "annual_less_ytd", "ytd_difference", "derived_ratio"]]
     metric_filings: dict[str, list[StockFiling]]
     comparisons: EarningsComparisons
+    issuer_guidance: dict[Literal["revenue", "eps"], IssuerGuidance] = Field(default_factory=dict)
     analyst_estimates: dict[Literal["revenue", "eps"], AnalystEstimate] = Field(default_factory=dict)
     expectations: dict[Literal["revenue", "eps"], EarningsExpectation] = Field(default_factory=dict)
 

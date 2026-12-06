@@ -1,3 +1,5 @@
+import { EARNINGS_HISTORY_QUARTERS } from '../../api/stockEarnings';
+
 export const STOCK_EARNINGS_TEXT = {
   zh: {
     locale: 'zh-CN', title: '历史财报', quarter: '财季', period: '财务期间', filed: 'SEC 申报日期', accepted: 'SEC 接收时间', sourceChecked: '来源核实于',
@@ -20,7 +22,7 @@ export const STOCK_EARNINGS_TEXT = {
     newerFiling: '已发布正式申报', newerFilingNote: '该财季的 SEC 正式申报已经发布，结构化指标暂未取得。',
     supplemented: '公司公告补充', accounting: { us_gaap: '美国 GAAP', ifrs: 'IFRS' },
     actualMissing: '该财季暂无经核实的数值', missingThisQuarter: '本财季暂未核实', missingOtherQuarters: '查看其他财季缺项',
-    coverageLimited: (count: number) => `已核实 ${count} 个财季，最多展示最近 8 个。`,
+    coverageLimited: (count: number) => `已核实 ${count} 个财季，最多展示最近 ${EARNINGS_HISTORY_QUARTERS} 个。`,
     missing: '暂无可比数据', highlights: '财务亮点', comparisonNote: '百分比以可比且为正的上期数值为基准。利润跨过零时显示金额变化。',
     metrics: { revenue: '营收', netIncome: '净利润', dilutedEps: '稀释每股收益', grossProfit: '毛利润', operatingCashFlow: '经营现金流', grossMarginPct: '毛利率' },
     perShare: '每股', points: '百分点', lossToProfit: '扭亏为盈', profitToLoss: '由盈转亏',
@@ -61,7 +63,7 @@ export const STOCK_EARNINGS_TEXT = {
     newerFiling: 'Formal filing published', newerFilingNote: 'The formal SEC filing is published. Structured SEC figures for this quarter are unavailable yet.',
     supplemented: 'From company release', accounting: { us_gaap: 'U.S. GAAP', ifrs: 'IFRS' },
     actualMissing: 'No verified value for this quarter', missingThisQuarter: 'Unverified this quarter', missingOtherQuarters: 'View missing metrics in other quarters',
-    coverageLimited: (count: number) => `${count} verified fiscal quarters are available. The view covers up to eight.`,
+    coverageLimited: (count: number) => `${count} verified fiscal ${count === 1 ? 'quarter is' : 'quarters are'} available. The view covers up to ${EARNINGS_HISTORY_QUARTERS}.`,
     missing: 'No comparable data', highlights: 'Financial highlights', comparisonNote: 'Percentage changes use a comparable positive prior value. Profit transitions show the absolute change.',
     metrics: { revenue: 'Revenue', netIncome: 'Net income', dilutedEps: 'Diluted EPS', grossProfit: 'Gross profit', operatingCashFlow: 'Operating cash flow', grossMarginPct: 'Gross margin' },
     perShare: 'per share', points: 'pp', lossToProfit: 'Turned profitable', profitToLoss: 'Swung to a loss',
@@ -102,7 +104,7 @@ export const STOCK_EARNINGS_TEXT = {
     newerFiling: '정식 공시 제출 완료', newerFilingNote: '이 분기의 SEC 정식 공시가 공개되었습니다. 구조화된 지표는 아직 확인할 수 없습니다.',
     supplemented: '기업 발표문 보완', accounting: { us_gaap: '미국 GAAP', ifrs: 'IFRS' },
     actualMissing: '이 분기에서 확인된 수치 없음', missingThisQuarter: '이번 분기 미확인 지표', missingOtherQuarters: '다른 분기의 누락 지표 보기',
-    coverageLimited: (count: number) => `확인된 회계 분기 ${count}개를 표시합니다. 최대 8개 분기를 제공합니다.`,
+    coverageLimited: (count: number) => `확인된 회계 분기 ${count}개를 표시합니다. 최대 ${EARNINGS_HISTORY_QUARTERS}개 분기를 제공합니다.`,
     missing: '비교 가능한 자료 없음', highlights: '주요 재무 변화', comparisonNote: '증감률은 비교 가능한 양수 기준값을 사용합니다. 흑자·적자 전환은 금액 차이로 표시합니다.',
     metrics: { revenue: '매출', netIncome: '순이익', dilutedEps: '희석 주당순이익', grossProfit: '매출총이익', operatingCashFlow: '영업현금흐름', grossMarginPct: '매출총이익률' },
     perShare: '주당', points: '%p', lossToProfit: '흑자 전환', profitToLoss: '적자 전환',

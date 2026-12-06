@@ -9,7 +9,7 @@ from __future__ import annotations
 import calendar
 import re
 import time
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 from typing import Any
 from urllib.parse import urljoin, urlsplit
@@ -19,11 +19,13 @@ from lxml import etree, html
 
 from src.services import us_filing_source as edgar
 from src.services.alpaca_volume_data import alpaca_volume_symbol
+from src.services.us_quarterly_earnings import _ROWS, _quarter_index
 
 _ISSUERS = {"GFS": ("0001709048", "ifrs", "GlobalFoundries"), "NBIS": ("0001513845", "us_gaap", "Nebius Group"),
             "ANT": ("0002130357", "us_gaap", "Anthropic")}
 _EDGAR = "https://www.sec.gov"
 _NEBIUS_FINANCIALS = "https://nebius.com/financials"
+_FIRST_NEBIUS_QUARTER = date(2024, 9, 30)
 _ANT_PROSPECTUS_ACCESSION = "0001628280-26-074944"
 _ANT_PROSPECTUS = f"{_EDGAR}/Archives/edgar/data/2130357/000162828026074944/anthropicpbc-424b4.htm"
 _ANT_PROSPECTUS_ACCEPTED = datetime.fromisoformat("2026-11-19T11:05:50+00:00")
@@ -36,6 +38,7 @@ _MONTH = r"(?:January|February|March|April|May|June|July|August|September|Octobe
 _DATE_TEXT = rf"{_MONTH} \d{{1,2}}, 20\d{{2}}"
 _FILE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,119}\.html?", re.I)
 _NUMBER = re.compile(r"(?:\(?-?\d[\d,]*(?:\.\d+)?\)?|[—–-])")
+_USD_MILLIONS = re.compile(r"in USD\s*\$?\s*millions", re.I)
 
 
 def _day(value: str | None) -> date | None:
@@ -69,7 +72,7 @@ def _download(client: httpx.Client, url: str, deadline: float):
     if parsed.netloc == "www.sec.gov":
         def parse(body: bytes) -> dict | None:
             try:
-                return {"document": html.fromstring(body, parser=html.HTMLParser(no_network=True))}
+                return {"document": html.fromstring(body, parser=html.HTMLParser(encoding="utf-8", no_network=True))}
             except (ValueError, etree.ParserError):
                 return None
         reply = edgar._request(url, deadline, max_bytes=_MAX_BODY, parser=parse)
@@ -151,9 +154,11 @@ def _gfs_values(document, period: date) -> dict | None:
 def _nbis_index(rows: list[list[str]], period: date) -> int | None:
     period_header = f"three months ended {period:%B} {period.day}".lower()
     for i, row in enumerate(rows[:10]):
-        if not row or not row[0].lower().startswith(period_header):
+        if not any(cell.lower().startswith(period_header) for cell in row):
             continue
         for years in rows[i + 1:i + 4]:
+            if years and _USD_MILLIONS.fullmatch(years[0]):
+                years = years[1:]
             if len(years) < 2:
                 continue
             labels = [re.fullmatch(r"(20\d{2})(?:\s*[*†‡])?", value) for value in years[:2]]
@@ -188,18 +193,33 @@ def _nbis_values(document, period: date) -> dict | None:
             "gross_profit": _millions(gross), "gross_margin_pct": None, "operating_cash_flow": _millions(cash)}
 
 
+def _nbis_revenue_only(document, period: date) -> dict | None:
+    amounts = set()
+    for table in document.xpath("//table")[:12]:
+        rows = _rows(table)
+        if not any(_USD_MILLIONS.fullmatch(cell) for row in rows[:3] for cell in row):
+            continue
+        index = _nbis_index(rows, period)
+        if index is not None and (revenue := _table_value(rows, r"Revenues", index)) is not None:
+            amounts.add(_millions(revenue))
+    return {"revenue": amounts.pop()} if len(amounts) == 1 else None
+
+
 def _release(symbol: str, document, period: date, accepted: datetime, source_url: str) -> dict | None:
     if not 0 < (accepted.date() - period).days <= 120:
+        return None
+    if symbol == "NBIS" and period < _FIRST_NEBIUS_QUARTER:
         return None
     _, basis, name = _ISSUERS[symbol]
     words = _text(document)[:18_000]
     date_regex = rf"{period:%B} {period.day}, {period.year}"
     title = (r"GlobalFoundries Reports (?:First|Second|Third|Fourth) Quarter" if symbol == "GFS"
-             else r"Nebius (?:Group )?(?:reports|announces) (?:first|second|third|fourth) quarter")
+             else r"Nebius (?:Group(?: N\.V\.)? )?(?:reports|announces) (?:first|second|third|fourth) quarter")
     if (not re.search(title, words[:3_500], re.I) or not re.search(rf"(?:Nasdaq\s*:\s*{symbol}|\(NASDAQ\s*:\s*{symbol}\))", words, re.I)
             or not re.search(date_regex, words[:7_000]) or not re.search(r"(?:millions|USD million)", words, re.I)):
         return None
-    metrics = _gfs_values(document, period) if symbol == "GFS" else _nbis_values(document, period)
+    metrics = (_gfs_values(document, period) if symbol == "GFS" else
+               _nbis_values(document, period) or _nbis_revenue_only(document, period))
     if metrics is None:
         return None
     return {"symbol": symbol, "fiscal_year": period.year, "fiscal_quarter": period.month // 3,
@@ -265,18 +285,17 @@ def _candidate_quarters(symbol: str, filings: list[dict], nbis_dates: dict[date,
         if row.get("form") != "6-K" or _stamp(row.get("accepted_at")) is None:
             continue
         if symbol == "GFS":
-            if "earnings" not in (row.get("primary_document") or "").lower():
-                continue
             end = _day(row.get("report_date"))
             if end is None or end.month % 3 or end != _quarter_end(end.year, end.month // 3):
                 continue
         else:
-            end = nbis_dates.get(_day(row.get("filed")))
-            if end is None:
+            filed = _day(row.get("filed"))
+            end = (nbis_dates.get(filed) or nbis_dates.get(filed - timedelta(days=1))) if filed else None
+            if end is None or end < _FIRST_NEBIUS_QUARTER:
                 continue
         groups.setdefault(end, []).append(row)
     return [(end, sorted(rows, key=lambda row: row["accepted_at"])[:2])
-            for end, rows in sorted(groups.items(), reverse=True)[:8]]
+            for end, rows in sorted(groups.items(), reverse=True)[:_ROWS + 4]]
 
 
 def _pull(symbol: str, source: dict, deadline: float) -> edgar._Observation:
@@ -304,19 +323,53 @@ def _pull(symbol: str, source: dict, deadline: float) -> edgar._Observation:
 
 # Verified holdover is used only when the same issuer's live feed is unavailable.
 # Evidence links point to the original, furnished SEC exhibit.
-_SNAPSHOT_CHECKED_AT = "2026-12-06T02:08:55.184201+00:00"
+_SNAPSHOT_CHECKED_AT = "2026-12-06T05:07:29.892579+00:00"
 _SNAPSHOTS = {
     "GFS": (
         ("2026-09-30", "2026-11-04T12:09:30+00:00", "/Archives/edgar/data/1709048/000170904826000259/globalfoundries3q2026earni.htm",
          (1_899_000_000, -270_000_000, -0.49, 571_000_000, 30.1, 341_000_000)),
         ("2026-06-30", "2026-08-05T11:07:34+00:00", "/Archives/edgar/data/1709048/000170904826000218/globalfoundries2q2026earni.htm",
-         (1_786_000_000, 167_000_000, 0.30, 505_000_000, 28.3, 405_000_000)),
+         (1_786_000_000, 167_000_000, 0.3, 505_000_000, 28.3, 405_000_000)),
+        ("2026-03-31", "2026-05-05T11:06:56+00:00", "/Archives/edgar/data/1709048/000170904826000111/globalfoundries1q2026earni.htm",
+         (1_634_000_000, 104_000_000, 0.18, 451_000_000, 27.6, 542_000_000)),
+        ("2025-12-31", "2026-02-11T12:09:42+00:00", "/Archives/edgar/data/1709048/000170904826000012/globalfoundries4q2025earni.htm",
+         (1_830_000_000, 200_000_000, 0.36, 508_000_000, 27.8, 374_000_000)),
+        ("2025-09-30", "2025-11-12T12:07:56+00:00", "/Archives/edgar/data/1709048/000170904825000069/globalfoundries3q2025earni.htm",
+         (1_688_000_000, 249_000_000, 0.44, 419_000_000, 24.8, 595_000_000)),
+        ("2025-06-30", "2025-08-05T11:36:17+00:00", "/Archives/edgar/data/1709048/000170904825000054/globalfoundries2q2025earni.htm",
+         (1_688_000_000, 228_000_000, 0.41, 408_000_000, 24.2, 431_000_000)),
+        ("2025-03-31", "2025-05-06T11:10:35+00:00", "/Archives/edgar/data/1709048/000170904825000040/globalfoundries1q2025earni.htm",
+         (1_585_000_000, 211_000_000, 0.38, 355_000_000, 22.4, 331_000_000)),
+        ("2024-12-31", "2025-02-11T12:06:57+00:00", "/Archives/edgar/data/1709048/000170904825000017/globalfoundries4q2024earni.htm",
+         (1_830_000_000, -729_000_000, -1.32, 449_000_000, 24.5, 457_000_000)),
+        ("2024-09-30", "2024-11-05T12:12:54+00:00", "/Archives/edgar/data/1709048/000170904824000061/globalfoundries3q2024earni.htm",
+         (1_739_000_000, 178_000_000, 0.32, 414_000_000, 23.8, 375_000_000)),
+        ("2024-06-30", "2024-08-06T11:05:02+00:00", "/Archives/edgar/data/1709048/000162828024034957/globalfoundries2q24earning.htm",
+         (1_632_000_000, 155_000_000, 0.28, 395_000_000, 24.2, None)),
+        ("2024-03-31", "2024-05-07T11:19:11+00:00", "/Archives/edgar/data/1709048/000170904824000020/globalfoundries1q24earning.htm",
+         (1_549_000_000, 134_000_000, 0.24, 393_000_000, 25.4, None)),
+        ("2023-12-31", "2024-02-13T11:43:52+00:00", "/Archives/edgar/data/1709048/000170904824000006/globalfoundries4q23earning.htm",
+         (1_854_000_000, 278_000_000, 0.5, 525_000_000, 28.3, None)),
     ),
     "NBIS": (
         ("2026-09-30", "2026-11-12T14:22:11+00:00", "/Archives/edgar/data/1513845/000110465926126008/tm2629571d1_ex99-1.htm",
          (980_800_000, -37_500_000, -0.13, None, None, -273_000_000)),
         ("2026-06-30", "2026-08-12T13:15:23+00:00", "/Archives/edgar/data/1513845/000110465926094568/tm2622968d1_ex99-1.htm",
          (582_300_000, -190_400_000, -0.68, None, None, 2_246_100_000)),
+        ("2026-03-31", "2026-05-13T13:37:16+00:00", "/Archives/edgar/data/1513845/000110465926059872/tm2614392d1_ex99-1.htm",
+         (399_000_000, 621_200_000, 2.11, None, None, 2_258_000_000)),
+        ("2025-12-31", "2026-02-12T13:58:23+00:00", "/Archives/edgar/data/1513845/000110465926013946/tm266173d1_ex99-1.htm",
+         (227_700_000, None, None, None, None, None)),
+        ("2025-09-30", "2025-11-12T13:01:59+00:00", "/Archives/edgar/data/1513845/000110465925109806/tm2530882d1_ex99-1.htm",
+         (146_100_000, None, None, None, None, None)),
+        ("2025-06-30", "2025-08-07T13:20:01+00:00", "/Archives/edgar/data/1513845/000110465925075028/tm2522866d1_ex99-1.htm",
+         (105_100_000, None, None, None, None, None)),
+        ("2025-03-31", "2025-05-20T20:01:38+00:00", "/Archives/edgar/data/1513845/000110465925050975/tm2515580d1_ex99-1.htm",
+         (55_300_000, None, None, None, None, None)),
+        ("2024-12-31", "2025-02-20T13:57:23+00:00", "/Archives/edgar/data/1513845/000110465925015480/tm257185d1_ex99-1.htm",
+         (37_900_000, None, None, None, None, None)),
+        ("2024-09-30", "2024-10-31T12:29:56+00:00", "/Archives/edgar/data/1513845/000110465924112875/tm2427209d1_ex99-1.htm",
+         (43_300_000, None, None, None, None, None)),
     ),
 }
 
@@ -378,7 +431,7 @@ def get_additional_issuer_results(symbol: str, *, as_of: datetime, db_manager=No
         source = get_source()
         return _pull(code, source, time.monotonic() + _BUDGET)
 
-    cache = edgar._cached(path, f"additional-issuer-results:v1:{code}", _CACHE_TTL, refresh)
+    cache = edgar._cached(path, f"additional-issuer-results:v2:{code}", _CACHE_TTL, refresh)
     items = [row for row in (cache.data or {}).get("items", ())
              if (known := _stamp(row.get("known_by"))) is not None and known <= cutoff]
     stale = cache.reason == "stale_source"
@@ -389,8 +442,16 @@ def get_additional_issuer_results(symbol: str, *, as_of: datetime, db_manager=No
         items = _snapshot(code, cutoff)
         stale = bool(items)
         observed = _SNAPSHOT_CHECKED_AT if items else None
+    else:
+        original = {row["period_end"]: row for row in _snapshot(code, cutoff)}
+        original.update({row["period_end"]: row for row in items})
+        items = list(original.values())
     if not items:
         return {**result, "reason": "source_pending" if cache.reason == "provider_pending" else "no_verified_quarters"
                 if cache.data or _snapshot(code, now) else "source_unavailable"}
-    return {**result, "status": "partial" if stale else "available", "reason": "stale_source" if stale else None,
+    items.sort(key=lambda row: row["period_end"], reverse=True)
+    latest_index = _quarter_index(items[0]["fiscal_year"], items[0]["fiscal_quarter"])
+    items = [row for row in items if 0 <= latest_index - _quarter_index(row["fiscal_year"], row["fiscal_quarter"]) < _ROWS][:_ROWS]
+    reason = "stale_source" if stale else "limited_quarter_coverage" if len(items) < _ROWS else None
+    return {**result, "status": "partial" if reason else "available", "reason": reason,
             "source_quality": "stale" if stale else "fresh", "source_fetched_at": observed, "items": items}

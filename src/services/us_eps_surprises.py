@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import re
 import time
+from collections import defaultdict
 from concurrent.futures import Future, ThreadPoolExecutor
 from datetime import date, datetime, time as day_time, timedelta, timezone
 from decimal import Decimal, InvalidOperation
@@ -26,7 +27,9 @@ _PAGE = "https://www.nasdaq.com/market-activity/stocks/{}/earnings"
 _HEADERS = {"Accept": "application/json", "User-Agent": "DailyStockAnalysis (https://github.com/ZhuLinsen/daily_stock_analysis)"}
 _SEED = Path(__file__).with_name("us_eps_surprise_snapshots.json")
 _TTL = 24 * 3600
-_MAX_ROWS = 8
+_MAX_ROWS = 12
+_MAX_STORED_PERIODS = 24
+_MAX_PERIOD_EDITIONS = 4
 _POOL = ThreadPoolExecutor(max_workers=2, thread_name_prefix="us-eps-surprises")
 _LOCK = Lock()
 _JOBS: dict[tuple[Path, str], Future] = {}
@@ -181,6 +184,21 @@ def _identity(item: dict) -> tuple:
                                       "nasdaq_dollar_pair", "eps_actual", "eps_estimate", "eps_surprise_pct"))
 
 
+def _retain_editions(rows: list[dict]) -> list[dict]:
+    by_period = defaultdict(list)
+    observed = [(stamp, row) for row in rows if (stamp := _stamp(row.get("observed_at"))) is not None]
+    for _, row in sorted(observed, key=lambda entry: entry[0]):
+        history = by_period[row["provider_period_month"], row["source"]]
+        if not history or _identity(history[-1]) != _identity(row):
+            history.append(row)
+    retained = []
+    for period in sorted(by_period, reverse=True)[:_MAX_STORED_PERIODS]:
+        history = by_period[period]
+        retained.append(history[0])
+        retained.extend(history[1:][-(_MAX_PERIOD_EDITIONS - 1):])
+    return retained
+
+
 def _refresh(path: Path, symbol: str) -> None:
     key = f"nasdaq-company:{symbol}"
 
@@ -193,10 +211,8 @@ def _refresh(path: Path, symbol: str) -> None:
             return cache._Observation(reason="provider_unavailable")
         if not fresh:
             return cache._Observation(reason="provider_unavailable")
-        # Preserve the time at which a specific pair was first captured. Keep
-        # prior editions until they age out of this bounded per-symbol store.
-        editions = {_identity(item): item for item in (*fresh, *old, *_bundled().get(symbol, []))}
-        rows = sorted(editions.values(), key=lambda item: (item["reported_date"], item["observed_at"]), reverse=True)[:24]
+        # One revised recent forecast should not evict earlier fiscal quarters.
+        rows = _retain_editions([*old, *_bundled().get(symbol, []), *fresh])
         return cache._Observation({"items": rows})
 
     cache._cached(path, key, _TTL, collect)
@@ -298,7 +314,7 @@ def get_us_eps_surprises(
                        and (q.get("filing") or {}).get("form") in _US_FORMS for q in quarters)
     candidates: dict[str, list[dict]] = {}
     excluded = set(exclude_periods)
-    for q in quarters[:8]:
+    for q in quarters[:_MAX_ROWS]:
         if (end := _date(q.get("period_end"))) is None:
             continue
         # Include excluded periods so they cannot hide an ambiguous same-month match.

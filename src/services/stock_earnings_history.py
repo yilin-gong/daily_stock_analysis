@@ -13,7 +13,7 @@ from zoneinfo import ZoneInfo
 
 from src.services.alpaca_volume_data import alpaca_volume_symbol
 from src.services.us_quarterly_earnings import (
-    _METRICS, _REQUIRED, _ROWS, _date, _instant, _number, _prior_number, load_quarterly_earnings,
+    _METRICS, _REQUIRED, _ROWS, _date, _instant, _number, _prior_number, _quarter_index, load_quarterly_earnings,
 )
 
 logger = logging.getLogger(__name__)
@@ -223,7 +223,10 @@ def merge_issuer_quarters(history, releases, *, symbol, as_of):
         comparisons[key] = _comparison_evidence(raw, quarter, rows[key])
         if added:
             changed[key] = added
-    shown = sorted(rows.values(), key=lambda q: q["period_end"], reverse=True)[:_ROWS]
+    shown = sorted(rows.values(), key=lambda q: q["period_end"], reverse=True)
+    if shown:
+        latest_index = _quarter_index(*_key(shown[0]))
+        shown = [row for row in shown if 0 <= latest_index - _quarter_index(*_key(row)) < _ROWS][:_ROWS]
     if not any(_key(row) in changed for row in shown):
         if releases.get("status") == "pending" or releases.get("reason") == "source_pending":
             return {**history, "status": "partial" if shown else "pending", "reason": "source_pending"}

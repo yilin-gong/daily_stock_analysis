@@ -174,21 +174,25 @@ def test_service_preserves_stale_source_date_and_separate_metrics_coverage(monke
     assert payload["quarters"][0]["filing"]["accepted_at"] == "2025-04-30T20:00:00+00:00"
 
 
-def test_returns_exactly_eight_complete_quarters_latest_first_with_older_comparison():
+@pytest.mark.parametrize("gap", [False, True])
+def test_returns_last_twelve_fiscal_slots_with_older_comparison(gap):
     source = _source()
-    for year in (2023, 2024, 2025):
+    for year in (2022, 2023, 2024, 2025):
         for quarter, start, end, accepted in (
             (1, "01-01", "03-31", "04-30"), (2, "04-01", "06-30", "07-30"),
             (3, "07-01", "09-30", "10-30"), (4, "10-01", "12-31", "02-02"),
         ):
+            if gap and (year, quarter) == (2024, 2):
+                continue
             filing = _filing(source, f"{year}-{end}", f"{year + (quarter == 4)}-{accepted}T20:00:00Z", "10-K" if quarter == 4 else "10-Q")
             _core(source, filing, f"{year}-{start}", year, "FY" if quarter == 4 else f"Q{quarter}", year + quarter, 10, .2)
     result = _normalize(source)
-    assert result["status"] == "available"
     quarters = result["quarters"]
-    assert len(quarters) == 8
-    assert quarters[0]["period_end"] == "2025-12-31" and quarters[-1]["period_end"] == "2024-03-31"
-    assert quarters[-1]["comparisons"]["yoy"]["revenue"]["previous_period_end"] == "2023-03-31"
+    assert result["status"] == ("partial" if gap else "available")
+    assert result["coverage_reason"] == ("limited_quarter_coverage" if gap else None)
+    assert len(quarters) == (11 if gap else 12)
+    assert quarters[0]["period_end"] == "2025-12-31" and quarters[-1]["period_end"] == "2023-03-31"
+    assert quarters[-1]["comparisons"]["yoy"]["revenue"]["previous_period_end"] == "2022-03-31"
     assert quarters[0]["comparisons"]["qoq"]["revenue"]["delta"] == 1
 
 

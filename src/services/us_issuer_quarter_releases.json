@@ -1,5 +1,5 @@
 {
-  "retrieved_at": "2026-12-06T02:02:52.270556+00:00",
+  "retrieved_at": "2026-12-06T05:02:01.996566+00:00",
   "releases": {
     "NVDA": [
       {
@@ -250,6 +250,56 @@
           "2023-07-30": 0.25
         },
         "period_start": "2024-04-29"
+      },
+      {
+        "symbol": "NVDA",
+        "fiscal_year": 2025,
+        "fiscal_quarter": 1,
+        "period_end": "2024-04-28",
+        "published_date": "2024-05-22",
+        "published_at": null,
+        "known_by": "2024-05-23T00:00:00-04:00",
+        "source_url": "https://nvidianews.nvidia.com/news/nvidia-announces-financial-results-for-first-quarter-fiscal-2025",
+        "source_label": "NVIDIA Newsroom",
+        "accounting_basis": "us_gaap",
+        "currency": "USD",
+        "metrics": {
+          "revenue": 26044000000,
+          "gross_margin_pct": 78.4,
+          "net_income": 14881000000,
+          "diluted_eps": 5.98,
+          "gross_profit": 20406000000,
+          "operating_cash_flow": 15345000000
+        },
+        "comparison_eps": {
+          "2023-04-30": 0.82
+        },
+        "period_start": "2024-01-29"
+      },
+      {
+        "symbol": "NVDA",
+        "fiscal_year": 2024,
+        "fiscal_quarter": 4,
+        "period_end": "2024-01-28",
+        "published_date": "2024-02-21",
+        "published_at": null,
+        "known_by": "2024-02-22T00:00:00-05:00",
+        "source_url": "https://nvidianews.nvidia.com/news/nvidia-announces-financial-results-for-fourth-quarter-and-fiscal-2024",
+        "source_label": "NVIDIA Newsroom",
+        "accounting_basis": "us_gaap",
+        "currency": "USD",
+        "metrics": {
+          "revenue": 22103000000,
+          "gross_margin_pct": 76,
+          "net_income": 12285000000,
+          "diluted_eps": 4.93,
+          "gross_profit": 16791000000,
+          "operating_cash_flow": 11499000000
+        },
+        "comparison_eps": {
+          "2023-01-29": 0.57
+        },
+        "period_start": "2023-10-30"
       },
       {
         "symbol": "NVDA",
