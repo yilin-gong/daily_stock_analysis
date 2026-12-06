@@ -343,6 +343,35 @@ describe('Stock earnings history', () => {
     expect(screen.queryByRole('region', { name: '已发布正式申报' })).not.toBeInTheDocument();
   });
 
+  it('shows each confirmed expectation only when its comparison was knowable at the saved cutoff', async () => {
+    const asOf = '2026-11-25T21:00:00Z';
+    historyClient.mockResolvedValue(current({ asOf, reportId: 9, quarters: [{
+      ...first, expectations: {
+        revenue: { actual: 10e9, estimate: 8e9, delta: 2e9, surprisePct: 25, outcome: 'beat', basis: 'reported',
+          currency: 'USD', sourceLabel: 'Nasdaq', sourceUrl: ISSUER_RELEASE, knownBy: asOf },
+        eps: { actual: 2.15, estimate: 3, delta: -0.85, surprisePct: -28.3, outcome: 'miss', basis: 'adjusted',
+          currency: 'USD', sourceLabel: 'Later estimate', sourceUrl: ISSUER_RELEASE, knownBy: '2026-11-25T21:00:01Z' },
+      },
+    }] }));
+    render(<StockEarningsHistoryReportButton scope={{ stockCode: 'NVDA', reportId: 9, reportCutoff: asOf }} stockName="NVIDIA" />);
+    fireEvent.click(screen.getByRole('button', { name: '历史财报' }));
+    const detail = await screen.findByTestId('stock-earnings-expectations-detail');
+    const legend = within(screen.getByRole('list', { name: '预期结果图例' }));
+    for (const label of ['超预期 Beat', '低于预期 Miss', '符合预期 Met', '暂无可比预期']) {
+      expect(legend.getByText(label)).toBeVisible();
+    }
+    expect(within(detail).getByText('可比实际值')).toBeVisible();
+    expect(within(detail).getByText('超预期')).toBeVisible();
+    const quarter = within(screen.getByRole('group', { name: '选择财季' })).getByRole('button');
+    expect(quarter).toHaveAccessibleName(/营收 · 超预期 · EPS · 暂无可比预期/);
+    expect(quarter).not.toHaveAccessibleName(/Beat/);
+    expect(within(detail).getByRole('link', { name: 'Nasdaq' })).toHaveAttribute('href', ISSUER_RELEASE);
+    expect(within(detail).getByText(/可核实时间/).querySelector('time')).toHaveAttribute('datetime', asOf);
+    expect(within(detail).getByText('暂无可比预期')).toBeVisible();
+    expect(within(detail).queryByRole('link', { name: 'Later estimate' })).not.toBeInTheDocument();
+    expect(screen.getByRole('table')).toHaveTextContent('US$2.15');
+  });
+
   it.each([
     ['fund_not_applicable', '此标的是 ETF 或基金。适用的是基金定期披露，暂无单家公司财报与电话会。'],
     ['unsupported_symbol', '暂无法核实此代码对应的上市发行人，无法关联公司财报。'],

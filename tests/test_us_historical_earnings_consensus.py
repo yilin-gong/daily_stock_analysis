@@ -1,0 +1,84 @@
+from copy import deepcopy
+from datetime import datetime, timezone
+
+from lxml import html
+
+from src.services import us_historical_earnings_consensus as consensus
+
+_PAGE = "https://www.marketbeat.com/stocks/NASDAQ/NVDA/earnings/"
+_FIRST = datetime(2026, 12, 1, 18, tzinfo=timezone.utc)
+_SECOND = datetime(2026, 12, 2, 18, tzinfo=timezone.utc)
+_AS_OF = datetime(2026, 12, 1, 22, tzinfo=timezone.utc)
+_PERIOD = {
+    "fiscal_year": 2027, "fiscal_quarter": 3, "period_end": "2026-10-25", "currency": "USD",
+    "filing": {"filed": "2026-11-17", "url": "https://nvidianews.nvidia.com/news/official-release"},
+}
+
+
+def _row(estimate="$109.28B"):
+    return f"""<tr><td>11/17/2026</td><td>Q3 2027</td><td>$2.47</td><td>$2.68</td><td>+$0.21</td><td>$2.70</td>
+        <td>{estimate}</td><td>$115.84B</td><td><a href='/earnings/reports/2026-11-17-nvidia-stock/'>Details</a></td></tr>"""
+
+
+def _html(rows, *, canonical=_PAGE):
+    columns = "".join(f"<th>{heading}</th>" for heading in consensus._HEADING)
+    return html.fromstring(f"""<html><head><link rel='canonical' href='{canonical}'></head><body>
+        <h1>NVIDIA (NVDA) Earnings Date, Estimates &amp; Call Transcripts</h1><table>
+        <thead><tr>{columns}</tr></thead><tbody>{rows}</tbody></table></body></html>""")
+
+
+def _parsed(estimate="$109.28B", observed=_FIRST):
+    return consensus._marketbeat_rows(_html(_row(estimate)), "NVDA", "NASDAQ", observed)
+
+
+def test_binds_exact_usd_quarter_and_keeps_reported_eps_distinct_from_gaap():
+    rows = _parsed()
+    bound = consensus._bind(rows, [_PERIOD])
+    eps, revenue = bound
+    assert (eps["metric"], eps["actual"], eps["estimate"], eps["basis"]) == ("eps", 2.68, 2.47, "provider_comparable")
+    assert (revenue["metric"], revenue["actual"], revenue["estimate"], revenue["basis"]) == ("revenue", 115_840_000_000, 109_280_000_000, "reported")
+    assert all(row["period_end"] == "2026-10-25" and row["report_date"] == "2026-11-17" for row in bound)
+    assert all(row["source_url"] == _PAGE and row["period_source_url"] == _PERIOD["filing"]["url"] for row in bound)
+    assert consensus._bind(rows, [{**_PERIOD, "currency": "EUR"}]) == []
+    assert consensus._bind(rows, [_PERIOD, {**_PERIOD, "period_end": "2026-10-24"}]) == []
+    assert consensus._bind(rows, [{**_PERIOD, "fiscal_quarter": 4}]) == []
+
+
+def test_rejects_ambiguous_or_unofficial_report_urls_and_publishes_complete_pairs_only():
+    assert not consensus._marketbeat_rows(_html(_row() + _row("$108.97B")), "NVDA", "NASDAQ", _FIRST)
+    assert not consensus._marketbeat_rows(_html(_row(), canonical="https://example.test/"), "NVDA", "NASDAQ", _FIRST)
+    bad = _row().replace("/earnings/reports/2026-11-17-nvidia-stock/", "https://example.test/earnings/reports/2026-11-17-nvidia-stock/")
+    assert not consensus._marketbeat_rows(_html(bad), "NVDA", "NASDAQ", _FIRST)
+    eps_only = consensus._bind(_parsed("-"), [_PERIOD])
+    assert len(eps_only) == 1 and eps_only[0]["metric"] == "eps"
+
+
+def test_observations_keep_earlier_version_for_archived_cutoff(monkeypatch):
+    old = _parsed("$108.97B", _FIRST)
+    latest = _parsed("$109.28B", _SECOND)
+    editions = consensus._retain_editions(old, latest)
+    same_value_next_day = deepcopy(latest)
+    same_value_next_day[0]["known_by"] = datetime(2026, 12, 3, 18, tzinfo=timezone.utc).isoformat()
+    assert consensus._retain_editions(editions, same_value_next_day) == editions
+    monkeypatch.setattr(consensus, "_bundled", lambda: {})
+    monkeypatch.setattr(consensus, "_cached_rows", lambda *args, **kwargs: editions)
+    before = consensus.get_historical_earnings_consensus("NVDA", as_of=_AS_OF, quarters=[_PERIOD])
+    after = consensus.get_historical_earnings_consensus("NVDA.US", as_of=_SECOND, quarters=[_PERIOD])
+    assert next(row["estimate"] for row in before if row["metric"] == "revenue") == 108_970_000_000
+    assert next(row["estimate"] for row in after if row["metric"] == "revenue") == 109_280_000_000
+    assert all(row["known_by"] == _FIRST.isoformat() for row in before)
+    assert all(row["known_by"] == _SECOND.isoformat() for row in after)
+
+
+def test_live_yes_archived_no_for_observation_after_request_started(monkeypatch):
+    monkeypatch.setattr(consensus, "_bundled", lambda: {})
+    actions = []
+
+    def read(*args, refresh, **kwargs):
+        actions.append(refresh)
+        return _parsed(observed=_SECOND)
+
+    monkeypatch.setattr(consensus, "_cached_rows", read)
+    assert not consensus.get_historical_earnings_consensus("NVDA", as_of=_AS_OF, quarters=[_PERIOD])
+    assert consensus.get_historical_earnings_consensus("NVDA", as_of=_AS_OF, quarters=[_PERIOD], live=True)
+    assert actions == [False, True]

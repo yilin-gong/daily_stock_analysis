@@ -43,6 +43,15 @@ def stock_view(monkeypatch):
     app.dependency_overrides[get_config_dep] = lambda: None
     app.dependency_overrides[get_database_manager] = lambda: SimpleNamespace(get_analysis_history_by_id=lambda i: record if i == 8 else None)
     monkeypatch.setattr(stock_earnings, "load_stock_earnings_history", history)
+    def expectations(history, *, symbol, as_of, db_manager, live):
+        assert seen[-1] == ("history", symbol, as_of)
+        assert live == (as_of.year != 2025)
+        return {**history, "quarters": [{**quarter, "expectations": {"eps": {
+            "actual": 2, "estimate": 1.8, "delta": .2, "surprise_pct": 100 / 9, "outcome": "beat",
+            "basis": "adjusted", "currency": "USD", "source_label": "Consensus provider",
+            "source_url": "https://example.org/earnings", "known_by": "2025-11-05T21:00:00Z",
+        }}}]}
+    monkeypatch.setattr(stock_earnings, "add_earnings_expectations", expectations)
     monkeypatch.setattr(stock_earnings, "get_us_earnings_call", call)
     return TestClient(app), seen, record
 
@@ -54,6 +63,7 @@ def test_views_resolve_financial_period_and_capture_time_before_loading_call(sto
     assert live.status_code == 200
     assert live.json()["symbol"] == "BRK.B" and live.json()["report_id"] is None
     assert live.json()["quarters"][0]["metrics"]["diluted_eps"] is None
+    assert live.json()["quarters"][0]["expectations"]["eps"]["outcome"] == "beat"
     assert [item[0] for item in seen] == ["history"]
 
     cutoff = datetime(2025, 11, 7, 15, 12, tzinfo=timezone.utc)

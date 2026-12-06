@@ -1,10 +1,13 @@
-import { useId, useState } from 'react';
-import { isPreliminaryEarningsFiling, isSecEarningsExhibit, type EarningsQuarter } from '../../api/stockEarnings';
+import { useId, useRef, useState, type KeyboardEvent } from 'react';
+import { EARNINGS_EXPECTATION_METRICS, isPreliminaryEarningsFiling, isSecEarningsExhibit, type EarningsQuarter } from '../../api/stockEarnings';
 import type { ReportLanguage } from '../../types/analysis';
 import { sessionTimestamp } from '../../utils/stockTechnicalTime';
+import { ExpectationMark, QuarterlyExpectationDetails } from './QuarterlyExpectationDetails';
+import { EXPECTATION_TEXT } from './quarterlyExpectationText';
 import { STOCK_EARNINGS_TEXT } from './stockEarningsText';
 
-const METRICS = ['revenue', 'netIncome', 'grossMarginPct'] as const;
+const METRICS = ['revenue', 'dilutedEps', 'netIncome', 'grossMarginPct'] as const;
+const OUTCOMES = ['beat', 'miss', 'met', 'missing'] as const;
 type TrendMetric = typeof METRICS[number];
 
 const TEXT = {
@@ -56,13 +59,28 @@ function gapBefore(previous: EarningsQuarter | undefined, next: EarningsQuarter)
 export function QuarterlyEarningsTrend({ quarters, selectedPeriodEnd, onSelectQuarter, language }: QuarterlyEarningsTrendProps) {
   const chartId = useId();
   const [metric, setMetric] = useState<TrendMetric>('revenue');
+  const [preview, setPreview] = useState<{ selection: string; periodEnd: string } | null>(null);
+  const quarterButtons = useRef<Array<HTMLButtonElement | null>>([]);
   const copy = TEXT[language];
   const earnings = STOCK_EARNINGS_TEXT[language];
+  const expectations = EXPECTATION_TEXT[language];
   const ordered = [...quarters].sort((a, b) => a.periodEnd.localeCompare(b.periodEnd)).slice(-8);
   if (!ordered.length) return null;
 
   const percentage = metric === 'grossMarginPct';
   const selected = ordered.find((quarter) => quarter.periodEnd === selectedPeriodEnd);
+  const inspected = (preview?.selection === selectedPeriodEnd ? ordered.find((quarter) => quarter.periodEnd === preview.periodEnd) : null)
+    ?? selected ?? ordered.at(-1)!;
+  const detailId = `${chartId}-expectations`;
+  const inspect = (periodEnd: string) => setPreview((current) => current?.selection === selectedPeriodEnd && current.periodEnd === periodEnd
+    ? current : { selection: selectedPeriodEnd, periodEnd });
+  const moveFocus = (event: KeyboardEvent<HTMLButtonElement>, index: number) => {
+    const last = ordered.length - 1;
+    const positions = { ArrowLeft: Math.max(0, index - 1), ArrowRight: Math.min(last, index + 1), Home: 0, End: last };
+    if (!Object.hasOwn(positions, event.key)) return;
+    event.preventDefault();
+    quarterButtons.current[positions[event.key as keyof typeof positions]]?.focus();
+  };
   const latestCurrency = ordered.reduce<string | null>((prior, quarter) => (
     (numberOf(quarter, metric) === null ? null : currencyOf(quarter)) ?? prior
   ), null);
@@ -71,7 +89,7 @@ export function QuarterlyEarningsTrend({ quarters, selectedPeriodEnd, onSelectQu
   const chosenBasis = (selected ?? ordered.at(-1))?.accountingBasis ?? null;
   const moneyFormat = (unit: string | null) => new Intl.NumberFormat(earnings.locale, {
     ...(unit ? { style: 'currency', currency: unit } : {}),
-    notation: 'compact', maximumFractionDigits: 2,
+    notation: metric === 'dilutedEps' ? 'standard' : 'compact', maximumFractionDigits: metric === 'dilutedEps' ? 4 : 2,
   });
   const percentFormat = new Intl.NumberFormat(earnings.locale, { maximumFractionDigits: 2 });
   const amount = (value: number, unit: string | null) =>
@@ -116,26 +134,38 @@ export function QuarterlyEarningsTrend({ quarters, selectedPeriodEnd, onSelectQu
         </label>
       </div>
       <div className="mt-2 flex min-w-0 gap-1.5">
-        <div aria-hidden="true" className="relative h-24 w-10 shrink-0 text-right text-[9px] tabular-nums text-secondary-text">
-          {max > 0 && zero >= 12 ? <span className="absolute right-0 top-0 whitespace-nowrap">{amount(max, null)}</span> : null}
-          <span className="absolute right-0 -translate-y-1/2" style={{ top: `${zero}%` }}>0</span>
-          {min < 0 && zero <= 88 ? <span className="absolute bottom-0 right-0 whitespace-nowrap">{amount(min, null)}</span> : null}
+        <div aria-hidden="true" className="w-10 shrink-0 text-right text-[9px] tabular-nums text-secondary-text">
+          <div className="relative h-24">
+            {max > 0 && zero >= 12 ? <span className="absolute right-0 top-0 whitespace-nowrap">{amount(max, null)}</span> : null}
+            <span className="absolute right-0 -translate-y-1/2" style={{ top: `${zero}%` }}>0</span>
+            {min < 0 && zero <= 88 ? <span className="absolute bottom-0 right-0 whitespace-nowrap">{amount(min, null)}</span> : null}
+          </div>
+          <div className="h-7" />
+          {EARNINGS_EXPECTATION_METRICS.map((item) => <span key={item} className="grid h-6 place-items-end content-center font-medium">
+            {expectations.metrics[item]}
+          </span>)}
         </div>
-        <div role="group" aria-label={copy.quarters} className="relative grid min-w-0 flex-1"
+        <div role="group" aria-label={copy.quarters} aria-describedby={`${chartId}-navigation`} className="relative grid min-w-0 flex-1"
           style={{ gridTemplateColumns: `repeat(${points.length}, minmax(0, 1fr))` }}>
           <span aria-hidden="true" className="pointer-events-none absolute inset-x-0 top-0 h-24">
             <span className="absolute inset-x-0 border-t border-secondary-text/60" style={{ top: `${zero}%` }} />
           </span>
-          {points.map(({ quarter, raw, currency, value, preliminary, releaseSource, gap }) => {
+          {points.map(({ quarter, raw, currency, value, preliminary, releaseSource, gap }, index) => {
             const isSelected = quarter.periodEnd === selectedPeriodEnd;
+            const isInspected = quarter.periodEnd === inspected.periodEnd;
             const direction = value === null ? 'missing' : value < 0 ? 'down' : value > 0 ? 'up' : 'zero';
             const edge = value === null ? zero : y(value);
+            const comparisonMarks = EARNINGS_EXPECTATION_METRICS.map((item) => ({ item, outcome: quarter.expectations?.[item]?.outcome ?? 'missing' } as const));
+            const comparisonLabel = comparisonMarks.map(({ item, outcome }) => `${expectations.metrics[item]} · ${expectations.outcomes[outcome]}`).join(' · ');
             return (
-              <button key={quarter.periodEnd} type="button" aria-pressed={isSelected}
-                aria-label={`${earnings.fiscal(quarter.fiscalYear, quarter.fiscalQuarter)} · ${quarter.periodEnd} · ${describe(raw, currency)}${releaseSource ? ` · ${preliminary ? earnings.preliminary : earnings.supplemented}` : ''}`}
-                onClick={() => onSelectQuarter(quarter.periodEnd)}
-                className="group min-w-0 rounded-sm pb-0.5 focus-visible:z-10 focus-visible:outline-2 focus-visible:outline-primary"
-                data-quarter={quarter.periodEnd}>
+              <button key={quarter.periodEnd} ref={(element) => { quarterButtons.current[index] = element; }}
+                type="button" tabIndex={isInspected ? 0 : -1} aria-pressed={isSelected} aria-controls={detailId}
+                aria-label={`${earnings.fiscal(quarter.fiscalYear, quarter.fiscalQuarter)} · ${quarter.periodEnd} · ${describe(raw, currency)}${releaseSource ? ` · ${preliminary ? earnings.preliminary : earnings.supplemented}` : ''} · ${comparisonLabel}`}
+                onMouseMove={() => inspect(quarter.periodEnd)} onFocus={() => inspect(quarter.periodEnd)}
+                onKeyDown={(event) => moveFocus(event, index)}
+                onClick={() => { setPreview(null); onSelectQuarter(quarter.periodEnd); }}
+                className={`group min-w-0 rounded-sm pb-0.5 focus-visible:z-10 focus-visible:outline-2 focus-visible:outline-primary ${isInspected ? 'bg-primary/5' : ''}`}
+                data-quarter={quarter.periodEnd} data-inspected={isInspected || undefined}>
                 <span aria-hidden="true" className="relative block h-24" data-quarter-gap={gap || undefined}>
                   {gap ? <span className="absolute inset-y-0 left-0 border-l border-dashed border-secondary-text/60" /> : null}
                   <span data-trend-direction={direction}
@@ -146,14 +176,19 @@ export function QuarterlyEarningsTrend({ quarters, selectedPeriodEnd, onSelectQu
                       releaseSource && value !== null ? ' border border-dashed border-foreground/70' : ''}`}
                     style={{ top: `${Math.min(edge, zero)}%`, height: value === null || value === 0 ? 2 : `${Math.abs(edge - zero)}%` }} />
                 </span>
-                <span aria-hidden="true" className={`mt-1 block whitespace-nowrap text-center text-[10px] leading-tight tabular-nums ${isSelected ? 'font-bold text-primary' : 'text-secondary-text'}`}>
+                <span aria-hidden="true" className={`block h-7 whitespace-nowrap pt-1 text-center text-[10px] leading-3 tabular-nums ${isSelected ? 'font-bold text-primary' : 'text-secondary-text'}`}>
                   {String(quarter.fiscalYear).slice(-2)}<br />Q{quarter.fiscalQuarter}
                 </span>
+                {comparisonMarks.map(({ item, outcome }) => <span key={item} aria-hidden="true"
+                  data-expectation-metric={item} data-expectation-outcome={outcome} className="grid h-6 place-items-center">
+                  <ExpectationMark outcome={outcome} />
+                </span>)}
               </button>
             );
           })}
         </div>
       </div>
+      <p id={`${chartId}-navigation`} className="sr-only">{expectations.keyboard}</p>
       <div className="mt-2 flex flex-wrap gap-x-3 gap-y-0.5 text-xs text-secondary-text">
         {activePoint ? <span className="font-medium text-foreground">
           {earnings.fiscal(activePoint.quarter.fiscalYear, activePoint.quarter.fiscalQuarter)} · {describe(activePoint.raw, activePoint.currency)}
@@ -164,6 +199,14 @@ export function QuarterlyEarningsTrend({ quarters, selectedPeriodEnd, onSelectQu
         {points.some(({ gap }) => gap) ? <span>{copy.gap}</span> : null}
         {!values.length ? <span>{copy.absent}</span> : null}
       </div>
+      <ul aria-label={expectations.outcomeLegend} className="mt-2 flex flex-wrap gap-x-2 gap-y-1 text-[11px] text-secondary-text">
+        {OUTCOMES.map((outcome) => <li key={outcome} className="inline-flex items-center gap-1">
+          <ExpectationMark outcome={outcome} />{expectations.outcomes[outcome]}
+          {language === 'zh' && outcome !== 'missing' ? ` ${EXPECTATION_TEXT.en.outcomes[outcome]}` : null}
+        </li>)}
+      </ul>
+      <p className="mt-1 text-[11px] leading-relaxed text-secondary-text">{expectations.officialSeparate}</p>
+      <QuarterlyExpectationDetails id={detailId} quarter={inspected} language={language} />
     </section>
   );
 }

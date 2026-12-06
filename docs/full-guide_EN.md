@@ -1576,6 +1576,8 @@ US stock reports explain the observed price move with its session, reference pri
 
 Open the diagnostics in a saved stock report to inspect its news search usage. Scheduled reports use saved news, Codex search and public sources. When a manual run calls Tavily, the published basic rate is typically one credit per request. Diagnostics distinguish provider-reported credits, estimates for successful calls, and attempts without billing data. A request can return multiple articles. Historical reports without a usage record cannot establish a bill.
 
+The historical earnings chart marks revenue and EPS separately for every quarter as Beat, Miss, Met or unavailable. Select a quarter to see the paired actual and consensus, difference, currency, accounting basis and source. Adjusted EPS can differ from the diluted EPS in the financial statements. The percentage uses the absolute estimate as its denominator and is omitted for a zero estimate. A saved report includes only comparisons known by its observation time.
+
 Open **Analyst price targets** in a US stock report to view the latest available mean, median and range with currency, source and retrieval date. The panel also shows current estimates when opened from a historical report.
 
 Expand home coverage details to inspect latest closes, 21-session price and volume history, saved recommendation comparisons and earnings checks. The app fills missing windows for holdings and watchlist stocks after the close and caches comparable adjusted series in the database. The weekly calendar covers holdings.

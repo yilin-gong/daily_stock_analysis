@@ -17316,6 +17316,19 @@
           },
           "comparisons": {
             "$ref": "#/components/schemas/EarningsComparisons"
+          },
+          "expectations": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/EarningsExpectation"
+            },
+            "propertyNames": {
+              "enum": [
+                "revenue",
+                "eps"
+              ]
+            },
+            "type": "object",
+            "title": "Expectations"
           }
         },
         "type": "object",
@@ -17591,6 +17604,81 @@
           "previous_period_end"
         ],
         "title": "EarningsComparison"
+      },
+      "EarningsExpectation": {
+        "properties": {
+          "actual": {
+            "type": "number",
+            "title": "Actual"
+          },
+          "estimate": {
+            "type": "number",
+            "title": "Estimate"
+          },
+          "delta": {
+            "type": "number",
+            "title": "Delta"
+          },
+          "surprise_pct": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Surprise Pct"
+          },
+          "outcome": {
+            "type": "string",
+            "enum": [
+              "beat",
+              "miss",
+              "met"
+            ],
+            "title": "Outcome"
+          },
+          "basis": {
+            "type": "string",
+            "enum": [
+              "reported",
+              "adjusted",
+              "provider_comparable"
+            ],
+            "title": "Basis"
+          },
+          "currency": {
+            "type": "string",
+            "title": "Currency"
+          },
+          "source_label": {
+            "type": "string",
+            "title": "Source Label"
+          },
+          "source_url": {
+            "type": "string",
+            "title": "Source Url"
+          },
+          "known_by": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Known By"
+          }
+        },
+        "type": "object",
+        "required": [
+          "actual",
+          "estimate",
+          "delta",
+          "outcome",
+          "basis",
+          "currency",
+          "source_label",
+          "source_url",
+          "known_by"
+        ],
+        "title": "EarningsExpectation"
       }
     },
     "securitySchemes": {

@@ -12,6 +12,7 @@ from src.services.alpaca_volume_data import alpaca_volume_symbol
 from src.services.report_technical_chart import SNAPSHOT_KEY, _aware_time, _mapping
 from src.services.us_earnings_calls import get_us_earnings_call
 from src.services.stock_earnings_history import load_stock_earnings_history
+from src.services.stock_earnings_expectations import add_earnings_expectations
 from src.storage import DatabaseManager
 
 router = APIRouter()
@@ -55,6 +56,10 @@ def stock_earnings_history(
     if reason:
         return {**scope, "status": "unavailable", "reason": reason, "quarters": []}
     history = load_stock_earnings_history(scope["symbol"], as_of=scope["as_of"], db_manager=db)
+    history = add_earnings_expectations(history, symbol=scope["symbol"], as_of=scope["as_of"],
+                                        db_manager=db, live=report_id is None)
+    if report_id is None:
+        scope["as_of"] = datetime.now(timezone.utc)
     return {**history, **scope}
 
 

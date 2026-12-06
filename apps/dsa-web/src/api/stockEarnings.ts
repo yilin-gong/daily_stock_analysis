@@ -2,7 +2,9 @@ import apiClient from './index';
 import { toCamelCase } from './utils';
 
 export const EARNINGS_METRICS = ['revenue', 'netIncome', 'dilutedEps', 'grossProfit', 'operatingCashFlow', 'grossMarginPct'] as const;
+export const EARNINGS_EXPECTATION_METRICS = ['revenue', 'eps'] as const;
 export type EarningsMetric = typeof EARNINGS_METRICS[number];
+export type EarningsExpectationMetric = typeof EARNINGS_EXPECTATION_METRICS[number];
 export type EarningsMetricMethod = 'reported' | 'annual_less_ytd' | 'ytd_difference' | 'derived_ratio';
 export type EarningsFilingKind = 'sec_filing' | 'issuer_release';
 
@@ -37,6 +39,19 @@ export interface EarningsComparison {
   comparisonSourceUrl?: string | null;
 }
 
+export interface EarningsExpectation {
+  actual: number;
+  estimate: number;
+  delta: number;
+  surprisePct: number | null;
+  outcome: 'beat' | 'miss' | 'met';
+  basis: 'reported' | 'adjusted' | 'provider_comparable';
+  currency: string;
+  sourceLabel: string;
+  sourceUrl: string;
+  knownBy: string;
+}
+
 export interface EarningsQuarter {
   periodStart: string;
   periodEnd: string;
@@ -49,6 +64,7 @@ export interface EarningsQuarter {
   metricMethods?: Partial<Record<EarningsMetric, EarningsMetricMethod>>;
   metricFilings?: Partial<Record<EarningsMetric, EarningsFiling[]>>;
   comparisons?: Partial<Record<'qoq' | 'yoy', Partial<Record<EarningsMetric, EarningsComparison>>>>;
+  expectations?: Partial<Record<EarningsExpectationMetric, EarningsExpectation>>;
 }
 
 export interface StockEarningsScope {

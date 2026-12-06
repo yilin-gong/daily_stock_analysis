@@ -2,7 +2,8 @@ import { useCallback, useEffect, useId, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { ChevronDown, ExternalLink, FileChartColumn } from 'lucide-react';
 import {
-  EARNINGS_METRICS, isPreliminaryEarningsFiling, isSecEarningsExhibit, stockEarningsApi, type EarningsComparison, type EarningsFiling, type EarningsMetric,
+  EARNINGS_EXPECTATION_METRICS, EARNINGS_METRICS, isPreliminaryEarningsFiling, isSecEarningsExhibit, stockEarningsApi,
+  type EarningsComparison, type EarningsFiling, type EarningsMetric,
   type EarningsQuarter, type StockEarningsCall, type StockEarningsHistory, type StockEarningsScope,
 } from '../../api/stockEarnings';
 import { useUiLanguage } from '../../contexts/UiLanguageContext';
@@ -67,6 +68,7 @@ function knownBy(filing: EarningsFiling | undefined, cutoff: string | null, repo
 function visibleQuarters(history: StockEarningsHistory, report: boolean) {
   if (history.status === 'unavailable' && history.reason !== 'stale_source' && history.sourceQuality !== 'stale') return [];
   const seen = new Set<string>();
+  const asOf = hourTimestamp(history.asOf);
   const sorted = [...history.quarters].sort((a, b) => b.periodEnd.localeCompare(a.periodEnd)
     || Number(isPreliminaryEarningsFiling(a.filing)) - Number(isPreliminaryEarningsFiling(b.filing)));
   return sorted.flatMap((quarter) => {
@@ -83,7 +85,16 @@ function visibleQuarters(history: StockEarningsHistory, report: boolean) {
       const inputs = quarter.metricFilings?.[metric];
       if (inputs?.some((source) => !disclosureUrl(source) || !knownBy(source, history.asOf, report))) metrics[metric] = null;
     }
-    return [{ ...quarter, metrics }];
+    const expectations: EarningsQuarter['expectations'] = {};
+    for (const metric of EARNINGS_EXPECTATION_METRICS) {
+      const point = quarter.expectations?.[metric];
+      const sourceUrl = safeSource(point?.sourceUrl);
+      if (point && sourceUrl && typeof point.sourceLabel === 'string' && point.sourceLabel.trim()
+        && [point.actual, point.estimate, point.delta].every(finite) && /^[A-Z]{3}$/.test(point.currency)
+        && ['beat', 'miss', 'met'].includes(point.outcome) && ['reported', 'adjusted', 'provider_comparable'].includes(point.basis)
+        && hourTimestamp(point.knownBy) <= asOf) expectations[metric] = { ...point, sourceUrl };
+    }
+    return [{ ...quarter, metrics, expectations }];
   });
 }
 
