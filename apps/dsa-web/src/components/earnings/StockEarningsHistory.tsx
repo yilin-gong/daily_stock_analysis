@@ -87,15 +87,22 @@ function visibleQuarters(history: StockEarningsHistory, report: boolean) {
       if (inputs?.some((source) => !disclosureUrl(source) || !knownBy(source, history.asOf, report))) metrics[metric] = null;
     }
     const expectations: EarningsQuarter['expectations'] = {};
+    const analystEstimates: EarningsQuarter['analystEstimates'] = {};
     for (const metric of EARNINGS_EXPECTATION_METRICS) {
+      const estimate = quarter.analystEstimates?.[metric];
+      const estimateUrl = safeSource(estimate?.sourceUrl);
+      if (estimate && estimateUrl && typeof estimate.sourceLabel === 'string' && estimate.sourceLabel.trim()
+        && finite(estimate.estimate) && /^[A-Z]{3}$/.test(estimate.currency)
+        && ['reported', 'adjusted', 'provider_comparable'].includes(estimate.basis)
+        && hourTimestamp(estimate.knownBy) <= asOf) analystEstimates[metric] = { ...estimate, sourceUrl: estimateUrl };
       const point = quarter.expectations?.[metric];
       const sourceUrl = safeSource(point?.sourceUrl);
       if (point && sourceUrl && typeof point.sourceLabel === 'string' && point.sourceLabel.trim()
         && [point.actual, point.estimate, point.delta].every(finite) && /^[A-Z]{3}$/.test(point.currency)
         && ['beat', 'miss', 'met'].includes(point.outcome) && ['reported', 'adjusted', 'provider_comparable'].includes(point.basis)
-        && hourTimestamp(point.knownBy) <= asOf) expectations[metric] = { ...point, sourceUrl };
+        && hourTimestamp(point.knownBy) <= asOf) expectations[metric] = { ...point, sourceUrl, actualSourceUrl: safeSource(point.actualSourceUrl) };
     }
-    return [{ ...quarter, metrics, expectations }];
+    return [{ ...quarter, metrics, expectations, analystEstimates }];
   });
 }
 
@@ -147,6 +154,9 @@ function ClockValue({ at, copy, precise = false }: { at: string | null | undefin
 }
 
 function FilingDate({ filing, copy, exhibitTime = false }: { filing: EarningsFiling; copy: Copy; exhibitTime?: boolean }) {
+  if (filing.form === '424B4' && Number.isFinite(hourTimestamp(filing.acceptedAt))) {
+    return <ClockValue at={filing.acceptedAt} copy={copy} precise />;
+  }
   if (exhibitTime && isSecEarningsExhibit(filing)) return <ClockValue at={filing.acceptedAt} copy={copy} precise />;
   if (filing.sourceKind === 'issuer_release' && Number.isFinite(hourTimestamp(filing.publishedAt))) {
     return <ClockValue at={filing.publishedAt} copy={copy} />;
@@ -489,7 +499,7 @@ function EarningsContent({ scope, copy, language }: { scope: Scope; copy: Copy; 
         {preliminary ? copy.preliminary : copy.formal}
       </span>
       <span>{copy.period} <DateValue day={quarter.periodStart} />–<DateValue day={quarter.periodEnd} /></span>
-      <span>{secExhibit ? copy.accepted : preliminary ? copy.issuerPublished : validDate(quarter.filing.filed) ? copy.filed : copy.accepted}{' '}
+      <span>{secExhibit || quarter.filing.form === '424B4' ? copy.accepted : preliminary ? copy.issuerPublished : validDate(quarter.filing.filed) ? copy.filed : copy.accepted}{' '}
         <FilingDate filing={quarter.filing} copy={copy} exhibitTime={secExhibit} /></span>
       {quarter.currency ? <span>{copy.currency} {quarter.currency}</span> : null}
       {quarter.accountingBasis ? <span>{copy.accounting[quarter.accountingBasis]}</span> : null}

@@ -35,17 +35,22 @@ class EarningsComparisons(BaseModel):
     qoq: dict[str, EarningsComparison] = Field(default_factory=dict)
 
 
-class EarningsExpectation(BaseModel):
-    actual: FiniteFloat
+class AnalystEstimate(BaseModel):
     estimate: FiniteFloat
-    delta: FiniteFloat
-    surprise_pct: FiniteFloat | None = None
-    outcome: Literal["beat", "miss", "met"]
     basis: Literal["reported", "adjusted", "provider_comparable"]
     currency: str
     source_label: str
     source_url: str
     known_by: AwareDatetime
+
+
+class EarningsExpectation(AnalystEstimate):
+    actual: FiniteFloat
+    delta: FiniteFloat
+    surprise_pct: FiniteFloat | None = None
+    outcome: Literal["beat", "miss", "met"]
+    comparison_method: Literal["provider_pair", "company_vs_estimate"] = "provider_pair"
+    actual_source_url: str | None = None
 
 
 class FiscalQuarter(BaseModel):
@@ -60,6 +65,7 @@ class FiscalQuarter(BaseModel):
     metric_methods: dict[str, Literal["reported", "annual_less_ytd", "ytd_difference", "derived_ratio"]]
     metric_filings: dict[str, list[StockFiling]]
     comparisons: EarningsComparisons
+    analyst_estimates: dict[Literal["revenue", "eps"], AnalystEstimate] = Field(default_factory=dict)
     expectations: dict[Literal["revenue", "eps"], EarningsExpectation] = Field(default_factory=dict)
 
 

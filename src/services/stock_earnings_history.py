@@ -20,12 +20,12 @@ logger = logging.getLogger(__name__)
 # Each adapter checks the company's own site or exact issuer filing before publishing a row.
 _ISSUER_CIK = {
     "AAPL": "0000320193", "NVDA": "0001045810", "ARM": "0001973239", "NOK": "0000924613",
-    "GFS": "0001709048", "NBIS": "0001513845", "ANT": "0002130357",
+    "GFS": "0001709048", "NBIS": "0001513845", "ANT": "0002130357", "NEE": "0000753308",
 }
 
 
 def _releases(symbol, as_of, db_manager, filing_source):
-    if symbol in ("AAPL", "NVDA"):
+    if symbol in ("AAPL", "NVDA", "NEE"):
         from src.services.us_issuer_quarter_releases import get_issuer_quarter_releases as fetch
     elif symbol in ("ARM", "NOK"):
         from src.services.us_foreign_issuer_results import get_us_foreign_issuer_results as fetch
@@ -75,10 +75,11 @@ def _release_quarter(symbol, raw, cutoff):
         from src.services.us_earnings_exhibit_eps import _safe_document
         accession, cik = raw.get("accession"), raw.get("cik")
         accepted = _instant(raw.get("accepted_at"))
-        if (raw.get("form") != "8-K" or accepted != known or cik != _ISSUER_CIK.get(symbol)
+        form = "424B4" if symbol == "ANT" else "8-K"
+        if (raw.get("form") != form or accepted != known or cik != _ISSUER_CIK.get(symbol)
                 or not isinstance(accession, str) or not _safe_document(raw["source_url"], cik, accession)):
             return None
-        filing.update(source_kind="sec_filing", form="8-K", accepted_at=accepted.isoformat(), accession=accession)
+        filing.update(source_kind="sec_filing", form=form, accepted_at=accepted.isoformat(), accession=accession)
     inputs = {k: [filing] for k, value in metrics.items() if value is not None}
     for metric, extra in (raw.get("metric_evidence") or {}).items():
         if metric not in inputs:

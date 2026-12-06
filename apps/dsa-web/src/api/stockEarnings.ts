@@ -39,17 +39,22 @@ export interface EarningsComparison {
   comparisonSourceUrl?: string | null;
 }
 
-export interface EarningsExpectation {
-  actual: number;
+export interface EarningsAnalystEstimate {
   estimate: number;
-  delta: number;
-  surprisePct: number | null;
-  outcome: 'beat' | 'miss' | 'met';
   basis: 'reported' | 'adjusted' | 'provider_comparable';
   currency: string;
   sourceLabel: string;
   sourceUrl: string;
   knownBy: string;
+}
+
+export interface EarningsExpectation extends EarningsAnalystEstimate {
+  actual: number;
+  delta: number;
+  surprisePct: number | null;
+  outcome: 'beat' | 'miss' | 'met';
+  comparisonMethod?: 'provider_pair' | 'company_vs_estimate';
+  actualSourceUrl?: string | null;
 }
 
 export interface EarningsQuarter {
@@ -65,6 +70,7 @@ export interface EarningsQuarter {
   metricFilings?: Partial<Record<EarningsMetric, EarningsFiling[]>>;
   comparisons?: Partial<Record<'qoq' | 'yoy', Partial<Record<EarningsMetric, EarningsComparison>>>>;
   expectations?: Partial<Record<EarningsExpectationMetric, EarningsExpectation>>;
+  analystEstimates?: Partial<Record<EarningsExpectationMetric, EarningsAnalystEstimate>>;
 }
 
 export interface StockEarningsScope {

@@ -1,4 +1,4 @@
-"""Verified quarterly releases for a few U.S.-listed foreign issuers.
+"""Verified quarterly disclosures for a few U.S.-listed issuers.
 
 Foreign issuers do not always publish quarterly CompanyFacts. Both adapters
 read their standalone three-month results as furnished to EDGAR and retain the
@@ -24,6 +24,7 @@ _ISSUERS = {"GFS": ("0001709048", "ifrs", "GlobalFoundries"), "NBIS": ("00015138
             "ANT": ("0002130357", "us_gaap", "Anthropic")}
 _EDGAR = "https://www.sec.gov"
 _NEBIUS_FINANCIALS = "https://nebius.com/financials"
+_ANT_PROSPECTUS_ACCESSION = "0001628280-26-074944"
 _ANT_PROSPECTUS = f"{_EDGAR}/Archives/edgar/data/2130357/000162828026074944/anthropicpbc-424b4.htm"
 _ANT_PROSPECTUS_ACCEPTED = datetime.fromisoformat("2026-11-19T11:05:50+00:00")
 _ANT_VERIFIED_AT = "2026-12-06T02:03:57.270519+00:00"
@@ -351,22 +352,27 @@ def get_additional_issuer_results(symbol: str, *, as_of: datetime, db_manager=No
         return filing_source if filing_source is not None else edgar.get_filing_source(code, db_manager=db_manager)
 
     if code == "ANT":
+        if cutoff < _ANT_PROSPECTUS_ACCEPTED:
+            return {**result, "reason": "no_verified_quarters"}
         source = get_source()
-        filings = source.get("filings") or []
-        newer_results = any(row.get("form", "").removesuffix("/A") in {"10-Q", "10-K"} or (
-            row.get("form") == "8-K" and "2.02" in (row.get("items") or "").split(","))
-            for row in filings if (accepted := _stamp(row.get("accepted_at"))) is not None and accepted <= cutoff)
-        if not newer_results and _ANT_PROSPECTUS_ACCEPTED <= cutoff:
-            stage = {**result, "issuer_url": _ANT_PROSPECTUS}
-            if source.get("cik") == _ISSUERS[code][0] and filings and source.get("source_quality") != "stale":
-                return {**stage, "reason": "no_standalone_issuer_quarters", "source_quality": "fresh",
-                        "source_fetched_at": source.get("source_fetched_at")}
-            checked = datetime.fromisoformat(_ANT_VERIFIED_AT)
-            if 0 <= (now - checked).days <= 30:
-                return {**stage, "reason": "no_standalone_issuer_quarters", "source_quality": "stale",
-                        "source_fetched_at": _ANT_VERIFIED_AT}
-            return {**stage, "reason": "source_unavailable"}
-        return {**result, "reason": "no_verified_quarters"}
+        cik, basis, _ = _ISSUERS[code]
+        if source.get("reason") == "issuer_mismatch" or source.get("cik") not in {None, cik}:
+            return {**result, "reason": "issuer_mismatch"}
+        fresh = source.get("cik") == cik and source.get("source_quality") == "fresh"
+        accepted = _ANT_PROSPECTUS_ACCEPTED.isoformat()
+        # The prospectus explicitly states the three-month revenue at this
+        # precision. Its financial tables report EPS for longer periods.
+        quarter = {"symbol": code, "cik": cik, "fiscal_year": 2026, "fiscal_quarter": 3,
+                   "period_start": "2026-07-01", "period_end": "2026-09-30", "currency": "USD",
+                   "accounting_basis": basis, "published_date": "2026-11-19", "published_at": None,
+                   "accepted_at": accepted, "known_by": accepted, "accession": _ANT_PROSPECTUS_ACCESSION,
+                   "form": "424B4", "source_kind": "sec_filing", "source_url": _ANT_PROSPECTUS,
+                   "source_label": "Anthropic prospectus (Form 424B4) · $17.0 billion as published",
+                   "metrics": {"revenue": 17_000_000_000}}
+        return {**result, "status": "partial", "reason": "limited_quarter_coverage" if fresh else "stale_source",
+                "source_quality": "fresh" if fresh else "stale", "issuer_url": _ANT_PROSPECTUS,
+                "source_fetched_at": (source.get("source_fetched_at") if fresh else None) or _ANT_VERIFIED_AT,
+                "items": [quarter]}
     path = edgar._cache_path(db_manager)
     def refresh() -> edgar._Observation:
         source = get_source()

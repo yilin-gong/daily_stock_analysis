@@ -25,14 +25,30 @@ from src.services.us_quarterly_earnings import _REQUIRED, _ROWS, _date, _instant
 _HOST = "www.sec.gov"
 _ACCESSION = re.compile(r"[0-9]{10}-[0-9]{2}-[0-9]{6}")
 _NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,119}\.html?", re.I)
-_TITLE = re.compile(r"\b(?:(?:CONDENSED )?CONSOLIDATED STATEMENTS? OF (?:OPERATIONS|INCOME|EARNINGS)|INCOME STATEMENTS)\b", re.I)
+_TITLE = re.compile(r"\b(?:preliminary |unaudited )?(?:(?:condensed )?consolidated statements? of (?:operations|income|earnings|loss)|income statements)\b", re.I)
 _ADJUSTED = re.compile(r"\b(?:non[\s-]*GAAP|adjusted|pro[\s-]*forma|reconciliation)\b", re.I)
+_ADJUSTED_PREFIX = re.compile(r"(?:non[\s-]*GAAP|adjusted|pro[\s-]*forma|reconciliation)\s*(?:[-–:]\s*)?$", re.I)
 _DOLLAR_OTHER = re.compile(r"\b(?:CAD|AUD|HKD|SGD|Canadian dollars|Australian dollars)\b|(?:CA|AU|C|A)\s*\$", re.I)
 _MONTHS = "January February March April May June July August September October November December".split()
-_QUARTER_END = re.compile(rf"(?:three months|quarter) ended\s*({'|'.join(_MONTHS)})\s+(\d{{1,2}}),?", re.I)
-_EPS_EXPLICIT = re.compile(r"diluted (?:earnings|net (?:income|loss)|(?:income|loss)) per (?:common )?share", re.I)
-_EPS_SECTION = re.compile(r"(?:earnings|net (?:income|loss)|(?:income|loss)) per (?:common )?share", re.I)
-_PER_SHARE = re.compile(r"(?:\d{1,5}(?:\.\d{1,6})?|\(\d{1,5}(?:\.\d{1,6})?\)|-\d{1,5}(?:\.\d{1,6})?)")
+_MONTH_BY_NAME = {variant: index for index, month in enumerate(_MONTHS, 1) for variant in (month.lower(), month[:3].lower())}
+_CALENDAR_DATE = re.compile(r"([A-Za-z]{3,9})\.?\s+(\d{1,2})(?:,?\s+(20\d{2}))?,?", re.I)
+_QUARTER_END = re.compile(r"(?:for (?:the )?)?(?:three[- ]months?(?: periods?)?|quarter) ended(?:\s+on)?(?:\s+(.+?))?\s*:?", re.I)
+_Q4_HEADER = re.compile(r"Q4\s*(?:FY\s*|['’\-]\s*)?(\d{2}|20\d{2})", re.I)
+_PER_SHARE_LABEL = (r"(?:net )?(?:earnings|income|loss|\(loss\)\s*(?:/\s*)?(?:earnings|income))(?:\s*\(loss\))?"
+                    r" per (?:common )?share(?: or unit)?(?:(?: attributable| available) to [a-z .]+)?")
+_EPS_EXPLICIT = re.compile(rf"(?:(?:gaap )?(?:basic and diluted |diluted ){_PER_SHARE_LABEL}|"
+                          rf"(?:gaap )?{_PER_SHARE_LABEL}(?:,|\s+[—–-])? (?:basic and diluted|diluted)(?:, respectively)?|"
+                          rf"{_PER_SHARE_LABEL}: basic and diluted|gaap eps, diluted)", re.I)
+_EPS_SECTION = re.compile(rf"(?:net )?(?:earnings|income|loss)(?:\s*\(loss\))? per (?:common )?share"
+                          r"(?:(?: attributable| available) to [a-z ,.]+)?"
+                          r"|(?:net )?(?:earnings|income|loss) attributable to [a-z ,.]+ per (?:common )?share", re.I)
+_PER_SHARE = re.compile(r"(?:-?(?:\d{1,5}(?:\.\d{1,6})?|\.\d{1,6})|\((?:\d{1,5}(?:\.\d{1,6})?|\.\d{1,6})\))")
+_USD_UNITS = re.compile(r"(?:\bU\.?S\.? dollars\b|\bUSD\b|\$)\s*(?:in )?(?:thousands?|millions?|billions?)\b", re.I)
+_TESLA_QUARTERS = re.compile(r"^F\s*I\s*N\s*A\s*N\s*C\s*I\s*A\s*L\s+S\s*U\s*M\s*M\s*A\s*R\s*Y "
+                             r"\(Unaudited\) \(\$ in millions, except percentages and per share data\) "
+                             r"((?:Q[1-4]-20\d{2} ){2,10})YoY\b", re.I)
+_TESLA_GAAP_ROW = re.compile(r"\bEPS attributable to common stockholders, diluted \(GAAP\)"
+                             r"(?: \(\d+\))* ((?:\S+ ){2,11})EPS attributable to common stockholders, diluted \(non-GAAP\)", re.I)
 _BUNDLE = Path(__file__).with_name("us_earnings_exhibit_eps.json")
 _WORKERS = ThreadPoolExecutor(max_workers=2, thread_name_prefix="sec-quarter-eps")
 _LOCK = Lock()
@@ -50,7 +66,7 @@ class _Cell:
 
 
 def _clean(value: str) -> str:
-    return " ".join(value.split())
+    return " ".join(value.replace("\u200b", "").replace("\ufeff", "").split())
 
 
 def _safe_document(url: object, cik: str, accession: str) -> bool:
@@ -84,16 +100,22 @@ def _exhibit(document, index_url: str, cik: str, accession: str) -> str | None:
 
 def _grid(table) -> list[list[_Cell]]:
     rows = []
-    for row in table.xpath("./tbody/tr|./thead/tr|./tr")[:120]:
+    occupied: dict[int, int] = {}
+    for index, row in enumerate(table.xpath("./tbody/tr|./thead/tr|./tr")[:120]):
         offset = 0
         cells = []
         for element in row.xpath("./td|./th")[:65]:
             span = element.get("colspan", "1")
-            if element.get("rowspan", "1") != "1" or not re.fullmatch(r"[0-9]{1,3}", span):
+            vertical = element.get("rowspan", "1")
+            if not re.fullmatch(r"[0-9]{1,3}", span) or not re.fullmatch(r"[1-8]", vertical):
                 return []
+            while occupied.get(offset, 0) > index:
+                offset += 1
             end = offset + int(span)
-            if end > 80 or end <= offset:
+            if end > 80 or end <= offset or any(occupied.get(column, 0) > index for column in range(offset, end)):
                 return []
+            if vertical != "1":
+                occupied.update((column, index + int(vertical)) for column in range(offset, end))
             if text := _clean(" ".join(element.itertext())):
                 cells.append(_Cell(offset, end, text))
             offset = end
@@ -102,17 +124,56 @@ def _grid(table) -> list[list[_Cell]]:
     return rows
 
 
-def _target_header(rows: list[list[_Cell]], period_end: date) -> tuple[int, _Cell] | None:
+def _calendar_parts(value: str) -> tuple[int, int, int | None] | None:
+    parsed = _CALENDAR_DATE.fullmatch(value)
+    if not parsed or not (month := _MONTH_BY_NAME.get(parsed[1].lower())):
+        return None
+    return month, int(parsed[2]), int(parsed[3]) if parsed[3] else None
+
+
+def _target_header(rows: list[list[_Cell]], period_end: date, fiscal_year: int | None = None) -> tuple[int, _Cell] | None:
+    expected = period_end.month, period_end.day
     for index, row in enumerate(rows[:12]):
         matches = []
         for cell in row:
-            date_match = _QUARTER_END.fullmatch(cell.text)
-            if not date_match or date_match[1].lower() != _MONTHS[period_end.month - 1].lower() or int(date_match[2]) != period_end.day:
+            if (fiscal_year is not None and (quarter := _Q4_HEADER.fullmatch(cell.text))
+                    and int(quarter[1]) in {fiscal_year, fiscal_year % 100}):
+                matches.append((index, cell))
                 continue
-            for year_row in rows[index + 1:index + 3]:
-                years = [part for part in year_row if cell.left <= part.left < part.right <= cell.right and re.fullmatch(r"20[0-9]{2}", part.text)]
+            if fiscal_year is not None and cell.text.lower() == "fourth quarter" and index + 1 < len(rows):
+                matches.extend((index + 1, part) for part in rows[index + 1] if (
+                    cell.left <= part.left < part.right <= cell.right and part.text == str(fiscal_year)
+                ))
+                continue
+            heading = _QUARTER_END.fullmatch(cell.text)
+            if not heading:
+                continue
+            initial = _calendar_parts(heading[1]) if heading[1] else None
+            if heading[1] and (initial is None or initial[:2] != expected):
+                continue
+            if initial and initial[2] is not None:
+                if initial[2] == period_end.year:
+                    matches.append((index, cell))
+                continue
+            date_windows = [cell] if initial else []
+            for next_index, year_row in enumerate(rows[index + 1:index + 4], index + 1):
+                years = []
+                for part in year_row:
+                    if not cell.left <= part.left < part.right <= cell.right:
+                        continue
+                    if detail := _calendar_parts(part.text):
+                        if detail[:2] == expected:
+                            if detail[2] is None:
+                                date_windows.append(part)
+                            else:
+                                years.append((detail[2], part))
+                        elif detail[2] is not None:
+                            years.append((None, part))
+                    elif (re.fullmatch(r"20\d{2}", part.text)
+                          and any(window.left <= part.left < part.right <= window.right for window in date_windows)):
+                        years.append((int(part.text), part))
                 if years:
-                    matches.extend((index, period) for period in years if int(period.text) == period_end.year)
+                    matches.extend((next_index, part) for year, part in years if year == period_end.year)
                     break
         if matches:
             return matches[0] if len(matches) == 1 else None
@@ -123,47 +184,77 @@ def _statement_heading(table, rows: list[list[_Cell]]) -> str | None:
     headings = [cell.text for row in rows[:4] for cell in row if _TITLE.fullmatch(cell.text)]
     if headings:
         return headings[0] if len(headings) == 1 else None
-    prior = _clean(" ".join(table.xpath("preceding::text()[not(ancestor::table)]")[-32:]))[-180:]
+    prior = _clean(" ".join(table.xpath("preceding::text()[not(ancestor::table)]")[-32:]))[-240:]
     matches = list(_TITLE.finditer(prior))
     if matches:
-        context = prior[matches[-1].start():]
-        if len(context) < 120 and not _ADJUSTED.search(context) and not _DOLLAR_OTHER.search(context):
+        start = matches[-1].start()
+        context = prior[start:]
+        if (len(context) < 185 and not _ADJUSTED.search(context) and not _DOLLAR_OTHER.search(context)
+                and not _ADJUSTED_PREFIX.search(prior[:start])):
             return context
     return None
 
 
-def _extract_value(row: list[_Cell], column: _Cell) -> float | None:
-    value = _clean(" ".join(cell.text for cell in row if column.left <= cell.left < cell.right <= column.right))
-    if not value.startswith("$"):
-        return None  # A currency mark in the actual quarter's EPS cell is required.
-    value = value[1:].strip()
+def _extract_value(row: list[_Cell], column: _Cell, *, dollar_table: bool = False) -> float | None:
+    value = "".join("".join(cell.text.split()) for cell in row if column.left <= cell.left < cell.right <= column.right)
+    if value.startswith("$"):
+        value = value[1:]
+    elif not dollar_table:
+        return None
+    if value.startswith("(") and not value.endswith(")") and any(
+        cell.left == column.right and cell.right == column.right + 1 and cell.text == ")" for cell in row
+    ):
+        value += ")"  # Accounting display can put the closing glyph just outside the year header.
     if not _PER_SHARE.fullmatch(value):
         return None
     parsed = float(value.replace("(", "-").replace(")", ""))
     return parsed if isfinite(parsed) else None
 
 
-def _gaap_eps(document, period_end: date) -> float | None:
+def _tesla_summary_eps(document, period_end: date) -> float | None:
+    if (period_end.month, period_end.day) != (12, 31):
+        return None
+    values = set()
+    for node in document.xpath('//font[text()[contains(., "EPS attributable to common stockholders, diluted (GAAP)")]]')[:16]:
+        text = _clean(node.text_content())
+        if len(text) > 14_000 or not (header := _TESLA_QUARTERS.match(text)) or not (row := _TESLA_GAAP_ROW.search(text)):
+            continue
+        quarters = header[1].upper().split()
+        amounts = row[1].split()
+        # The original reporting quarter must be the current column. Do not
+        # replace an as-filed quarter with a later comparative recast.
+        if quarters[-1] != f"Q4-{period_end.year}" or len(amounts) != len(quarters) + 1:
+            continue
+        amount = amounts[-2]
+        if _PER_SHARE.fullmatch(amount):
+            values.add(float(amount.replace("(", "-").replace(")", "")))
+    return values.pop() if len(values) == 1 else None
+
+
+def _gaap_eps(document, period_end: date, *, cik: str | None = None, fiscal_year: int | None = None) -> float | None:
+    if cik == "0001318605" and (tesla := _tesla_summary_eps(document, period_end)) is not None:
+        return tesla
     values = set()
     for table in document.xpath("//table[not(ancestor::table)]")[:40]:
         if not (rows := _grid(table)) or not (heading := _statement_heading(table, rows)):
             continue
-        if not (target := _target_header(rows, period_end)):
+        if not (target := _target_header(rows, period_end, fiscal_year)):
             continue
         header_index, column = target
-        context = heading + " " + " ".join(cell.text for row in rows[:header_index + 3] for cell in row)
+        context = heading + " " + " ".join(cell.text for row in rows[:header_index + 2] for cell in row)
         if _ADJUSTED.search(context) or _DOLLAR_OTHER.search(context):
             continue
         eps_section = False
         for row in rows[header_index + 1:]:
             label = row[0].text.lower().rstrip(":*†‡ ") if row[0].left < column.left else ""
+            label = re.sub(r"\s*\(\d+\)$", "", label)
             if _EPS_SECTION.fullmatch(label):
                 eps_section = True
                 continue
-            if "weighted" in label or "shares used" in label or (label and label not in ("basic", "diluted") and not _EPS_EXPLICIT.fullmatch(label)):
+            if "weighted" in label or "shares used" in label or (label and label not in ("basic", "diluted", "basic and diluted") and not _EPS_EXPLICIT.fullmatch(label)):
                 eps_section = False
-            if _EPS_EXPLICIT.fullmatch(label) or (eps_section and label == "diluted"):
-                if (value := _extract_value(row, column)) is not None:
+            if _EPS_EXPLICIT.fullmatch(label) or (eps_section and label in ("diluted", "basic and diluted")):
+                if (value := _extract_value(row, column, dollar_table=bool(_USD_UNITS.search(context)))) is not None:
                     values.add(value)
     return values.pop() if len(values) == 1 else None
 
@@ -205,7 +296,9 @@ def _evidence(annual: dict, cik: str, candidate: dict, deadline: float) -> tuple
     if not url:
         return None, True
     quarter_end = _date(annual["period_end"])
-    exhibit = _request(url, deadline, max_bytes=2_500_000, parser=lambda body: {"value": _gaap_eps(html.fromstring(body), quarter_end)})
+    exhibit = _request(url, deadline, max_bytes=2_500_000, parser=lambda body: {
+        "value": _gaap_eps(html.fromstring(body), quarter_end, cik=cik, fiscal_year=annual["fiscal_year"]),
+    })
     if exhibit.data is None:
         return None, False
     if exhibit.data.get("value") is None:
@@ -226,7 +319,7 @@ def _candidates(rows: list[dict], annual: dict, cik: str, cutoff: datetime) -> l
                 or not isinstance(accession, str) or not _safe_document(row.get("url"), cik, accession)
                 or (accepted := _instant(row.get("accepted_at"))) is None or accepted > cutoff):
             continue
-        if not 5 <= (accepted.date() - end).days <= 105 or not -24 <= (accepted - formal_time).days <= 5:
+        if not 5 <= (accepted.date() - end).days <= 105 or not -45 <= (accepted - formal_time).days <= 5:
             continue
         candidates.append((abs(accepted - formal_time), accepted, row))
     return [candidate for _, _, candidate in sorted(candidates, key=lambda item: item[:2])][:_MAX_SCAN]

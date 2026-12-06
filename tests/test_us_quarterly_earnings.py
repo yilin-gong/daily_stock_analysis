@@ -374,3 +374,28 @@ def test_existing_partial_quarter_recovers_inclusive_revenue_and_explicit_dual_l
     basic = load_quarterly_earnings("AAPL", as_of=LATE)["quarters"][0]
     assert basic["metrics"]["revenue"] == 29_063_000
     assert basic["metrics"]["diluted_eps"] is None
+
+
+def test_live_history_keeps_verified_older_original_filing_eps(monkeypatch):
+    from copy import deepcopy
+    from src.services import us_quarterly_earnings as service
+
+    source = _source()
+    source.update(source_quality="fresh", source="sec_edgar")
+    q4 = _filing(source, "2025-12-31", "2026-02-25T20:00:00Z", "10-K")
+    q1 = _filing(source, "2026-03-31", "2026-05-02T20:00:00Z")
+    _core(source, q4, "2025-10-01", 2025, "FY", 40, 10)
+    _core(source, q1, "2026-01-01", 2026, "Q1", 50, 20, .20)
+    archive = deepcopy(source)
+    _fact(archive, q4, "EarningsPerShareDiluted", "2025-10-01", .03, 2025, "FY", unit="USD/shares")
+    archive["collector"] = {"periodic_sources": [{"url": q4["url"], "accepted_at": q4["accepted_at"], "sha256": "a" * 64}]}
+    monkeypatch.setattr(service, "_verified_snapshot", lambda *_args: archive)
+
+    history = service.load_quarterly_earnings("AAPL", as_of=LATE, filing_source=source)
+    assert history["source_quality"] == "fresh"
+    assert [q["metrics"]["diluted_eps"] for q in history["quarters"]] == [.20, .03]
+    assert history["quarters"][1]["metric_filings"]["diluted_eps"][0]["url"] == q4["url"]
+
+    archive["collector"]["periodic_sources"][0]["accepted_at"] = "2026-02-25T20:00:01Z"
+    mismatched = service.load_quarterly_earnings("AAPL", as_of=LATE, filing_source=source)
+    assert mismatched["quarters"][1]["metrics"]["diluted_eps"] is None

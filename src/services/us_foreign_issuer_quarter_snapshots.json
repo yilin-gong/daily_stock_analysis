@@ -658,9 +658,129 @@
         "metrics": {
           "diluted_eps": 0.12
         },
+        "release_revenue": 1443000000,
         "comparison_metrics": {
           "2025-09-30": {
             "diluted_eps": 0.22
+          }
+        }
+      },
+      "2026-06-30": {
+        "currency": "USD",
+        "source_label": "Arm Form 6-K, Exhibit 99.2",
+        "source_url": "https://www.sec.gov/Archives/edgar/data/1973239/000197323926000113/exhibit992fye27q130-junx26.htm",
+        "published_date": "2026-07-29",
+        "published_at": "2026-07-29T20:02:28+00:00",
+        "known_by": "2026-07-29T20:02:28+00:00",
+        "metrics": {
+          "diluted_eps": 0.25
+        },
+        "release_revenue": 1289000000,
+        "comparison_metrics": {
+          "2025-06-30": {
+            "diluted_eps": 0.12
+          }
+        }
+      },
+      "2026-03-31": {
+        "currency": "USD",
+        "source_label": "Arm Form 6-K, Exhibit 99.2",
+        "source_url": "https://www.sec.gov/Archives/edgar/data/1973239/000197323926000062/exhibit992fye26q431-marx26.htm",
+        "published_date": "2026-05-06",
+        "published_at": "2026-05-06T20:02:16+00:00",
+        "known_by": "2026-05-06T20:02:16+00:00",
+        "metrics": {
+          "diluted_eps": 0.29
+        },
+        "release_revenue": 1490000000,
+        "comparison_metrics": {
+          "2025-03-31": {
+            "diluted_eps": 0.2
+          }
+        }
+      },
+      "2025-12-31": {
+        "currency": "USD",
+        "source_label": "Arm Form 6-K, Exhibit 99.2",
+        "source_url": "https://www.sec.gov/Archives/edgar/data/1973239/000197323926000005/exhibit992fye26q331-decx25.htm",
+        "published_date": "2026-02-04",
+        "published_at": "2026-02-04T21:02:45+00:00",
+        "known_by": "2026-02-04T21:02:45+00:00",
+        "metrics": {
+          "diluted_eps": 0.21
+        },
+        "release_revenue": 1242000000,
+        "comparison_metrics": {
+          "2024-12-31": {
+            "diluted_eps": 0.24
+          }
+        }
+      },
+      "2025-09-30": {
+        "currency": "USD",
+        "source_label": "Arm Form 6-K, Exhibit 99.2",
+        "source_url": "https://www.sec.gov/Archives/edgar/data/1973239/000197323925000042/exhibit992fye26q230-sepx25.htm",
+        "published_date": "2025-11-05",
+        "published_at": "2025-11-05T21:02:20+00:00",
+        "known_by": "2025-11-05T21:02:20+00:00",
+        "metrics": {
+          "diluted_eps": 0.22
+        },
+        "release_revenue": 1135000000,
+        "comparison_metrics": {
+          "2024-09-30": {
+            "diluted_eps": 0.1
+          }
+        }
+      },
+      "2025-06-30": {
+        "currency": "USD",
+        "source_label": "Arm Form 6-K, Exhibit 99.2",
+        "source_url": "https://www.sec.gov/Archives/edgar/data/1973239/000197323925000023/exhibit992fye26q130-junx25.htm",
+        "published_date": "2025-07-30",
+        "published_at": "2025-07-30T20:02:22+00:00",
+        "known_by": "2025-07-30T20:02:22+00:00",
+        "metrics": {
+          "diluted_eps": 0.12
+        },
+        "release_revenue": 1053000000,
+        "comparison_metrics": {
+          "2024-06-30": {
+            "diluted_eps": 0.21
+          }
+        }
+      },
+      "2025-03-31": {
+        "currency": "USD",
+        "source_label": "Arm Form 6-K, Exhibit 99.2",
+        "source_url": "https://www.sec.gov/Archives/edgar/data/1973239/000197323925000010/exhibit992fye25q431-marx25.htm",
+        "published_date": "2025-05-07",
+        "published_at": "2025-05-07T20:01:46+00:00",
+        "known_by": "2025-05-07T20:01:46+00:00",
+        "metrics": {
+          "diluted_eps": 0.2
+        },
+        "release_revenue": 1241000000,
+        "comparison_metrics": {
+          "2024-03-31": {
+            "diluted_eps": 0.21
+          }
+        }
+      },
+      "2024-12-31": {
+        "currency": "USD",
+        "source_label": "Arm Form 6-K, Exhibit 99.2",
+        "source_url": "https://www.sec.gov/Archives/edgar/data/1973239/000197323925000006/exhibit992fye25q331-decx24.htm",
+        "published_date": "2025-02-05",
+        "published_at": "2025-02-05T21:02:27+00:00",
+        "known_by": "2025-02-05T21:02:27+00:00",
+        "metrics": {
+          "diluted_eps": 0.24
+        },
+        "release_revenue": 983000000,
+        "comparison_metrics": {
+          "2023-12-31": {
+            "diluted_eps": 0.08
           }
         }
       }

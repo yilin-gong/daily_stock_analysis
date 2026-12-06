@@ -1,4 +1,4 @@
-"""Verified U.S. GAAP quarter figures from public Apple and NVIDIA releases."""
+"""Verified U.S. GAAP quarter figures from public earnings releases."""
 
 from __future__ import annotations
 
@@ -45,9 +45,8 @@ _ADJUSTED = re.compile(r"\b(?:adjusted|non.GAAP|excluding|excludes)\b", re.I)
 _ADJUSTED_GROWTH_ONLY = re.compile(
     rf",\s*(?:up|down) {_NUM} percent year over year on an adjusted basis[.]?(?:\s+[1-9])?\s*$", re.I,
 )
-# These two Item 2.02 submissions identify the same fiscal periods and GAAP figures
-# as the official releases. A filing's acceptance clock says when the exhibit was
-# available on EDGAR, independently of when the issuer's website published it.
+# The SEC acceptance clock establishes when each original Item 2.02 earnings
+# exhibit was available on EDGAR, independently of the issuer website.
 _SAME_DAY_EXHIBITS = {
     "NVDA": {
         "cik": "0001045810", "accession": "0001045810-26-000088",
@@ -64,6 +63,22 @@ _SAME_DAY_EXHIBITS = {
         "comparison_eps": {"2025-09-27": 1.85},
     },
 }
+_NEE_EXHIBITS = (
+    {
+        "cik": "0000753308", "accession": "0000753308-26-000007",
+        "fiscal_year": 2025, "fiscal_quarter": 4, "period_start": "2025-10-01", "period_end": "2025-12-31",
+        "accepted_at": "2026-01-27T12:39:36+00:00", "exhibit": "neeq42025exhibit99.htm", "exhibit_number": "99",
+        "metrics": {"revenue": 6_500_000_000, "diluted_eps": 0.73},
+        "comparison_eps": {"2024-12-31": 0.58},
+    },
+    {
+        "cik": "0000753308", "accession": "0000753308-25-000003",
+        "fiscal_year": 2024, "fiscal_quarter": 4, "period_start": "2024-10-01", "period_end": "2024-12-31",
+        "accepted_at": "2025-01-24T12:34:21+00:00", "exhibit": "neeq42024exhibit99.htm", "exhibit_number": "99",
+        "metrics": {"revenue": 5_385_000_000, "diluted_eps": 0.58},
+        "comparison_eps": {"2023-12-31": 0.59},
+    },
+)
 
 
 @dataclass(frozen=True)
@@ -363,20 +378,22 @@ def _bundled_releases() -> dict[str, _Observation]:
 
 def _visible(symbol: str, observation: _Observation, as_of: datetime) -> list[dict]:
     items = [item for item in (observation.data or {}).get("items", ()) if datetime.fromisoformat(item["known_by"]) <= as_of]
-    exhibit = _SAME_DAY_EXHIBITS.get(symbol)
-    if exhibit and not any(
-        (item["fiscal_year"], item["fiscal_quarter"]) == (exhibit["fiscal_year"], exhibit["fiscal_quarter"])
-        for item in items
-    ):
+    exhibits = _NEE_EXHIBITS if symbol == "NEE" else (_SAME_DAY_EXHIBITS.get(symbol),)
+    for exhibit in exhibits:
+        if not exhibit or any((item["fiscal_year"], item["fiscal_quarter"]) == (
+            exhibit["fiscal_year"], exhibit["fiscal_quarter"],
+        ) for item in items):
+            continue
         accepted = datetime.fromisoformat(exhibit["accepted_at"])
         if accepted <= as_of:
             row = deepcopy(exhibit)
             filename = row.pop("exhibit")
+            exhibit_number = row.pop("exhibit_number", "99.1")
             accession = row["accession"].replace("-", "")
             items.append({
                 **row, "symbol": symbol, "form": "8-K", "source_kind": "sec_filing",
                 "source_url": f"https://www.sec.gov/Archives/edgar/data/{int(row['cik'])}/{accession}/{filename}",
-                "source_label": "SEC EDGAR · Form 8-K Exhibit 99.1", "accounting_basis": "us_gaap", "currency": "USD",
+                "source_label": f"SEC EDGAR · Form 8-K Exhibit {exhibit_number}", "accounting_basis": "us_gaap", "currency": "USD",
                 "published_date": accepted.astimezone(_ET).date().isoformat(), "published_at": None, "known_by": row["accepted_at"],
             })
     return sorted(items, key=lambda item: item["period_end"], reverse=True)[:_LIMIT]
@@ -402,7 +419,11 @@ def get_issuer_quarter_releases(
     code = symbol.strip().upper().removesuffix(".US") if isinstance(symbol, str) else ""
     result = {"symbol": code, "status": "unavailable", "reason": "unsupported_symbol", "source": "issuer_press_release",
               "source_fetched_at": None, "source_quality": "unavailable", "items": []}
-    if code not in _ARCHIVES or not isinstance(as_of, datetime) or as_of.utcoffset() is None:
+    if not isinstance(as_of, datetime) or as_of.utcoffset() is None:
+        return result
+    if code == "NEE":
+        return _view(result, _Observation({"items": []}), as_of)
+    if code not in _ARCHIVES:
         return result
     year = as_of.astimezone(_ET).year
     path = _cache_path(db_manager)

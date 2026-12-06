@@ -51,6 +51,32 @@ def test_gaap_exact_quarter_column_distinguishes_annual_and_other_currency():
     assert exhibits._gaap_eps(html.fromstring(_statement()), date(2026, 6, 29)) is None
 
 
+def test_split_calendar_header_and_separate_accounting_parenthesis_use_quarter_only():
+    document = """<p>Consolidated statements of loss</p><table>
+      <tr><td></td><td colspan="3">Three months ended</td><td colspan="3">Year ended</td></tr>
+      <tr><td></td><td colspan="3">December 31,</td><td colspan="3">December 31,</td></tr>
+      <tr><td>U.S. dollars in thousands</td><td colspan="2">2025</td><td></td><td colspan="2">2025</td><td></td></tr>
+      <tr><td>Basic and diluted net loss per share</td><td>$</td><td>(0.04</td><td>)</td><td>$</td><td>(0.44</td><td>)</td></tr>
+    </table>"""
+    end = date(2025, 12, 31)
+    assert exhibits._gaap_eps(html.fromstring(document), end) == -.04
+    assert exhibits._gaap_eps(html.fromstring(document.replace("Basic and diluted", "Basic")), end) is None
+    assert exhibits._gaap_eps(html.fromstring(document.replace("U.S. dollars", "Canadian dollars")), end) is None
+    assert exhibits._gaap_eps(html.fromstring(document.replace("Consolidated statements", "Adjusted Consolidated statements")), end) is None
+
+
+def test_tesla_only_uses_its_current_explicit_gaap_quarter_and_never_a_recast_comparative():
+    document = html.fromstring("""<div><font>F I N A N C I A L S U M M A R Y (Unaudited)
+        ($ in millions, except percentages and per share data) Q4-2024 Q1-2025 Q2-2025 Q3-2025 Q4-2025 YoY
+        Revenue 55 60 65 70 75 5% EPS attributable to common stockholders, diluted (GAAP) (1)
+        0.60 0.12 0.33 0.39 0.24 -60% EPS attributable to common stockholders, diluted (non-GAAP)
+        0.60 0.27 0.40 0.50 0.50 -17%</font></div>""")
+    cik = "0001318605"
+    assert exhibits._gaap_eps(document, date(2025, 12, 31), cik=cik) == .24
+    assert exhibits._gaap_eps(document, date(2024, 12, 31), cik=cik) is None
+    assert exhibits._gaap_eps(document, date(2025, 12, 31), cik="0000320193") is None
+
+
 def test_index_picks_only_exact_original_exhibit_bound_to_issuer_and_accession():
     def index(url, kind="EX-99.1"):
         return html.fromstring(f"<table><tr><td>2</td><td>Release</td><td><a href='{url}'>Document</a></td><td>{kind}</td></tr></table>")

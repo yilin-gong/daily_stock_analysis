@@ -1,4 +1,4 @@
-"""Dated, paired earnings outcomes from publicly visible MarketBeat tables."""
+"""Dated earnings outcomes and consensus from publicly visible MarketBeat tables."""
 
 from __future__ import annotations
 
@@ -32,6 +32,7 @@ _HEADING = ("Date", "Quarter", "Consensus Estimate", "Reported EPS", "Beat/Miss"
             "Revenue Estimate", "Actual Revenue", "Details")
 _QUARTER = re.compile(r"Q([1-4]) (20[0-9]{2})")
 _CASH = re.compile(r"(-?)\$([0-9]{1,5}(?:,[0-9]{3})*(?:\.[0-9]{1,5})?)\s*([TKMB]?)")
+_MISSING_ACTUAL = frozenset({"", "-", "–", "—", "n/a"})
 _REPORT = re.compile(r"/earnings/reports/(20[0-9]{2})-([0-9]{1,2})-([0-9]{1,2})-[a-z0-9][a-z0-9-]{2,100}/")
 _HEADERS = {"User-Agent": "DailyStockAnalysis Source Reader (https://github.com/ZhuLinsen/daily_stock_analysis)",
             "Accept": "text/html", "Accept-Encoding": "identity"}
@@ -118,9 +119,10 @@ def _marketbeat_rows(document, symbol: str, exchange: str, observed_at: datetime
             continue
         estimates = {}
         for metric, estimate_index, actual_index in (("eps", 2, 3), ("revenue", 6, 7)):
-            actual = _amount(_text(cells[actual_index]), revenue=metric == "revenue")
+            actual_text = _text(cells[actual_index])
+            actual = _amount(actual_text, revenue=metric == "revenue")
             estimate = _amount(_text(cells[estimate_index]), revenue=metric == "revenue")
-            if actual is not None and estimate is not None:
+            if estimate is not None and (actual is not None or actual_text.casefold() in _MISSING_ACTUAL):
                 estimates[metric] = {"actual": actual, "estimate": estimate}
         if not estimates:
             continue
@@ -220,16 +222,23 @@ def _collect(symbol: str, exchange: str | None) -> _Observation:
 
 
 def _retain_editions(current: list[dict], new: list[dict]) -> list[dict]:
-    editions: dict[tuple[int, int], list[dict]] = defaultdict(list)
-    for row in sorted(current, key=lambda value: value["known_by"], reverse=True):
-        editions[row["fiscal_year"], row["fiscal_quarter"]].append(row)
-    for row in new:
-        history = editions[row["fiscal_year"], row["fiscal_quarter"]]
-        fields = ("pairs", "report_date", "source_url", "provider_report_url")
-        if not history or any(history[0][field] != row[field] for field in fields):
-            history.insert(0, row)
+    editions: dict[tuple[int, int], dict[tuple[str, bool], list[dict]]] = defaultdict(lambda: defaultdict(list))
+    fields = ("pairs", "report_date", "source_url", "provider_report_url")
+    for row in sorted([*current, *new], key=lambda value: value["known_by"]):
+        quarter = editions[row["fiscal_year"], row["fiscal_quarter"]]
+        for metric, values in row["pairs"].items():
+            observation = {**row, "pairs": {metric: values}}
+            history = quarter[metric, values["actual"] is None]
+            if not history or any(history[-1][field] != observation[field] for field in fields):
+                history.append(observation)
     quarters = sorted(editions.keys(), reverse=True)[:_LIMIT]
-    return [row for quarter in quarters for row in editions[quarter][:_EDITION_LIMIT]]
+    # Preserve the earliest observed version separately from the latest revisions.
+    retained = []
+    for quarter in quarters:
+        for history in editions[quarter].values():
+            retained.append(history[0])
+            retained.extend(history[1:][-(_EDITION_LIMIT - 1):])
+    return retained
 
 
 def _refresh(symbol: str, exchange: str | None, previous: list[dict]) -> _Observation:
@@ -270,13 +279,13 @@ def get_historical_earnings_consensus(
 ) -> list[dict[str, Any]]:
     """Return only complete same-source pairs visible by the requested report cutoff."""
     rows, _ = read_historical_earnings_consensus(symbol, as_of=as_of, db_manager=db_manager, quarters=quarters, live=live)
-    return rows
+    return [row for row in rows if row["actual"] is not None][:2 * _LIMIT]
 
 
 def read_historical_earnings_consensus(
     symbol: str, *, as_of: datetime, db_manager=None, quarters: Sequence[Mapping] | None = None, live: bool = False,
 ) -> tuple[list[dict[str, Any]], set[str]]:
-    """Return verified pairs and eligible periods an in-flight request can still fill."""
+    """Return complete pairs, standalone estimates, and periods an in-flight request may fill."""
     code, cutoff = _ticker(symbol), _instant(as_of)
     if not code or cutoff is None or cutoff > datetime.now(timezone.utc):
         return [], set()
@@ -300,9 +309,9 @@ def read_historical_earnings_consensus(
     verified = {}
     for item in active + snapshot:
         if (stamp := _instant(item.get("known_by"))) is not None and stamp <= cutoff:
-            identity = item["period_end"], item["metric"]
+            identity = item["period_end"], item["metric"], item["actual"] is None
             previous = verified.get(identity)
             if previous is None or stamp > _instant(previous["known_by"]):
                 verified[identity] = item
-    pairs = sorted(verified.values(), key=lambda row: (row["period_end"], row["metric"]), reverse=True)[:2 * _LIMIT]
-    return pairs, pending_periods
+    observations = sorted(verified.values(), key=lambda row: (row["period_end"], row["metric"]), reverse=True)
+    return observations, pending_periods

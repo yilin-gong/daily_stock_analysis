@@ -1,4 +1,4 @@
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from io import BytesIO
 from threading import Event
 from time import monotonic, sleep
@@ -160,6 +160,38 @@ def test_bundled_arm_eps_retains_separate_exact_filing_evidence(monkeypatch, tmp
     assert eps_source["known_by"] == "2026-11-04T21:02:18+00:00"
     assert "exhibit992" in eps_source["source_url"]
     assert latest["source_url"] != eps_source["source_url"]
+
+
+def test_arm_covers_eight_quarters_with_own_gaap_diluted_eps_evidence(monkeypatch, tmp_path):
+    database = tmp_path / "test.sqlite"
+    monkeypatch.setattr(foreign, "_cache_path", lambda db: database)
+    monkeypatch.setattr(foreign, "_JOBS", {(database, "issuer-quarter-v2:ARM:2026")})
+    result = foreign.get_us_foreign_issuer_results("ARM", as_of=datetime(2026, 12, 4, tzinfo=timezone.utc))
+    rows = result["items"][:8]
+    assert [(row["period_end"], row["metrics"]["diluted_eps"]) for row in rows] == [
+        ("2026-09-30", 0.12), ("2026-06-30", 0.25), ("2026-03-31", 0.29), ("2025-12-31", 0.21),
+        ("2025-09-30", 0.22), ("2025-06-30", 0.12), ("2025-03-31", 0.20), ("2024-12-31", 0.24),
+    ]
+    evidence = [row["metric_evidence"]["diluted_eps"] for row in rows]
+    assert len({proof["source_url"] for proof in evidence}) == 8
+    assert all(proof["source_label"] == "Arm Form 6-K, Exhibit 99.2" for proof in evidence)
+
+
+def test_arm_exact_acceptance_reveals_only_fields_verified_in_that_release(monkeypatch, tmp_path):
+    database = tmp_path / "test.sqlite"
+    monkeypatch.setattr(foreign, "_cache_path", lambda db: database)
+    monkeypatch.setattr(foreign, "_JOBS", {(database, "issuer-quarter-v2:ARM:2026")})
+    accepted = datetime.fromisoformat("2026-07-29T20:02:28+00:00")
+    early = foreign.get_us_foreign_issuer_results("ARM", as_of=accepted - timedelta(seconds=1))["items"][0]
+    exact = foreign.get_us_foreign_issuer_results("ARM", as_of=accepted)["items"][0]
+    later = foreign.get_us_foreign_issuer_results("ARM", as_of=datetime(2026, 7, 30, 4, tzinfo=timezone.utc))["items"][0]
+    assert early["period_end"] == "2026-03-31"
+    assert exact["period_end"] == later["period_end"] == "2026-06-30"
+    assert exact["known_by"] == accepted.isoformat()
+    assert exact["metrics"] == {"revenue": 1_289_000_000, "diluted_eps": 0.25}
+    assert exact["comparison_eps"] == {"2025-06-30": 0.12}
+    assert later["metrics"]["operating_cash_flow"] is not None
+    assert later["metric_evidence"]["diluted_eps"]["source_url"] == exact["source_url"]
 
 
 def test_foreign_issuer_refresh_persists_deduplicated_known_rows_without_blocking_read(monkeypatch, tmp_path):

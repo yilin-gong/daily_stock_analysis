@@ -35,6 +35,8 @@ _CONCEPTS = {
     "operating_cash_flow": ("us-gaap:NetCashProvidedByUsedInOperatingActivities", "ifrs-full:CashFlowsFromUsedInOperatingActivities"),
 }
 _CONCEPT_PRIORITY = {concept: index for concepts in _CONCEPTS.values() for index, concept in enumerate(concepts)}
+_NEE_CIK = "0000753308"
+_NEE_OPERATING_REVENUE = "RegulatedAndUnregulatedOperatingRevenue"
 _REQUIRED = ("revenue", "net_income", "diluted_eps")
 _METRICS = (*_CONCEPTS, "gross_margin_pct")
 _PERIOD_LENGTH = {1: (75, 112), 2: (155, 215), 3: (245, 306), 4: (340, 390)}
@@ -187,10 +189,14 @@ def _fiscal_period(item: Mapping[str, Any], filing: _Filing) -> tuple[int | None
     return None, None
 
 
-def _facts(raw: Any, filings: Mapping[str, _Filing]) -> list[_Fact]:
+def _facts(raw: Any, filings: Mapping[str, _Filing], cik: str) -> list[_Fact]:
     namespaces = _map(_map(raw).get("facts"))
     unique: dict[tuple, _Fact | None] = {}
     for metric, concepts in _CONCEPTS.items():
+        if metric == "revenue" and cik == _NEE_CIK:
+            # The NEE consolidated income statement tags total operating revenue
+            # separately from the narrower revenue from contracts in its notes.
+            concepts = (f"us-gaap:{_NEE_OPERATING_REVENUE}",)
         for concept in concepts:
             namespace, tag = concept.split(":", 1)
             units = _map(_map(_map(namespaces.get(namespace)).get(tag)).get("units"))
@@ -410,10 +416,10 @@ def normalize_quarterly_earnings(
     facts_cik = _map(raw_facts).get("cik")
     if facts_cik is not None and (not str(facts_cik).isascii() or not str(facts_cik).isdigit() or int(facts_cik) != int(cik)):
         return {**result, "reason": "source_unavailable"}
-    facts = _facts(raw_facts, filings)
+    facts = _facts(raw_facts, filings, cik)
     for edition in inline_facts:
         if edition.get("cik") == cik:
-            recovered = {_fact_key(point): point for point in _facts(edition, filings)}
+            recovered = {_fact_key(point): point for point in _facts(edition, filings, cik)}
             for point in facts:
                 recovered.pop(_fact_key(point), None)  # CompanyFacts stays authoritative for an existing context.
             facts.extend(recovered.values())
@@ -523,6 +529,39 @@ def _latest_quarter_end(result: Mapping[str, Any]) -> date | None:
     return _date(result["quarters"][0]["period_end"]) if result["quarters"] else None
 
 
+def _archived_periodic_eps(snapshot: Mapping[str, Any] | None, history: Mapping[str, Any]) -> tuple[Mapping, ...]:
+    """Recover directly disclosed diluted EPS from the same original filing."""
+    if not snapshot or not history.get("cik") or snapshot.get("cik") != history["cik"]:
+        return ()
+    available = _map(snapshot.get("collector")).get("periodic_sources")
+    if not isinstance(available, list):
+        return ()
+    observed = {
+        (item.get("url"), _instant(item.get("accepted_at"))) for item in available
+        if isinstance(item, dict) and isinstance(item.get("url"), str)
+        and isinstance(item.get("sha256"), str) and re.fullmatch(r"[a-f0-9]{64}", item["sha256"])
+    }
+    missing = {
+        (quarter["filing"]["accession"], quarter["period_start"], quarter["period_end"], f"{quarter['currency']}/shares")
+        for quarter in history["quarters"] if quarter["metrics"].get("diluted_eps") is None
+        and (quarter["filing"]["url"], _instant(quarter["filing"]["accepted_at"])) in observed
+    }
+    if not missing:
+        return ()
+    registered = _map(_map(snapshot.get("facts")).get("facts"))
+    recovered: dict[str, Any] = {}
+    for concept in _CONCEPTS["diluted_eps"]:
+        namespace, tag = concept.split(":", 1)
+        units = _map(_map(_map(registered.get(namespace)).get(tag)).get("units"))
+        for unit, values in units.items():
+            rows = [item for item in values if isinstance(item, dict) and isinstance(item.get("accn"), str)
+                    and isinstance(item.get("start"), str) and isinstance(item.get("end"), str)
+                    and (item["accn"], item["start"], item["end"], unit) in missing] if isinstance(values, list) else []
+            if rows:
+                recovered.setdefault(namespace, {}).setdefault(tag, {}).setdefault("units", {})[unit] = rows
+    return ({"cik": history["cik"], "facts": recovered},) if recovered else ()
+
+
 def _latest_quarter_has_missing_metrics(result: Mapping[str, Any]) -> bool:
     if not result["quarters"]:
         return False
@@ -546,6 +585,7 @@ def _recovered_core_metrics(current: Mapping[str, Any], recovered: Mapping[str, 
 
 def _recover_newer_periodic_facts(
     code: str, source: Mapping[str, Any], current: dict, *, cutoff: datetime, db_manager: DatabaseManager | None,
+    inline_facts: tuple[Mapping, ...] = (),
 ) -> dict:
     from src.services.us_periodic_inline import read_periodic_filing_facts
 
@@ -564,7 +604,7 @@ def _recover_newer_periodic_facts(
     editions = tuple(edition for date_key in dates if (edition := read_periodic_filing_facts(
         cik, by_period[date_key], db_manager=db_manager, deadline=deadline,
     )))
-    return normalize_quarterly_earnings(code, source, as_of=cutoff, inline_facts=editions) if editions else current
+    return normalize_quarterly_earnings(code, source, as_of=cutoff, inline_facts=editions + inline_facts) if editions else current
 
 
 def load_quarterly_earnings(
@@ -583,9 +623,25 @@ def load_quarterly_earnings(
         return _empty(symbol, cutoff, "invalid_symbol")
     if code in _fund_symbols():
         return _empty(code, cutoff, "fund_not_applicable")
+    snapshot = None
+    inline_facts = ()
     try:
         source = filing_source if filing_source is not None else get_filing_source(code, db_manager=db_manager)
-        latest = normalize_quarterly_earnings(code, source, as_of=cutoff)
+        if code == "NEE" and source.get("cik") == _NEE_CIK:
+            snapshot = _verified_snapshot(code, source, now)
+            if snapshot:
+                # Preserve exact older statement values if a live CompanyFacts
+                # response includes only the narrower notes. Normalization still
+                # requires the matching original accession and acceptance time.
+                gaap = _map(_map(_map(snapshot.get("facts")).get("facts")).get("us-gaap"))
+                if revenue := _map(gaap.get(_NEE_OPERATING_REVENUE)):
+                    inline_facts = ({"cik": _NEE_CIK, "facts": {"us-gaap": {_NEE_OPERATING_REVENUE: revenue}}},)
+        latest = normalize_quarterly_earnings(code, source, as_of=cutoff, inline_facts=inline_facts)
+        if any(quarter["metrics"].get("diluted_eps") is None for quarter in latest["quarters"]):
+            snapshot = snapshot or _verified_snapshot(code, source, now)
+            if archived := _archived_periodic_eps(snapshot, latest):
+                inline_facts += archived
+                latest = normalize_quarterly_earnings(code, source, as_of=cutoff, inline_facts=inline_facts)
     except Exception as exc:
         logger.warning("Quarterly SEC evidence unavailable for %s (%s)", code, type(exc).__name__)
         source = {}
@@ -594,7 +650,8 @@ def load_quarterly_earnings(
         return latest
     if source.get("source_quality") == "fresh" and (latest["newer_periodic_filing"] or _latest_quarter_has_missing_metrics(latest)):
         try:
-            latest = _recover_newer_periodic_facts(code, source, latest, cutoff=cutoff, db_manager=db_manager)
+            latest = _recover_newer_periodic_facts(code, source, latest, cutoff=cutoff, db_manager=db_manager,
+                                                   inline_facts=inline_facts)
         except Exception as exc:
             logger.warning("SEC inline XBRL evidence unavailable for %s (%s)", code, type(exc).__name__)
     live_end = _latest_quarter_end(latest)
@@ -604,7 +661,7 @@ def load_quarterly_earnings(
         # their consolidated facts. The older available quarters do not prove
         # coverage of the newest known filing.
         return latest
-    snapshot = _verified_snapshot(code, source, now)
+    snapshot = snapshot or _verified_snapshot(code, source, now)
     if snapshot:
         verified = normalize_quarterly_earnings(code, snapshot, as_of=cutoff)
         recovered_end = _latest_quarter_end(verified)

@@ -102,17 +102,37 @@ def test_verified_latest_snapshot_reports_stale_on_provider_failure(monkeypatch,
     assert before_both["reason"] == "no_verified_quarters" and not before_both["items"]
 
 
-def test_recent_ipo_provides_official_prospectus_without_manufacturing_quarters(monkeypatch):
-    source = {"cik": "0002130357", "filings": [{"form": "8-K", "items": "1.01,9.01", "accepted_at": "2026-11-25T21:10:29+00:00"}]}
+def test_ant_keeps_only_explicit_prospectus_revenue_and_original_acceptance(monkeypatch):
+    from api.v1.schemas.stock_earnings import EarningsHistoryResponse
+    from src.services.stock_earnings_history import load_stock_earnings_history
+
+    source = {"cik": "0002130357", "source_quality": "fresh",
+              "filings": [{"form": "8-K", "items": "2.02,9.01", "accepted_at": "2026-11-25T21:10:29+00:00"}]}
     monkeypatch.setattr(additional.edgar, "get_filing_source", lambda *args, **kwargs: source)
-    early = additional.get_additional_issuer_results("ANT", as_of=instant("2026-11-19T11:05:49+00:00"))
-    assert not early["items"] and early.get("issuer_url") is None
-    ipo = additional.get_additional_issuer_results("ANT", as_of=instant("2026-11-25T22:05:50+00:00"))
-    assert ipo["reason"] == "no_standalone_issuer_quarters" and not ipo["items"]
-    assert ipo["issuer_url"] == additional._ANT_PROSPECTUS
-    source["filings"][0]["items"] = "2.02,9.01"
-    next_report = additional.get_additional_issuer_results("ANT", as_of=instant("2026-11-25T22:05:50+00:00"))
-    assert next_report["reason"] == "no_verified_quarters"
+    early = instant("2026-11-19T11:05:49+00:00")
+    assert not additional.get_additional_issuer_results("ANT", as_of=early)["items"]
+    assert not load_stock_earnings_history("ANT", as_of=early)["quarters"]
+
+    accepted = instant("2026-11-19T11:05:50+00:00")
+    for cutoff in (accepted, instant("2026-11-25T22:05:50+00:00")):
+        published = load_stock_earnings_history("ANT.US", as_of=cutoff)
+        quarter, = EarningsHistoryResponse.model_validate(published).quarters
+        assert (quarter.fiscal_year, quarter.fiscal_quarter) == (2026, 3)
+        assert (quarter.period_start, quarter.period_end) == (date(2026, 7, 1), date(2026, 9, 30))
+        assert quarter.metrics["revenue"] == 17_000_000_000
+        for name in ("diluted_eps", "net_income", "operating_cash_flow"):
+            assert quarter.metrics[name] is None
+        assert quarter.metric_methods == {"revenue": "reported"}
+        proof, = quarter.metric_filings["revenue"]
+        assert proof.form == "424B4" and proof.accepted_at == proof.known_by == accepted
+        assert proof.accession == "0001628280-26-074944" and proof.url == additional._ANT_PROSPECTUS
+        assert "$17.0 billion" in proof.source_label
+
+    offline = additional.get_additional_issuer_results("ANT", as_of=accepted, filing_source={})
+    assert offline["source_quality"] == "stale" and len(offline["items"]) == 1
+    wrong_issuer = additional.get_additional_issuer_results("ANT", as_of=accepted, filing_source={"cik": "0000320193"})
+    assert wrong_issuer["reason"] == "issuer_mismatch" and not wrong_issuer["items"]
+    assert load_stock_earnings_history("SOXX", as_of=accepted)["reason"] == "fund_not_applicable"
 
 
 def test_sec_contact_header_does_not_leave_sec(monkeypatch):

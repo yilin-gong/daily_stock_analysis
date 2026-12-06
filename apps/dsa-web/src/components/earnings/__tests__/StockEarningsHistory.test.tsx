@@ -372,7 +372,10 @@ describe('Stock earnings history', () => {
   it('shows each confirmed expectation only when its comparison was knowable at the saved cutoff', async () => {
     const asOf = '2026-11-25T21:00:00Z';
     historyClient.mockResolvedValue(current({ asOf, reportId: 9, quarters: [{
-      ...first, expectations: {
+      ...first, analystEstimates: {
+        eps: { estimate: 3, basis: 'adjusted', currency: 'USD', sourceLabel: 'Future standalone estimate',
+          sourceUrl: ISSUER_RELEASE, knownBy: '2026-11-25T21:00:01Z' },
+      }, expectations: {
         revenue: { actual: 10e9, estimate: 8e9, delta: 2e9, surprisePct: 25, outcome: 'beat', basis: 'reported',
           currency: 'USD', sourceLabel: 'Nasdaq', sourceUrl: ISSUER_RELEASE, knownBy: asOf },
         eps: { actual: 2.15, estimate: 3, delta: -0.85, surprisePct: -28.3, outcome: 'miss', basis: 'adjusted',
@@ -395,6 +398,10 @@ describe('Stock earnings history', () => {
     expect(within(detail).getByText(/可核实时间/).querySelector('time')).toHaveAttribute('datetime', asOf);
     expect(within(detail).getByText('暂无可比预期')).toBeVisible();
     expect(within(detail).queryByRole('link', { name: 'Later estimate' })).not.toBeInTheDocument();
+    expect(within(detail).queryByRole('link', { name: 'Future standalone estimate' })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'EPS' }));
+    expect(quarter.querySelector('[data-earnings-series="actual"]')).toHaveAttribute('data-value', '2.15');
+    expect(quarter.querySelector('[data-earnings-series="estimate"]')).not.toBeInTheDocument();
     expect(screen.getByRole('table')).toHaveTextContent('US$2.15');
   });
 

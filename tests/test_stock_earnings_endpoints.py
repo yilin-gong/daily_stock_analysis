@@ -46,7 +46,10 @@ def stock_view(monkeypatch):
     def expectations(history, *, symbol, as_of, db_manager, live):
         assert seen[-1] == ("history", symbol, as_of)
         assert live == (as_of.year != 2025)
-        return {**history, "expectations_pending": live, "quarters": [{**quarter, "expectations": {"eps": {
+        consensus = {"basis": "reported", "currency": "USD", "source_label": "Analysts", "estimate": 980,
+                     "source_url": "https://example.org/revenue", "known_by": "2025-11-05T21:00:00Z"}
+        return {**history, "expectations_pending": live, "quarters": [{**quarter, "analyst_estimates": {"revenue": consensus},
+            "expectations": {"eps": {
             "actual": 2, "estimate": 1.8, "delta": .2, "surprise_pct": 100 / 9, "outcome": "beat",
             "basis": "adjusted", "currency": "USD", "source_label": "Consensus provider",
             "source_url": "https://example.org/earnings", "known_by": "2025-11-05T21:00:00Z",
@@ -64,6 +67,9 @@ def test_views_resolve_financial_period_and_capture_time_before_loading_call(sto
     assert live.json()["symbol"] == "BRK.B" and live.json()["report_id"] is None
     assert live.json()["quarters"][0]["metrics"]["diluted_eps"] is None
     assert live.json()["quarters"][0]["expectations"]["eps"]["outcome"] == "beat"
+    quarter = live.json()["quarters"][0]
+    assert quarter["analyst_estimates"]["revenue"]["estimate"] == 980 and quarter["metrics"]["revenue"] == 1000
+    assert "revenue" not in quarter["expectations"]
     assert live.json()["expectations_pending"] is True
     assert [item[0] for item in seen] == ["history"]
 

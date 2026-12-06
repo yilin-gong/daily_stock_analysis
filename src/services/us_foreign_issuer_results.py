@@ -465,6 +465,32 @@ def _with_disclosures(row: dict, disclosures: dict, as_of: datetime) -> dict:
     }
 
 
+def _arm_release_before_workbook(row: dict, disclosure: dict, as_of: datetime) -> dict | None:
+    """Use only the fields verified in the earlier, precisely dated SEC exhibit."""
+    if not isinstance(disclosure, dict) or disclosure.get("currency") != "USD":
+        return None
+    revenue = _number(disclosure.get("release_revenue"))
+    eps = _number(disclosure.get("metrics", {}).get("diluted_eps"))
+    if revenue is None or revenue <= 0 or eps is None:
+        return None
+    try:
+        clock = datetime.fromisoformat(disclosure["published_at"])
+        known = datetime.fromisoformat(disclosure["known_by"])
+        published = date.fromisoformat(disclosure["published_date"])
+        url = disclosure["source_url"]
+        if (clock.utcoffset() is None or clock.astimezone(_ET).date() != published or known != clock or known > as_of or not re.fullmatch(
+            r"https://www\.sec\.gov/Archives/edgar/data/1973239/\d{18}/exhibit992[a-z0-9-]+\.htm", url,
+        )):
+            return None
+        early = _item("ARM", row["fiscal_year"], row["fiscal_quarter"], published, clock, url,
+                      {"revenue": revenue, "diluted_eps": eps}, comparison_metrics=disclosure.get("comparison_metrics"))
+    except (KeyError, TypeError, ValueError):
+        return None
+    if early and early["period_end"] == row["period_end"]:
+        return {**early, "source_label": disclosure["source_label"]}
+    return None
+
+
 def _refresh(path, key, symbol: str, reference: date) -> None:
     lease_key = "lease:" + key
     lease = None
@@ -518,7 +544,8 @@ def get_us_foreign_issuer_results(symbol: str, *, as_of: datetime, db_manager=No
     cached = _cached(path, key)
     seed = _seed()
     seed_sources = seed.get("issuers", {})
-    seed_rows = _known_items(seed_sources.get(code), as_of, code) if isinstance(seed_sources, dict) else {}
+    seed_records = seed_sources.get(code) if isinstance(seed_sources, dict) else None
+    seed_rows = _known_items(seed_records, as_of, code)
     fresh = False
     live = {}
     payload = {}
@@ -527,9 +554,18 @@ def get_us_foreign_issuer_results(symbol: str, *, as_of: datetime, db_manager=No
         live = _known_items(payload.get("items"), as_of, code)
         fresh = expires > time()
     combined = {**seed_rows, **live}
+    disclosures = seed.get("metric_disclosures", {}).get(code, {})
+    if code == "ARM" and isinstance(seed_records, list):
+        for row in seed_records:
+            if not isinstance(row, dict) or row.get("symbol") != code or not isinstance(row.get("period_end"), str):
+                continue
+            period = row["period_end"]
+            if period not in combined:
+                early = _arm_release_before_workbook(row, disclosures.get(period), as_of)
+                if early:
+                    combined[period] = early
     if combined:
         enough = len(combined) >= 8
-        disclosures = seed.get("metric_disclosures", {}).get(code, {})
         out["items"] = [
             _with_disclosures(combined[period], disclosures, as_of)
             for period in sorted(combined, reverse=True)[:_QUARTER_HISTORY]

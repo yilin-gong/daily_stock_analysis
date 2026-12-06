@@ -1,3 +1,14 @@
+import type { EarningsAnalystEstimate, EarningsExpectation, EarningsExpectationMetric, EarningsQuarter } from '../../api/stockEarnings';
+
+export function analystEstimateFor(quarter: EarningsQuarter, metric: EarningsExpectationMetric) {
+  return quarter.analystEstimates?.[metric] ?? quarter.expectations?.[metric];
+}
+
+export function matchesEarningsEstimate(estimate: EarningsAnalystEstimate, pair: EarningsExpectation) {
+  return estimate.estimate === pair.estimate && estimate.currency === pair.currency
+    && estimate.basis === pair.basis && estimate.sourceLabel === pair.sourceLabel && estimate.sourceUrl === pair.sourceUrl;
+}
+
 export function formatEarningsSurprisePercent(value: number | null, locale: string): string | null {
   if (value === null || !Number.isFinite(value)) return null;
 

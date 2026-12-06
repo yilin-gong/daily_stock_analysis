@@ -125,3 +125,44 @@ def test_saved_nvda_quarter_uses_the_original_story_only_after_its_publication()
     eps = EarningsExpectation.model_validate(selected["expectations"]["eps"])
     assert (eps.actual, eps.estimate, eps.outcome, eps.basis) == (2.68, 2.48, "beat", "adjusted")
     assert eps.source_url == press["source_url"] and selected["metrics"]["diluted_eps"] == 2.70
+
+
+def test_source_can_publish_an_estimate_without_a_comparable_actual(monkeypatch):
+    revenue = evidence("revenue", None, 27_120_000_000, basis="reported")
+    eps = evidence(actual=None, estimate=.76)
+    source_url = "https://www.sec.gov/Archives/example-quarter.htm"
+    quarter = {"period_end": END, "currency": "USD", "metrics": {"revenue": 25_707_000_000, "diluted_eps": .66},
+               "metric_filings": {"revenue": [{"accepted_at": AS_OF.isoformat(), "url": source_url}]}}
+    q, _ = resolve(monkeypatch, table=[revenue, eps], quarters=[quarter])
+    assert q[0]["analyst_estimates"]["eps"]["estimate"] == .76
+    assert "eps" not in q[0]["expectations"]
+    revenue_pair = EarningsExpectation.model_validate(q[0]["expectations"]["revenue"])
+    assert (revenue_pair.actual, revenue_pair.estimate, revenue_pair.outcome) == (25_707_000_000, 27_120_000_000, "miss")
+    assert revenue_pair.comparison_method == "company_vs_estimate" and revenue_pair.actual_source_url == source_url
+    assert revenue_pair.source_url == revenue["source_url"]
+    for change in ({"metrics": {}}, {"currency": "EUR"}, {"metric_filings": {}},
+                   {"metric_filings": {"revenue": [{"form": "424B4", "accepted_at": AS_OF.isoformat(), "url": source_url}]}},
+                   {"metric_filings": {"revenue": [{"accepted_at": (AS_OF + timedelta(seconds=1)).isoformat(),
+                                                    "url": source_url}]}}):
+        q, _ = resolve(monkeypatch, table=[revenue], quarters=[{**quarter, **change}])
+        assert q[0]["analyst_estimates"]["revenue"]["estimate"] == 27_120_000_000
+        assert not q[0]["expectations"]
+
+
+def test_revised_estimate_does_not_inherit_surprise_from_another_estimate(monkeypatch):
+    previous = evidence(known_by=(AS_OF - timedelta(seconds=1)).isoformat())
+    revised = evidence(actual=None, estimate=2.52)
+    q, _ = resolve(monkeypatch, table=[previous, revised], fallback=[previous])
+    assert q[0]["analyst_estimates"]["eps"]["estimate"] == 2.52 and not q[0]["expectations"]
+    q, _ = resolve(monkeypatch, table=[previous, revised], as_of=AS_OF - timedelta(microseconds=1))
+    assert q[0]["expectations"]["eps"]["estimate"] == q[0]["analyst_estimates"]["eps"]["estimate"] == 2.47
+    q, _ = resolve(monkeypatch, table=[evidence(estimate=None)])
+    assert not q[0]["analyst_estimates"] and q[0]["metrics"]["diluted_eps"] == 2.70
+
+
+def test_equal_forecasts_from_different_publications_do_not_share_eps_outcomes(monkeypatch):
+    forecast = evidence(actual=None)
+    for other in (evidence(source="Another analyst"), evidence(source_url="https://example.org/different-release")):
+        q, _ = resolve(monkeypatch, dated=[forecast], fallback=[other])
+        assert q[0]["analyst_estimates"]["eps"]["estimate"] == 2.47
+        assert "eps" not in q[0]["expectations"]

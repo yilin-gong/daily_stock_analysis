@@ -17322,6 +17322,19 @@
           "comparisons": {
             "$ref": "#/components/schemas/EarningsComparisons"
           },
+          "analyst_estimates": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/AnalystEstimate"
+            },
+            "propertyNames": {
+              "enum": [
+                "revenue",
+                "eps"
+              ]
+            },
+            "type": "object",
+            "title": "Analyst Estimates"
+          },
           "expectations": {
             "additionalProperties": {
               "$ref": "#/components/schemas/EarningsExpectation"
@@ -17612,13 +17625,39 @@
       },
       "EarningsExpectation": {
         "properties": {
-          "actual": {
-            "type": "number",
-            "title": "Actual"
-          },
           "estimate": {
             "type": "number",
             "title": "Estimate"
+          },
+          "basis": {
+            "type": "string",
+            "enum": [
+              "reported",
+              "adjusted",
+              "provider_comparable"
+            ],
+            "title": "Basis"
+          },
+          "currency": {
+            "type": "string",
+            "title": "Currency"
+          },
+          "source_label": {
+            "type": "string",
+            "title": "Source Label"
+          },
+          "source_url": {
+            "type": "string",
+            "title": "Source Url"
+          },
+          "known_by": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Known By"
+          },
+          "actual": {
+            "type": "number",
+            "title": "Actual"
           },
           "delta": {
             "type": "number",
@@ -17643,6 +17682,47 @@
               "met"
             ],
             "title": "Outcome"
+          },
+          "comparison_method": {
+            "type": "string",
+            "enum": [
+              "provider_pair",
+              "company_vs_estimate"
+            ],
+            "title": "Comparison Method",
+            "default": "provider_pair"
+          },
+          "actual_source_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Actual Source Url"
+          }
+        },
+        "type": "object",
+        "required": [
+          "estimate",
+          "basis",
+          "currency",
+          "source_label",
+          "source_url",
+          "known_by",
+          "actual",
+          "delta",
+          "outcome"
+        ],
+        "title": "EarningsExpectation"
+      },
+      "AnalystEstimate": {
+        "properties": {
+          "estimate": {
+            "type": "number",
+            "title": "Estimate"
           },
           "basis": {
             "type": "string",
@@ -17673,17 +17753,14 @@
         },
         "type": "object",
         "required": [
-          "actual",
           "estimate",
-          "delta",
-          "outcome",
           "basis",
           "currency",
           "source_label",
           "source_url",
           "known_by"
         ],
-        "title": "EarningsExpectation"
+        "title": "AnalystEstimate"
       }
     },
     "securitySchemes": {

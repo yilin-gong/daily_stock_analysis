@@ -1,4 +1,4 @@
-"""Attach point-in-time, same-source analyst comparisons to disclosed fiscal quarters."""
+"""Attach dated analyst estimates and comparable earnings outcomes to disclosed fiscal quarters."""
 
 from __future__ import annotations
 
@@ -29,7 +29,7 @@ def _articles_by_symbol() -> dict[str, list[dict]]:
     return dict(result)
 
 
-def _expectation(row: dict, *, symbol: str, cutoff: datetime, periods: set[str]) -> dict | None:
+def _estimate(row: dict, *, symbol: str, cutoff: datetime, periods: set[str]) -> dict | None:
     period, metric = row.get("period_end"), row.get("metric")
     if row.get("symbol") != symbol or period not in periods or metric not in _METRICS:
         return None
@@ -41,38 +41,83 @@ def _expectation(row: dict, *, symbol: str, cutoff: datetime, periods: set[str])
     if (basis not in _BASES or not isinstance(currency, str) or not re.fullmatch(r"[A-Z]{3}", currency)
             or not isinstance(label, str) or not label.strip() or not _public_url(url)):
         return None
-    actual, estimate = _number(row.get("actual")), _number(row.get("estimate"))
-    if actual is None or estimate is None:
+    estimate = _number(row.get("estimate"))
+    if estimate is None:
         return None
-    # Use the precision published by the source, including estimates for loss-making issuers.
-    consensus = Decimal(str(estimate))
+    return {"estimate": estimate, "basis": basis, "currency": currency,
+            "source_label": _SOURCE_NAMES.get(label.strip(), label.strip()), "source_url": url,
+            "known_by": known.isoformat()}
+
+
+def _comparison(actual, forecast, *, method="provider_pair", actual_source_url=None):
+    # Compare at the precision published by the source, including losses and zero estimates.
+    consensus = Decimal(str(forecast["estimate"]))
     diff = Decimal(str(actual)) - consensus
     delta = _number(float(diff))
     if delta is None:
         return None
     pct = _number(float(diff / abs(consensus) * 100)) if consensus else None
-    return {"actual": actual, "estimate": estimate, "delta": delta, "surprise_pct": pct,
+    return {**forecast, "actual": actual, "delta": delta, "surprise_pct": pct,
             "outcome": "beat" if diff > 0 else "miss" if diff < 0 else "met",
-            "basis": basis, "currency": currency, "source_label": _SOURCE_NAMES.get(label.strip(), label.strip()), "source_url": url,
-            "known_by": known.isoformat()}
+            "comparison_method": method, "actual_source_url": actual_source_url}
 
 
-def _add(rows, selected, *, symbol, cutoff, periods):
+def _signature(estimate):
+    return estimate["estimate"], estimate["currency"], estimate["basis"]
+
+
+def _add(rows, estimates, comparisons, *, symbol, cutoff, periods):
     grouped = defaultdict(list)
     for row in rows:
-        if not isinstance(row, dict):
-            continue
-        comparison = _expectation(row, symbol=symbol, cutoff=cutoff, periods=periods)
-        if comparison:
-            grouped[row["period_end"], row["metric"]].append(comparison)
+        if isinstance(row, dict):
+            forecast = _estimate(row, symbol=symbol, cutoff=cutoff, periods=periods)
+            if forecast:
+                grouped[row["period_end"], row["metric"]].append((forecast, _number(row.get("actual"))))
+
     for key, choices in grouped.items():
-        if key in selected:
+        # Keep the latest verified edition within each provider, respecting source priority.
+        choices.sort(key=lambda entry: entry[0]["known_by"], reverse=True)
+        if key not in estimates:
+            latest = [forecast for forecast, _ in choices if forecast["known_by"] == choices[0][0]["known_by"]]
+            if len({_signature(item) for item in latest}) != 1:
+                continue
+            estimates[key] = min(latest, key=lambda item: item["source_url"])
+        if key in comparisons:
             continue
-        # Multiple observations of the same vintage must agree on both fields and their basis.
-        most_recent = max(item["known_by"] for item in choices)
-        current = [item for item in choices if item["known_by"] == most_recent]
-        if len({(x["actual"], x["estimate"], x["currency"], x["basis"]) for x in current}) == 1:
-            selected[key] = min(current, key=lambda item: item["source_url"])
+        pairs = [(forecast, actual) for forecast, actual in choices
+                 if actual is not None and forecast["source_url"] == estimates[key]["source_url"]
+                 and forecast["source_label"] == estimates[key]["source_label"]
+                 and _signature(forecast) == _signature(estimates[key])]
+        if pairs:
+            latest_pairs = [entry for entry in pairs if entry[0]["known_by"] == pairs[0][0]["known_by"]]
+            if len({actual for _, actual in latest_pairs}) == 1:
+                forecast, actual = min(latest_pairs, key=lambda entry: entry[0]["source_url"])
+                result = _comparison(actual, forecast)
+                if result:
+                    comparisons[key] = result
+
+
+def _reported_revenue_comparison(quarter, forecast, cutoff):
+    # A company's diluted EPS and consensus per-share figure may use different share bases.
+    # Revenue has a common unit when both sources explicitly report in the same currency.
+    if forecast["basis"] != "reported" or forecast["currency"] != quarter.get("currency"):
+        return None
+    actual = _number((quarter.get("metrics") or {}).get("revenue"))
+    filings = (quarter.get("metric_filings") or {}).get("revenue") or []
+    if actual is None or not filings:
+        return None
+    evidence = []
+    for filing in filings:
+        # The prospectus adapter exposes rounded narrative revenue at its published precision.
+        if filing.get("form") == "424B4":
+            return None
+        stamp = _instant(filing.get("known_by") or filing.get("accepted_at") or filing.get("published_at"))
+        if not stamp or stamp > cutoff or not _public_url(filing.get("url")):
+            return None
+        evidence.append((stamp, filing["url"]))
+    latest, url = max(evidence)
+    return _comparison(actual, {**forecast, "known_by": max(latest, _instant(forecast["known_by"])).isoformat()},
+                       method="company_vs_estimate", actual_source_url=url)
 
 
 def _history_table(symbol, **kwargs):
@@ -103,6 +148,7 @@ def add_earnings_expectations(history, *, symbol, as_of, db_manager=None, live=F
         return history
     periods = {q["period_end"] for q in quarters}
     recent = set(sorted(periods, reverse=True)[:4])
+    estimates = {}
     selected = {}
     potential = set()
     params = {"as_of": cutoff, "db_manager": db_manager, "quarters": quarters, "live": live}
@@ -117,11 +163,20 @@ def add_earnings_expectations(history, *, symbol, as_of, db_manager=None, live=F
             params["exclude_periods"] = covered
         try:
             rows, pending_periods = reader(symbol, **params)
-            _add(rows, selected, symbol=symbol, cutoff=datetime.now(timezone.utc) if live else cutoff, periods=periods)
+            _add(rows, estimates, selected, symbol=symbol, cutoff=datetime.now(timezone.utc) if live else cutoff, periods=periods)
             potential.update((period, metric) for period in recent & pending_periods for metric in metrics)
         except Exception as exc:
             logger.warning("Historical consensus %s unavailable for %s (%s)", reader.__name__, symbol, type(exc).__name__)
+    result = []
+    comparison_cutoff = datetime.now(timezone.utc) if live else cutoff
+    for quarter in quarters:
+        end = quarter["period_end"]
+        forecasts = {metric: estimates[end, metric] for metric in ("revenue", "eps") if (end, metric) in estimates}
+        if "revenue" in forecasts and (end, "revenue") not in selected:
+            comparison = _reported_revenue_comparison(quarter, forecasts["revenue"], comparison_cutoff)
+            if comparison:
+                selected[end, "revenue"] = comparison
+        outcomes = {metric: selected[end, metric] for metric in ("revenue", "eps") if (end, metric) in selected}
+        result.append({**quarter, "analyst_estimates": forecasts, "expectations": outcomes})
     pending = live and bool(potential.difference(selected))
-    return {**history, "expectations_pending": pending, "quarters": [{**q, "expectations": {
-        metric: selected[q["period_end"], metric] for metric in ("revenue", "eps")
-        if (q["period_end"], metric) in selected}} for q in quarters]}
+    return {**history, "expectations_pending": pending, "quarters": result}

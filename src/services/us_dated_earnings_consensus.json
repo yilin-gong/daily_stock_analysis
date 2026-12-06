@@ -349,5 +349,31 @@
     "actual": 4815000000,
     "estimate": 4836000000,
     "basis": "reported"
+  },
+  {
+    "symbol": "TSLA",
+    "period_end": "2024-12-31",
+    "report_date": "2025-01-29",
+    "known_by": "2025-01-30T03:01:14Z",
+    "currency": "USD",
+    "source": "Reuters / LSEG",
+    "source_url": "https://www.investing.com/news/economy-news/teslas-fourthquarter-profit-margin-misses-estimates-3838079",
+    "metric": "revenue",
+    "actual": 25710000000,
+    "estimate": 27270000000,
+    "basis": "reported"
+  },
+  {
+    "symbol": "TSLA",
+    "period_end": "2024-12-31",
+    "report_date": "2025-01-29",
+    "known_by": "2025-01-30T03:01:14Z",
+    "currency": "USD",
+    "source": "Reuters / LSEG",
+    "source_url": "https://www.investing.com/news/economy-news/teslas-fourthquarter-profit-margin-misses-estimates-3838079",
+    "metric": "eps",
+    "actual": 0.73,
+    "estimate": 0.76,
+    "basis": "adjusted"
   }
 ]
