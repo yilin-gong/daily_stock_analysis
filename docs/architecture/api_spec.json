@@ -3646,6 +3646,18 @@
               ],
               "title": "Report Id"
             }
+          },
+          {
+            "name": "include_forward",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "description": "获取实时视图中的未来财季分析师预估",
+              "default": false,
+              "title": "Include Forward"
+            },
+            "description": "获取实时视图中的未来财季分析师预估"
           }
         ],
         "responses": {
@@ -17206,6 +17218,18 @@
             "title": "Expectations Pending",
             "default": false
           },
+          "forward_estimates": {
+            "items": {
+              "$ref": "#/components/schemas/ForwardEarningsQuarter"
+            },
+            "type": "array",
+            "title": "Forward Estimates"
+          },
+          "forward_estimates_pending": {
+            "type": "boolean",
+            "title": "Forward Estimates Pending",
+            "default": false
+          },
           "recent_announcements": {
             "items": {
               "$ref": "#/components/schemas/StockFiling"
@@ -17687,6 +17711,18 @@
             "format": "date-time",
             "title": "Known By"
           },
+          "analyst_count": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Analyst Count"
+          },
           "actual": {
             "type": "number",
             "title": "Actual"
@@ -17781,6 +17817,18 @@
             "type": "string",
             "format": "date-time",
             "title": "Known By"
+          },
+          "analyst_count": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Analyst Count"
           }
         },
         "type": "object",
@@ -17955,6 +18003,200 @@
           "known_by"
         ],
         "title": "IssuerGuidanceNote"
+      },
+      "ForwardEarningsQuarter": {
+        "properties": {
+          "period_end": {
+            "type": "string",
+            "format": "date",
+            "title": "Period End"
+          },
+          "period_end_basis": {
+            "type": "string",
+            "enum": [
+              "verified",
+              "provider"
+            ],
+            "title": "Period End Basis"
+          },
+          "fiscal_year": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fiscal Year"
+          },
+          "fiscal_quarter": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 4.0,
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fiscal Quarter"
+          },
+          "expected_report_date": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expected Report Date"
+          },
+          "estimates": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/ForwardAnalystEstimate"
+            },
+            "propertyNames": {
+              "enum": [
+                "revenue",
+                "eps"
+              ]
+            },
+            "type": "object",
+            "title": "Estimates"
+          }
+        },
+        "type": "object",
+        "required": [
+          "period_end",
+          "period_end_basis",
+          "estimates"
+        ],
+        "title": "ForwardEarningsQuarter"
+      },
+      "EarningsEstimateRevisions": {
+        "properties": {
+          "up": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Up"
+          },
+          "down": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Down"
+          }
+        },
+        "type": "object",
+        "title": "EarningsEstimateRevisions"
+      },
+      "ForwardAnalystEstimate": {
+        "properties": {
+          "estimate": {
+            "type": "number",
+            "title": "Estimate"
+          },
+          "basis": {
+            "type": "string",
+            "enum": [
+              "reported",
+              "adjusted",
+              "provider_comparable"
+            ],
+            "title": "Basis"
+          },
+          "currency": {
+            "type": "string",
+            "title": "Currency"
+          },
+          "source_label": {
+            "type": "string",
+            "title": "Source Label"
+          },
+          "source_url": {
+            "type": "string",
+            "title": "Source Url"
+          },
+          "known_by": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Known By"
+          },
+          "analyst_count": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Analyst Count"
+          },
+          "estimate_low": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Estimate Low"
+          },
+          "estimate_high": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Estimate High"
+          },
+          "revision_counts": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/EarningsEstimateRevisions"
+            },
+            "propertyNames": {
+              "enum": [
+                "7",
+                "30"
+              ]
+            },
+            "type": "object",
+            "title": "Revision Counts"
+          }
+        },
+        "type": "object",
+        "required": [
+          "estimate",
+          "basis",
+          "currency",
+          "source_label",
+          "source_url",
+          "known_by"
+        ],
+        "title": "ForwardAnalystEstimate"
       }
     },
     "securitySchemes": {

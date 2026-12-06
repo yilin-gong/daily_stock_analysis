@@ -51,12 +51,16 @@ def stock_view(monkeypatch):
                     "actual_source_url": quarter["filing"]["url"]}
         return {**history, "quarters": [{**quarter, "issuer_guidance": {"revenue": forecast}}]}
 
-    def expectations(history, *, symbol, as_of, db_manager, live):
+    def expectations(history, *, symbol, as_of, db_manager, live, include_forward=False, config=None):
         assert seen[-2:] == [("history", symbol, as_of), ("guidance", as_of)]
         assert live == (as_of.year != 2025)
         consensus = {"basis": "reported", "currency": "USD", "source_label": "Analysts", "estimate": 980,
                      "source_url": "https://example.org/revenue", "known_by": "2025-11-05T21:00:00Z"}
-        return {**history, "expectations_pending": live, "quarters": [{**history["quarters"][0], "analyst_estimates": {"revenue": consensus},
+        forward = [{"period_end": "2026-12-31", "period_end_basis": "provider", "estimates": {
+            "revenue": {**consensus, "analyst_count": 15, "estimate_low": 930, "estimate_high": 1010},
+        }}] if include_forward else []
+        return {**history, "forward_estimates": forward, "expectations_pending": live,
+                "quarters": [{**history["quarters"][0], "analyst_estimates": {"revenue": consensus},
             "expectations": {"eps": {
             "actual": 2, "estimate": 1.8, "delta": .2, "surprise_pct": 100 / 9, "outcome": "beat",
             "basis": "adjusted", "currency": "USD", "source_label": "Consensus provider",
@@ -81,6 +85,7 @@ def test_views_resolve_financial_period_and_capture_time_before_loading_call(sto
     assert quarter["issuer_guidance"]["revenue"]["outcome"] == "within"
     assert "revenue" not in quarter["expectations"]
     assert live.json()["expectations_pending"] is True
+    assert live.json()["forward_estimates"] == []
     assert [item[0] for item in seen] == ["history", "guidance"]
 
     cutoff = datetime(2025, 11, 7, 15, 12, tzinfo=timezone.utc)
@@ -97,6 +102,16 @@ def test_views_resolve_financial_period_and_capture_time_before_loading_call(sto
 
     wrong = client.get(path + "call", params={"period_end": "2025-10-31", "report_id": 8})
     assert wrong.json()["reason"] == "quarter_unavailable" and seen[-1][0] == "history"
+
+
+def test_stock_forecast_is_opt_in_and_ignores_opt_in_on_a_saved_report(stock_view):
+    client, _, _ = stock_view
+    url = "/api/v1/stocks/BRK-B/earnings-history"
+    body = client.get(url, params={"include_forward": True}).json()
+    estimate = body["forward_estimates"][0]["estimates"]["revenue"]
+    assert (estimate["analyst_count"], estimate["estimate_low"], estimate["estimate_high"]) == (15, 930, 1010)
+    saved = client.get(url, params={"include_forward": True, "report_id": 8}).json()
+    assert saved["forward_estimates"] == []
 
 
 def test_unknown_or_unverifiable_saved_report_never_falls_back_to_current_results(stock_view):

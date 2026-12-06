@@ -139,4 +139,32 @@ describe('Earnings history scope in the drawer', () => {
     expect(historyClient).toHaveBeenCalledExactlyOnceWith('NVDA', null, expect.any(AbortSignal));
     expect(screen.queryByRole('group', { name: '财报数据范围' })).not.toBeInTheDocument();
   });
+
+  it('never shows forward estimates at the archived cutoff and aborts a live forecast on return', async () => {
+    const forecast = {
+      periodEnd: '2026-12-31', estimates: { revenue: { estimate: 50e9, basis: 'reported' as const, currency: 'USD',
+        sourceLabel: 'Verified provider', sourceUrl: 'https://finance.yahoo.com/quote/NVDA/analysis/', knownBy: LATEST_CUTOFF } },
+    };
+    let resolveForecast!: (data: StockEarningsHistory) => void;
+    historyClient.mockImplementation(async (_symbol, id, _signal, options) => options?.includeForward
+      ? new Promise((resolve) => { resolveForecast = resolve; }) : { ...history(id === null), forwardEstimates: [forecast] });
+    openSavedReport();
+    await showQuarter(REPORT_QUARTER);
+    fireEvent.click(screen.getByRole('radio', { name: '分析师预期 vs 实际' }));
+    expect(screen.queryByTestId('stock-earnings-forward-estimates')).not.toBeInTheDocument();
+    expect(historyClient).toHaveBeenCalledExactlyOnceWith('NVDA', REPORT_ID, expect.any(AbortSignal));
+
+    chooseScope(true);
+    await showQuarter(LATEST_QUARTER);
+    fireEvent.click(screen.getByRole('radio', { name: '分析师预期 vs 实际' }));
+    const forecastRequest = historyClient.mock.calls.find(([, , , options]) => options?.includeForward);
+    expect(forecastRequest?.[1]).toBeNull();
+    expect(screen.getByTestId('stock-earnings-forward-estimates')).toHaveTextContent('正在核对未来财季预估');
+    chooseScope(false);
+    expect(forecastRequest?.[2].aborted).toBe(true);
+    await act(async () => resolveForecast({ ...history(true), forwardEstimates: [forecast] }));
+    await showQuarter(REPORT_QUARTER);
+    expect(screen.queryByTestId('stock-earnings-forward-estimates')).not.toBeInTheDocument();
+    expect(screen.queryByText('Verified provider')).not.toBeInTheDocument();
+  });
 });

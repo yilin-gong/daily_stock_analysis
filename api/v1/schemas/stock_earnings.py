@@ -42,6 +42,7 @@ class AnalystEstimate(BaseModel):
     source_label: str
     source_url: str
     known_by: AwareDatetime
+    analyst_count: int | None = Field(default=None, ge=0)
 
 
 class EarningsExpectation(AnalystEstimate):
@@ -51,6 +52,26 @@ class EarningsExpectation(AnalystEstimate):
     outcome: Literal["beat", "miss", "met"]
     comparison_method: Literal["provider_pair", "company_vs_estimate"] = "provider_pair"
     actual_source_url: str | None = None
+
+
+class EarningsEstimateRevisions(BaseModel):
+    up: int | None = Field(default=None, ge=0)
+    down: int | None = Field(default=None, ge=0)
+
+
+class ForwardAnalystEstimate(AnalystEstimate):
+    estimate_low: FiniteFloat | None = None
+    estimate_high: FiniteFloat | None = None
+    revision_counts: dict[Literal["7", "30"], EarningsEstimateRevisions] = Field(default_factory=dict)
+
+
+class ForwardEarningsQuarter(BaseModel):
+    period_end: date
+    period_end_basis: Literal["verified", "provider"]
+    fiscal_year: int | None = None
+    fiscal_quarter: int | None = Field(default=None, ge=1, le=4)
+    expected_report_date: date | None = None
+    estimates: dict[Literal["revenue", "eps"], ForwardAnalystEstimate]
 
 
 class IssuerGuidance(BaseModel):
@@ -115,6 +136,8 @@ class EarningsHistoryResponse(EarningsView):
     source_quality: str | None = None
     source_fetched_at: AwareDatetime | None = None
     expectations_pending: bool = False
+    forward_estimates: list[ForwardEarningsQuarter] = Field(default_factory=list)
+    forward_estimates_pending: bool = False
     recent_announcements: list[StockFiling] = Field(default_factory=list)
     newer_periodic_filing: StockFiling | None = None
 

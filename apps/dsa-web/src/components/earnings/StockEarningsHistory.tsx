@@ -2,8 +2,8 @@ import { useCallback, useEffect, useId, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { ChevronDown, ExternalLink, FileChartColumn } from 'lucide-react';
 import {
-  EARNINGS_EXPECTATION_METRICS, EARNINGS_METRICS, isPreliminaryEarningsFiling, isSecEarningsExhibit, stockEarningsApi,
-  type EarningsComparison, type EarningsFiling, type EarningsMetric,
+  EARNINGS_EXPECTATION_METRICS, EARNINGS_METRICS, EARNINGS_REVISION_WINDOWS, isPreliminaryEarningsFiling, isSecEarningsExhibit, stockEarningsApi,
+  type EarningsComparison, type EarningsFiling, type EarningsForwardEstimate, type EarningsForwardQuarter, type EarningsMetric,
   type EarningsQuarter, type StockEarningsCall, type StockEarningsHistory, type StockEarningsScope,
 } from '../../api/stockEarnings';
 import { useUiLanguage } from '../../contexts/UiLanguageContext';
@@ -11,6 +11,7 @@ import type { ReportLanguage } from '../../types/analysis';
 import { easternSessionDate, hourTimestamp, sessionTimestamp } from '../../utils/stockTechnicalTime';
 import { Button, Drawer } from '../common';
 import { getUsQuoteKey } from '../watchlist/watchlistRowState';
+import { ForwardEarningsEstimates } from './ForwardEarningsEstimates';
 import { QuarterlyEarningsTrend } from './QuarterlyEarningsTrend';
 import { EXPECTATION_TEXT } from './quarterlyExpectationText';
 import { disclosureUrl, reportedMetricSources, safeSource } from './stockEarningsSources';
@@ -25,6 +26,8 @@ const RECHECK_MS = [2_000, 8_000, 15_000];
 const pendingHistory = (data: StockEarningsHistory) => data.status === 'pending' || data.reason === 'source_pending';
 const recheckHistory = (data: StockEarningsHistory) => pendingHistory(data) || (data.reportId === null && data.expectationsPending === true);
 const pendingCall = (data: StockEarningsCall) => data.status === 'pending';
+const pendingForward = (data: StockEarningsHistory) => data.forwardEstimatesPending === true;
+const pendingAnalystEvidence = (data: StockEarningsHistory) => pendingForward(data) || data.expectationsPending === true;
 
 function scopeMatches(data: StockEarningsScope, { stockCode, reportId, reportCutoff }: Scope): boolean {
   const requested = getUsQuoteKey(stockCode);
@@ -119,6 +122,52 @@ function visibleQuarters(history: StockEarningsHistory, report: boolean) {
   });
 }
 
+function visibleForwardQuarters(data: StockEarningsHistory, reportedPeriodEnd: string): EarningsForwardQuarter[] {
+  const asOf = hourTimestamp(data.asOf);
+  if (!Number.isFinite(asOf) || !Array.isArray(data.forwardEstimates)) return [];
+  const latestReported = visibleQuarters(data, false)[0]?.periodEnd ?? '';
+  const lastReported = reportedPeriodEnd > latestReported ? reportedPeriodEnd : latestReported;
+  const sessionDate = easternSessionDate(asOf);
+  const seen = new Set<string>();
+  return data.forwardEstimates.filter((quarter) => quarter && validDate(quarter.periodEnd) && quarter.periodEnd > lastReported)
+    .sort((left, right) => left.periodEnd.localeCompare(right.periodEnd)).flatMap((quarter) => {
+      if (seen.has(quarter.periodEnd)) return [];
+      // A provider can report a month-end for the issuer's week-ending fiscal quarter.
+      if (quarter.periodEndBasis !== 'verified' && sessionTimestamp(quarter.periodEnd) - sessionTimestamp(lastReported) <= 7 * 86_400_000) return [];
+      const estimates: EarningsForwardQuarter['estimates'] = {};
+      for (const metric of EARNINGS_EXPECTATION_METRICS) {
+        const estimate = quarter.estimates?.[metric];
+        const sourceUrl = safeSource(estimate?.sourceUrl);
+        if (!estimate || !sourceUrl || !finite(estimate.estimate) || typeof estimate.sourceLabel !== 'string' || !estimate.sourceLabel.trim()
+          || !/^[A-Z]{3}$/.test(estimate.currency) || !['reported', 'adjusted', 'provider_comparable'].includes(estimate.basis)
+          || !(hourTimestamp(estimate.knownBy) <= asOf)) continue;
+        const { analystCount: count, estimateLow, estimateHigh } = estimate;
+        const validRange = finite(estimateLow) && finite(estimateHigh) && estimateLow <= estimate.estimate && estimate.estimate <= estimateHigh;
+        const revisionCounts: NonNullable<EarningsForwardEstimate['revisionCounts']> = {};
+        if (metric === 'eps') for (const window of EARNINGS_REVISION_WINDOWS) {
+          const values = estimate.revisionCounts?.[window];
+          if (values && Number.isSafeInteger(values.up) && values.up >= 0 && Number.isSafeInteger(values.down) && values.down >= 0) {
+            revisionCounts[window] = values;
+          }
+        }
+        estimates[metric] = {
+          ...estimate, sourceUrl, analystCount: finite(count) && Number.isSafeInteger(count) && count > 0 ? count : null,
+          estimateLow: validRange ? estimateLow : null, estimateHigh: validRange ? estimateHigh : null, revisionCounts,
+        };
+      }
+      if (!Object.keys(estimates).length) return [];
+      seen.add(quarter.periodEnd);
+      const { expectedReportDate, fiscalYear, fiscalQuarter } = quarter;
+      return [{
+        ...quarter, estimates,
+        expectedReportDate: expectedReportDate && validDate(expectedReportDate) && expectedReportDate > quarter.periodEnd
+          && expectedReportDate >= sessionDate ? expectedReportDate : null,
+        fiscalYear: finite(fiscalYear) && Number.isInteger(fiscalYear) && fiscalYear >= 1900 && fiscalYear <= 2200 ? fiscalYear : null,
+        fiscalQuarter: finite(fiscalQuarter) && Number.isInteger(fiscalQuarter) && fiscalQuarter >= 1 && fiscalQuarter <= 4 ? fiscalQuarter : null,
+      }];
+    }).slice(0, 2);
+}
+
 function useEarningsResource<T>(load: (signal: AbortSignal) => Promise<T>, pending: (data: T) => boolean) {
   const [attempt, setAttempt] = useState(0);
   const [response, setResponse] = useState<{ attempt: number; data: T | null } | null>(null);
@@ -153,6 +202,25 @@ function useEarningsResource<T>(load: (signal: AbortSignal) => Promise<T>, pendi
     };
   }, [attempt, load, pending]);
   return { response: response?.attempt === attempt ? response : null, retry: () => setAttempt((value) => value + 1) };
+}
+
+function LiveForwardEarnings({ stockCode, reportedPeriodEnd, language, onHistory }: {
+  stockCode: string; reportedPeriodEnd: string; language: ReportLanguage; onHistory: (quarters: EarningsQuarter[]) => void;
+}) {
+  const load = useCallback(async (signal: AbortSignal) => {
+    const data = await stockEarningsApi.getHistory(stockCode, null, signal, { includeForward: true });
+    if (!scopeMatches(data, { stockCode }) || !Array.isArray(data.quarters)) throw new Error('Mismatched forecast response');
+    return data;
+  }, [stockCode]);
+  const { response, retry } = useEarningsResource(load, pendingAnalystEvidence);
+  const data = response?.data;
+  useEffect(() => {
+    if (data) onHistory(visibleQuarters(data, false));
+  }, [data, onHistory]);
+  const error = Boolean(response && !data);
+  const pending = !response || Boolean(data && pendingForward(data));
+  return <ForwardEarningsEstimates language={language} quarters={data ? visibleForwardQuarters(data, reportedPeriodEnd) : []}
+    pending={pending} error={error} retry={error || (response && pending) ? retry : undefined} />;
 }
 
 function DateValue({ day }: { day: string | null | undefined }) {
@@ -502,6 +570,7 @@ function EarningsContent({ scope, copy, language }: { scope: Scope; copy: Copy; 
   const { stockCode, reportId, reportCutoff } = scope;
   const [selected, setSelected] = useState('');
   const [callQuarter, setCallQuarter] = useState<string | null>(null);
+  const [analystEvidence, setAnalystEvidence] = useState<EarningsQuarter[]>([]);
   const callId = useId();
   const load = useCallback(async (signal: AbortSignal) => {
     const data = await stockEarningsApi.getHistory(stockCode, reportId ?? null, signal);
@@ -521,6 +590,14 @@ function EarningsContent({ scope, copy, language }: { scope: Scope; copy: Copy; 
   const announcements = <RecentAnnouncements data={data} historical={historical} copy={copy} />;
   const newerFiling = <NewerPeriodicFiling data={data} historical={historical} copy={copy} />;
   const quarters = visibleQuarters(data, historical);
+  const evidenceByEnd = new Map(analystEvidence.map((item) => [item.periodEnd, item]));
+  const chartQuarters = !historical && evidenceByEnd.size ? quarters.map((item) => {
+    const evidence = evidenceByEnd.get(item.periodEnd);
+    if (!evidence || evidence.periodStart !== item.periodStart || evidence.fiscalYear !== item.fiscalYear
+      || evidence.fiscalQuarter !== item.fiscalQuarter) return item;
+    return { ...item, analystEstimates: { ...evidence.analystEstimates, ...item.analystEstimates },
+      expectations: { ...evidence.expectations, ...item.expectations } };
+  }) : quarters;
   const quarter = quarters.find((entry) => entry.periodEnd === selected) ?? quarters[0];
   if (!quarter) {
     const issuerUrl = data.reason === 'no_standalone_issuer_quarters' ? safeSource(data.issuerUrl) : null;
@@ -588,8 +665,10 @@ function EarningsContent({ scope, copy, language }: { scope: Scope; copy: Copy; 
         {preliminary ? (quarter.filing.sourceLabel ? ` · ${quarter.filing.sourceLabel}` : '') : (quarter.filing.form ? ` · ${quarter.filing.form}` : '')}
       </SourceLink> : null}
     </div>
-    <QuarterlyEarningsTrend quarters={quarters} selectedPeriodEnd={quarter.periodEnd} onSelectQuarter={changeQuarter} language={language}
+    <QuarterlyEarningsTrend quarters={chartQuarters} selectedPeriodEnd={quarter.periodEnd} onSelectQuarter={changeQuarter} language={language}
       estimatesPending={!historical && data.expectationsPending === true}
+      forwardEstimates={historical ? undefined : <LiveForwardEarnings stockCode={stockCode} reportedPeriodEnd={quarters[0].periodEnd}
+        language={language} onHistory={setAnalystEvidence} />}
       renderCompanyReadout={(inspected, metric, id, previous) => <CompanyChartReadout id={id} quarter={inspected} previous={previous}
         metric={metric} language={language} isNebius={isNebius} />} />
     {announcements}

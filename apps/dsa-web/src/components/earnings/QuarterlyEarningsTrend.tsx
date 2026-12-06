@@ -48,6 +48,7 @@ interface QuarterlyEarningsTrendProps {
   onSelectQuarter: (periodEnd: string) => void;
   language: ReportLanguage;
   estimatesPending?: boolean;
+  forwardEstimates?: ReactNode;
   renderCompanyReadout?: (quarter: EarningsQuarter, metric: EarningsMetric, id: string, previous?: EarningsQuarter) => ReactNode;
 }
 
@@ -140,7 +141,7 @@ function QuarterGuidanceRange({ quote, scale, independentLabel }: {
   </QuarterPlotFrame>;
 }
 
-export function QuarterlyEarningsTrend({ quarters, selectedPeriodEnd, onSelectQuarter, language, estimatesPending, renderCompanyReadout }: QuarterlyEarningsTrendProps) {
+export function QuarterlyEarningsTrend({ quarters, selectedPeriodEnd, onSelectQuarter, language, estimatesPending, forwardEstimates, renderCompanyReadout }: QuarterlyEarningsTrendProps) {
   const chartId = useId();
   const [metric, setMetric] = useState<TrendMetric>('revenue');
   const [mode, setMode] = useState<ComparisonMode>('reported');
@@ -415,6 +416,7 @@ export function QuarterlyEarningsTrend({ quarters, selectedPeriodEnd, onSelectQu
             </p> : null}
             {renderCompanyReadout?.(inspected, metric, `${detailId}-company`, adjacent)}
           </div>}
+      {mode === 'analysts' ? forwardEstimates : null}
     </section>
   );
 }

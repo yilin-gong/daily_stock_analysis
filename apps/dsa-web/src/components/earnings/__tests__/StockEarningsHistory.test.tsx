@@ -80,29 +80,133 @@ describe('Stock earnings history', () => {
   it('refreshes live estimates in place and stops once the lookup completes', async () => {
     vi.useFakeTimers();
     try {
-      historyClient.mockResolvedValueOnce(current({ expectationsPending: true }))
-        .mockResolvedValueOnce(current({ expectationsPending: false }));
+      let historyReads = 0;
+      let forecastReads = 0;
+      historyClient.mockImplementation(async (_symbol, _id, _signal, options) => options?.includeForward
+        ? current({ forwardEstimates: [], forwardEstimatesPending: forecastReads++ === 0 })
+        : current({ expectationsPending: historyReads++ === 0 }));
       open();
       await act(async () => {});
       expect(screen.queryByText('正在获取分析师预期，图表会自动更新。')).not.toBeInTheDocument();
       fireEvent.click(screen.getByRole('radio', { name: '分析师预期 vs 实际' }));
       expect(screen.getByText('正在获取分析师预期，图表会自动更新。')).toBeVisible();
+      await act(async () => {});
+      expect(screen.getByText('正在核对未来财季预估。')).toBeVisible();
       const quarter = screen.getByLabelText('财季');
       const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden');
       try {
         await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
-        expect(historyClient).toHaveBeenCalledTimes(1);
+        expect(historyReads).toBe(1);
+        expect(forecastReads).toBe(1);
       } finally {
         visibility.mockRestore();
       }
       await act(async () => { document.dispatchEvent(new Event('visibilitychange')); });
       expect(screen.getByLabelText('财季')).toBe(quarter);
       expect(screen.queryByText('正在获取分析师预期，图表会自动更新。')).toBeNull();
+      expect(screen.queryByText('正在核对未来财季预估。')).toBeNull();
       await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
-      expect(historyClient).toHaveBeenCalledTimes(2);
+      expect(historyReads).toBe(2);
+      expect(forecastReads).toBe(2);
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('loads two independently sourced upcoming quarters only upon entering the live analyst view', async () => {
+    const revenueSource = 'https://finance.yahoo.com/quote/NVDA/analysis/';
+    const epsSource = 'https://www.alphavantage.co/documentation/#earnings-estimates';
+    const estimate = { estimate: 12e9, basis: 'provider_comparable' as const, currency: 'USD',
+      sourceLabel: 'Yahoo Finance', sourceUrl: revenueSource, knownBy: CLOCK, analystCount: 17,
+      estimateLow: 11e9, estimateHigh: 13e9, revisionCounts: { '7': { up: 99, down: 99 } } };
+    historyClient.mockImplementation(async (_symbol, _id, _signal, options) => options?.includeForward ? current({ forwardEstimates: [
+      { periodEnd: '2027-06-30', estimates: { revenue: estimate } },
+      { periodEnd: '2027-03-31', periodEndBasis: 'provider', estimates: {
+        revenue: { ...estimate, estimate: 14e9, analystCount: null },
+        eps: { ...estimate, estimate: 0.71, knownBy: '2026-12-05T18:00:01Z' },
+      } },
+      { periodEnd: '2026-12-31', periodEndBasis: 'verified', fiscalYear: 2027, fiscalQuarter: 4, expectedReportDate: '2027-02-28', estimates: {
+        revenue: estimate,
+        eps: { ...estimate, estimate: 0, basis: 'adjusted', sourceLabel: 'Alpha Vantage', sourceUrl: epsSource, analystCount: 14,
+          estimateLow: -0.25, estimateHigh: 0.25, revisionCounts: { '7': { up: 0, down: 2 }, '30': { up: -1, down: 3 } } },
+      } },
+      { periodEnd: '2026-09-30', estimates: { revenue: estimate } },
+      { periodEnd: '2026-11-30', estimates: { revenue: { ...estimate, sourceUrl: 'http://finance.yahoo.com/' } } },
+    ] }) : current());
+    open();
+    expect(await screen.findByLabelText('财季')).toHaveValue(FIRST);
+    expect(historyClient).toHaveBeenCalledExactlyOnceWith('NVDA', null, expect.any(AbortSignal));
+    const plot = screen.getByTestId('quarterly-trend-plot');
+    expect(screen.queryByTestId('stock-earnings-forward-estimates')).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('radio', { name: '分析师预期 vs 实际' }));
+    const future = await screen.findByTestId('stock-earnings-forward-estimates');
+    await within(future).findByRole('link', { name: 'Alpha Vantage' });
+    expect(historyClient).toHaveBeenLastCalledWith('NVDA', null, expect.any(AbortSignal), { includeForward: true });
+    const rows = [...future.querySelectorAll<HTMLElement>('[data-forward-quarter]')];
+    expect(rows.map((row) => row.dataset.forwardQuarter)).toEqual(['2026-12-31', '2027-03-31']);
+    const [first, next] = rows.map((row) => within(row));
+    expect(first.getByRole('link', { name: 'Yahoo Finance' })).toHaveAttribute('href', revenueSource);
+    expect(first.getByRole('link', { name: 'Alpha Vantage' })).toHaveAttribute('href', epsSource);
+    expect(first.getByText('17 位分析师')).toBeVisible();
+    expect(first.getByText('14 位分析师')).toBeVisible();
+    expect(first.getByText('US$0.00')).toBeVisible();
+    expect(rows[0].querySelectorAll('[data-estimate-range]')).toHaveLength(2);
+    expect(rows[0].querySelector('[data-revision-window="7"]')).toHaveTextContent('7 天内上调 0、下调 2');
+    expect(rows[0].querySelectorAll('[data-revision-window]')).toHaveLength(1);
+    expect(first.getByText(/预计披露日/).querySelector('time')).toHaveAttribute('datetime', '2027-02-28');
+    expect(first.getAllByText(/核实于/)[0].querySelector('time')).toHaveAttribute('datetime', CLOCK);
+    expect(next.getByText(/数据源标注的期末/)).toBeVisible();
+    expect(next.getByText('暂无预期')).toBeVisible();
+    expect(next.queryByText(/位分析师/)).not.toBeInTheDocument();
+    expect(rows[1].querySelector('[data-estimate-range]')).not.toBeInTheDocument();
+    expect(future.querySelector('[data-earnings-series], [data-chart-outcome]')).not.toBeInTheDocument();
+    expect(plot.querySelector('[data-quarter="2026-12-31"]')).not.toBeInTheDocument();
+  });
+
+  it('keeps history visible when the forecast fails and retries the forecast independently', async () => {
+    let forecastReads = 0;
+    historyClient.mockImplementation(async (_symbol, _id, _signal, options) => {
+      if (!options?.includeForward) return current();
+      forecastReads++;
+      if (forecastReads === 1) throw new Error('Forecast request unavailable');
+      return current({ forwardEstimates: [] });
+    });
+    open();
+    fireEvent.click(await screen.findByRole('radio', { name: '分析师预期 vs 实际' }));
+    const future = within(screen.getByTestId('stock-earnings-forward-estimates'));
+    expect(await future.findByRole('alert')).toHaveTextContent('暂无法读取未来财季预估');
+    expect(screen.getByLabelText('财季')).toHaveValue(FIRST);
+    fireEvent.click(future.getByRole('button', { name: '重试' }));
+    expect(await future.findByText('暂无可核实的未来财季分析师预估。')).toBeVisible();
+    expect(historyClient.mock.calls.filter(([, , , options]) => !options?.includeForward)).toHaveLength(1);
+    expect(forecastReads).toBe(2);
+  });
+
+  it('fills live analyst comparisons from the opt-in response without replacing company results', async () => {
+    const reference = 'https://finnhub.io/docs/api/earnings-surprises';
+    const estimate = { estimate: 8e9, basis: 'provider_comparable' as const, currency: 'USD',
+      sourceLabel: 'Finnhub', sourceUrl: reference, knownBy: CLOCK };
+    historyClient.mockImplementation(async (_symbol, _id, _signal, options) => options?.includeForward ? current({
+      forwardEstimates: [], quarters: [
+        { ...first, metrics: { ...first.metrics, revenue: 123e9 }, analystEstimates: { revenue: estimate },
+          expectations: { revenue: { ...estimate, actual: 9e9, delta: 1e9, surprisePct: 12.5, outcome: 'beat' } } },
+        { ...second, fiscalQuarter: 1, analystEstimates: { revenue: { ...estimate, sourceLabel: 'Wrong fiscal period' } } },
+      ],
+    }) : current());
+    open();
+    await screen.findByLabelText('财季');
+    const plot = screen.getByTestId('quarterly-trend-plot');
+    expect(plot.querySelector(`[data-quarter="${FIRST}"] [data-earnings-series="actual"]`)).toHaveAttribute('data-value', '10000000000');
+    fireEvent.click(screen.getByRole('radio', { name: '分析师预期 vs 实际' }));
+    expect(await screen.findByRole('link', { name: 'Finnhub' })).toHaveAttribute('href', reference);
+    expect(plot.querySelector(`[data-quarter="${FIRST}"] [data-earnings-series="actual"]`)).toHaveAttribute('data-value', '9000000000');
+    expect(plot.querySelector(`[data-quarter="${FIRST}"] [data-earnings-series="estimate"]`)).toHaveAttribute('data-value', '8000000000');
+    expect(plot.querySelector(`[data-quarter="${SECOND}"] [data-earnings-series="estimate"]`)).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('radio', { name: '公司历季实绩' }));
+    expect(plot.querySelector(`[data-quarter="${FIRST}"] [data-earnings-series="actual"]`)).toHaveAttribute('data-value', '10000000000');
+    expect(plot.querySelector('[data-earnings-series="estimate"]')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('stock-earnings-forward-estimates')).not.toBeInTheDocument();
   });
 
   it('shows scoped dates, verified comparisons and distinct source filings before fetching the call', async () => {

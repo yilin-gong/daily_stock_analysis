@@ -51,15 +51,18 @@ def _view_scope(code: str, report_id: int | None, db: DatabaseManager) -> tuple[
 def stock_earnings_history(
     stock_code: str,
     report_id: int | None = Query(None, gt=0),
+    include_forward: bool = Query(False, description="获取实时视图中的未来财季分析师预估"),
     db: DatabaseManager = Depends(get_database_manager),
+    config: Config = Depends(get_config_dep),
 ) -> dict:
     scope, reason = _view_scope(stock_code, report_id, db)
     if reason:
         return {**scope, "status": "unavailable", "reason": reason, "quarters": []}
     history = load_stock_earnings_history(scope["symbol"], as_of=scope["as_of"], db_manager=db)
     history = attach_issuer_guidance(history, as_of=scope["as_of"])
+    options = {"include_forward": True, "config": config} if include_forward and report_id is None else {}
     history = add_earnings_expectations(history, symbol=scope["symbol"], as_of=scope["as_of"],
-                                        db_manager=db, live=report_id is None)
+                                        db_manager=db, live=report_id is None, **options)
     if report_id is None:
         scope["as_of"] = datetime.now(timezone.utc)
     return {**history, **scope}

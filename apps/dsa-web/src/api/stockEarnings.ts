@@ -4,6 +4,7 @@ import { toCamelCase } from './utils';
 export const EARNINGS_METRICS = ['revenue', 'netIncome', 'dilutedEps', 'grossProfit', 'operatingCashFlow', 'grossMarginPct'] as const;
 export const EARNINGS_EXPECTATION_METRICS = ['revenue', 'eps'] as const;
 export const EARNINGS_HISTORY_QUARTERS = 12;
+export const EARNINGS_REVISION_WINDOWS = ['7', '30', '60', '90'] as const;
 export type EarningsMetric = typeof EARNINGS_METRICS[number];
 export type EarningsExpectationMetric = typeof EARNINGS_EXPECTATION_METRICS[number];
 export type EarningsMetricMethod = 'reported' | 'annual_less_ytd' | 'ytd_difference' | 'derived_ratio' | 'revenue_less_cost';
@@ -56,6 +57,22 @@ export interface EarningsExpectation extends EarningsAnalystEstimate {
   outcome: 'beat' | 'miss' | 'met';
   comparisonMethod?: 'provider_pair' | 'company_vs_estimate';
   actualSourceUrl?: string | null;
+}
+
+export interface EarningsForwardEstimate extends EarningsAnalystEstimate {
+  analystCount?: number | null;
+  estimateLow?: number | null;
+  estimateHigh?: number | null;
+  revisionCounts?: Partial<Record<typeof EARNINGS_REVISION_WINDOWS[number], { up: number; down: number }>> | null;
+}
+
+export interface EarningsForwardQuarter {
+  periodEnd: string;
+  periodEndBasis?: 'verified' | 'provider' | null;
+  fiscalYear?: number | null;
+  fiscalQuarter?: number | null;
+  expectedReportDate?: string | null;
+  estimates: Partial<Record<EarningsExpectationMetric, EarningsForwardEstimate>>;
 }
 
 export interface EarningsIssuerGuidance {
@@ -115,6 +132,8 @@ export interface StockEarningsHistory extends StockEarningsScope {
   coverageReason?: string | null;
   quarters: EarningsQuarter[];
   expectationsPending?: boolean;
+  forwardEstimates?: EarningsForwardQuarter[];
+  forwardEstimatesPending?: boolean;
   issuerUrl?: string | null;
   recentAnnouncements?: EarningsFiling[];
   newerPeriodicFiling?: (EarningsFiling & { periodEnd: string }) | null;
@@ -141,9 +160,9 @@ export interface StockEarningsCall extends StockEarningsScope {
 }
 
 export const stockEarningsApi = {
-  async getHistory(symbol: string, reportId: number | null, signal: AbortSignal): Promise<StockEarningsHistory> {
+  async getHistory(symbol: string, reportId: number | null, signal: AbortSignal, options?: { includeForward?: boolean }): Promise<StockEarningsHistory> {
     const response = await apiClient.get(`/api/v1/stocks/${encodeURIComponent(symbol)}/earnings-history`, {
-      params: reportId === null ? undefined : { report_id: reportId }, signal,
+      params: reportId !== null ? { report_id: reportId } : options?.includeForward ? { include_forward: true } : undefined, signal,
     });
     return toCamelCase<StockEarningsHistory>(response.data);
   },

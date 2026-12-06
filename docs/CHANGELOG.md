@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+- [新功能] 美股历史财报的分析师视图补充可核实的历史共识，并按来源显示未来两季营收和 EPS 预估、可用的分析师人数、预估区间、EPS 修订与观测时间。Yahoo Finance 优先，Finnhub 和 Alpha Vantage 缓存补缺。
+
 <!-- 新条目格式：- [类型] 描述（类型取值：新功能/改进/修复/文档/测试/chore）-->
 
 - [修复] 核对持仓季度财报覆盖，补充正式披露和同口径比较。季度图显示所选指标的覆盖季数及各财季原文。

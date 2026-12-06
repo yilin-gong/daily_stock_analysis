@@ -11,6 +11,7 @@ from decimal import Decimal
 from functools import lru_cache
 from pathlib import Path
 
+from src.services.stock_earnings_forecast import _MARKET, analyst_count, collect_earnings_forecasts
 from src.services.stock_earnings_history import _public_url
 from src.services.us_quarterly_earnings import _date, _instant, _number
 
@@ -34,7 +35,12 @@ def _estimate(row: dict, *, symbol: str, cutoff: datetime, periods: set[str]) ->
     if row.get("symbol") != symbol or period not in periods or metric not in _METRICS:
         return None
     end, report, known = _date(period), _date(row.get("report_date")), _instant(row.get("known_by"))
-    if not end or not report or not known or not end <= report <= known.date() or known > cutoff:
+    if not end or not known or known > cutoff:
+        return None
+    # A forecast captured by quarter-end remains useful after the filing arrives.
+    observed_forecast = (row.get("observed_pre_release") is True and row.get("actual") is None
+                         and known.astimezone(_MARKET).date() <= end)
+    if not observed_forecast and (not report or not end <= report <= known.date()):
         return None
     basis, currency = row.get("basis"), row.get("currency")
     label, url = row.get("source"), row.get("source_url")
@@ -46,7 +52,7 @@ def _estimate(row: dict, *, symbol: str, cutoff: datetime, periods: set[str]) ->
         return None
     return {"estimate": estimate, "basis": basis, "currency": currency,
             "source_label": _SOURCE_NAMES.get(label.strip(), label.strip()), "source_url": url,
-            "known_by": known.isoformat()}
+            "known_by": known.isoformat(), **analyst_count(row)}
 
 
 def _comparison(actual, forecast, *, method="provider_pair", actual_source_url=None):
@@ -140,7 +146,7 @@ def _eps_history(symbol, **kwargs):
     return rows, set(result["pending_periods"])
 
 
-def add_earnings_expectations(history, *, symbol, as_of, db_manager=None, live=False):
+def add_earnings_expectations(history, *, symbol, as_of, db_manager=None, live=False, include_forward=False, config=None):
     """Fetch each source once per stock. A missing consensus never hides the company's results."""
     quarters = history.get("quarters") or []
     cutoff = _instant(as_of)
@@ -172,6 +178,17 @@ def add_earnings_expectations(history, *, symbol, as_of, db_manager=None, live=F
             logger.warning("Historical consensus %s unavailable for %s (%s)", reader.__name__, symbol, type(exc).__name__)
     result = []
     comparison_cutoff = datetime.now(timezone.utc) if live else cutoff
+    forecasts_data = {}
+    fallback_comparisons = {}
+    if include_forward and live:
+        missing = {(end, metric) for end in periods for metric in _METRICS if (end, metric) not in selected}
+        forward, historical, forward_pending = collect_earnings_forecasts(
+            symbol, as_of=comparison_cutoff, quarters=quarters, db_manager=db_manager, config=config, missing_history=missing,
+        )
+        comparison_cutoff = datetime.now(timezone.utc)
+        forecasts_data = {"forward_estimates": forward, "forward_estimates_pending": forward_pending}
+        _add(historical, estimates, selected, symbol=symbol, cutoff=comparison_cutoff, periods=periods)
+        _add(historical, {}, fallback_comparisons, symbol=symbol, cutoff=comparison_cutoff, periods=periods)
     for quarter in quarters:
         end = quarter["period_end"]
         forecasts = {metric: estimates[end, metric] for metric in ("revenue", "eps") if (end, metric) in estimates}
@@ -179,7 +196,11 @@ def add_earnings_expectations(history, *, symbol, as_of, db_manager=None, live=F
             comparison = _reported_revenue_comparison(quarter, forecasts["revenue"], comparison_cutoff)
             if comparison:
                 selected[end, "revenue"] = comparison
+        for metric in _METRICS:
+            key = (end, metric)
+            if key in fallback_comparisons:
+                selected.setdefault(key, fallback_comparisons[key])
         outcomes = {metric: selected[end, metric] for metric in ("revenue", "eps") if (end, metric) in selected}
         result.append({**quarter, "analyst_estimates": forecasts, "expectations": outcomes})
     pending = live and bool(potential.difference(selected))
-    return {**history, "expectations_pending": pending, "quarters": result}
+    return {**history, **forecasts_data, "expectations_pending": pending, "quarters": result}
