@@ -4,22 +4,37 @@ import { toCamelCase } from './utils';
 export const EARNINGS_METRICS = ['revenue', 'netIncome', 'dilutedEps', 'grossProfit', 'operatingCashFlow', 'grossMarginPct'] as const;
 export type EarningsMetric = typeof EARNINGS_METRICS[number];
 export type EarningsMetricMethod = 'reported' | 'annual_less_ytd' | 'ytd_difference' | 'derived_ratio';
+export type EarningsFilingKind = 'sec_filing' | 'issuer_release';
 
 export interface EarningsFiling {
-  accession: string;
+  accession: string | null;
   form: string;
   filed: string | null;
   acceptedAt: string | null;
   url: string;
+  sourceKind?: EarningsFilingKind;
+  sourceLabel?: string | null;
+  publishedAt?: string | null;
+  knownBy?: string | null;
+}
+
+export function isSecEarningsExhibit(filing: EarningsFiling) {
+  return (filing.sourceKind ?? 'sec_filing') === 'sec_filing' && /^8-K(?:\/A)?$/i.test(filing.form.trim());
+}
+
+export function isPreliminaryEarningsFiling(filing: EarningsFiling | undefined) {
+  return Boolean(filing && (filing.sourceKind === 'issuer_release' || isSecEarningsExhibit(filing)));
 }
 
 export interface EarningsComparison {
   previous: number;
+  originalPrevious?: number | null;
   current: number;
   delta: number;
   changePct: number | null;
   turn: 'profit_to_loss' | 'loss_to_profit' | null;
   previousPeriodEnd: string;
+  comparisonSourceUrl?: string | null;
 }
 
 export interface EarningsQuarter {
@@ -28,6 +43,7 @@ export interface EarningsQuarter {
   fiscalYear: number;
   fiscalQuarter: number;
   currency: string | null;
+  accountingBasis?: 'us_gaap' | 'ifrs' | null;
   filing: EarningsFiling;
   metrics: Partial<Record<EarningsMetric, number | null>>;
   metricMethods?: Partial<Record<EarningsMetric, EarningsMetricMethod>>;
@@ -42,11 +58,14 @@ export interface StockEarningsScope {
 }
 
 export interface StockEarningsHistory extends StockEarningsScope {
-  source: 'sec_edgar' | null;
+  source: 'sec_edgar' | 'issuer_ir' | 'sec_edgar_and_issuer_ir' | null;
   status: 'available' | 'partial' | 'unavailable' | 'pending';
   reason: string | null;
+  coverageReason?: string | null;
   quarters: EarningsQuarter[];
+  issuerUrl?: string | null;
   recentAnnouncements?: EarningsFiling[];
+  newerPeriodicFiling?: (EarningsFiling & { periodEnd: string }) | null;
   sourceQuality?: 'fresh' | 'stale' | 'unavailable' | null;
   sourceFetchedAt?: string | null;
 }

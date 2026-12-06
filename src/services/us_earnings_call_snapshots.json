@@ -275,6 +275,45 @@
       "symbol": "NVDA"
     },
     {
+      "fiscal_quarter": 3,
+      "fiscal_year": 2026,
+      "payload": {
+        "call_at": "2026-10-22T08:00:00-04:00",
+        "call_date": "2026-10-22",
+        "call_date_source_url": "https://finance.yahoo.com/quote/NOK/earnings/NOK-Q3-2026-earnings_call-460672.html",
+        "first_observed_at": "2026-12-06T01:59:51.495078+00:00",
+        "published_at": null,
+        "reason": null,
+        "source_kind": "full_transcript",
+        "source_label": "Yahoo Finance / Quartr",
+        "source_url": "https://finance.yahoo.com/quote/NOK/earnings/NOK-Q3-2026-earnings_call-460672.html",
+        "summary": [
+          {
+            "category": "management",
+            "format": "excerpt",
+            "speaker": "Justin Hotard",
+            "text": "In Q3, we grew net sales by 9% and expanded operating margin by 220 basis points to 11.7%.",
+            "text_zh": null
+          },
+          {
+            "category": "qa",
+            "format": "fact",
+            "speaker": "Marco Wirén",
+            "text": "Q&A topic — margins and profitability.",
+            "text_zh": "问答议题 · 利润率。"
+          }
+        ]
+      },
+      "period_end": "2026-09-30",
+      "period_proof": {
+        "accepted_at": "2026-10-22T11:51:03+00:00",
+        "accession": "0001104659-26-117972",
+        "kind": "sec_filing",
+        "url": "https://www.sec.gov/Archives/edgar/data/924613/000110465926117972/tm2628115d1_6k.htm"
+      },
+      "symbol": "NOK"
+    },
+    {
       "fiscal_quarter": 1,
       "fiscal_year": 2027,
       "payload": {
@@ -852,6 +891,98 @@
         "url": "https://www.sec.gov/Archives/edgar/data/1730168/000173016826000080/avgo-20260802.htm"
       },
       "symbol": "AVGO"
+    },
+    {
+      "fiscal_quarter": 2,
+      "fiscal_year": 2027,
+      "payload": {
+        "call_at": "2026-11-04T14:00:00-08:00",
+        "call_date": "2026-11-04",
+        "call_date_source_url": "https://investors.arm.com/financials/quarterly-annual-results",
+        "first_observed_at": "2026-12-06T01:59:48.732233+00:00",
+        "published_at": null,
+        "reason": null,
+        "source_kind": "full_transcript",
+        "source_label": "Arm Investor Relations",
+        "source_url": "https://investors.arm.com/static-files/6f3ab670-7d16-479b-948a-7b1df5ff5b32",
+        "summary": [
+          {
+            "category": "management",
+            "format": "fact",
+            "speaker": "Jason E. Child",
+            "text": "Reported total revenue of $1.44 billion, up 27% year over year.",
+            "text_zh": "管理层披露总营收为 $1.44B，同比增长 27%。"
+          },
+          {
+            "category": "guidance",
+            "format": "fact",
+            "speaker": "Jason E. Child",
+            "text": "Management expects Q3 revenue of $1.54 billion, plus or minus $50 million.",
+            "text_zh": "管理层预计第 3 财季营收为 $1.54B，上下浮动 $50M。"
+          },
+          {
+            "category": "qa",
+            "format": "fact",
+            "speaker": "Jason E. Child",
+            "text": "Q&A topic — margins and profitability.",
+            "text_zh": "问答议题 · 利润率。"
+          }
+        ]
+      },
+      "period_end": "2026-09-30",
+      "period_proof": {
+        "accepted_at": "2026-11-04T21:02:18+00:00",
+        "accession": "0001973239-26-000141",
+        "kind": "sec_filing",
+        "url": "https://www.sec.gov/Archives/edgar/data/1973239/000197323926000141/exhibit992fye27q230-sepx26.htm"
+      },
+      "symbol": "ARM"
+    },
+    {
+      "fiscal_quarter": 1,
+      "fiscal_year": 2027,
+      "payload": {
+        "call_at": null,
+        "call_date": "2026-07-29",
+        "call_date_source_url": "https://investors.arm.com/financials/quarterly-annual-results",
+        "first_observed_at": "2026-12-06T01:59:50.570056+00:00",
+        "published_at": null,
+        "reason": null,
+        "source_kind": "full_transcript",
+        "source_label": "Arm Investor Relations",
+        "source_url": "https://investors.arm.com/static-files/2ef5e3bf-f276-4a46-a4a2-2aadccd6710b",
+        "summary": [
+          {
+            "category": "management",
+            "format": "fact",
+            "speaker": "Jason E. Child",
+            "text": "Reported total revenue of $1.29 billion, up 22% year over year.",
+            "text_zh": "管理层披露总营收为 $1.29B，同比增长 22%。"
+          },
+          {
+            "category": "guidance",
+            "format": "excerpt",
+            "speaker": "Jason E. Child",
+            "text": "Turning now to guidance, for Q2, we expect revenue of $1.38 billion plus or minus $50 million.",
+            "text_zh": null
+          },
+          {
+            "category": "qa",
+            "format": "fact",
+            "speaker": "Rene Anthony Andrada Haas",
+            "text": "Q&A topic — demand or orders.",
+            "text_zh": "问答议题 · 需求或订单。"
+          }
+        ]
+      },
+      "period_end": "2026-06-30",
+      "period_proof": {
+        "accepted_at": "2026-07-29T20:05:46+00:00",
+        "accession": "0001973239-26-000114",
+        "kind": "sec_filing",
+        "url": "https://www.sec.gov/Archives/edgar/data/1973239/000197323926000114/arm-20260630.htm"
+      },
+      "symbol": "ARM"
     },
     {
       "fiscal_quarter": 3,

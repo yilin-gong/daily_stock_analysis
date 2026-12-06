@@ -20,6 +20,9 @@ GOOGLE_URL = "https://abc.xyz/investor/events/event-details/2026/2026-Q3-Earning
 NVDA_EVENTS = "https://investor.nvidia.com/feed/Event.svc/GetEventList"
 NVDA_REPORTS = "https://investor.nvidia.com/feed/FinancialReport.svc/GetFinancialReportList"
 NVDA_PDF = "https://s201.q4cdn.com/141608511/files/content_files/NVDA-fixture.pdf"
+ARM_QUARTERS = "https://investors.arm.com/financials/quarterly-annual-results"
+ARM_PDF_PATH = "/static-files/00000000-1111-2222-3333-444444444444"
+ARM_PDF = f"https://investors.arm.com{ARM_PDF_PATH}"
 BODY = [
     "Investor Relations: This transcript covers the quarterly earnings call.",
     "Chief Executive Officer: Sales increased in the example segment.",
@@ -120,6 +123,51 @@ def _nvda_routes():
         ]},
         NVDA_PDF: _Response(b"%PDF-1.4\nfixture", "application/pdf"),
     }
+
+
+def _arm_page(transcript_url=ARM_PDF_PATH, linked_title="Conference Call Transcript"):
+    return f"""
+    <html><p>On November 4, 2026, at 14:00 PT (17:00 ET) there will be a webcast with management.</p>
+    <div class='lfg-acc--item-wrapper'><div class='lfg-acc--item-title'>FYE27</div>
+    <div><div><h3>Q2</h3><div class='qrGridContent'>
+      <div class='subgroup-date'>04 Nov 2026</div><a href='{transcript_url}'>{linked_title}</a>
+      <a href='https://webcast.example/'>Conference Call Webcast</a>
+    </div></div><div><h3>Q1</h3><div class='qrGridContent'><div class='subgroup-date'>29 Jul 2026</div>
+      <a href='https://webcast.example/'>Conference Call Webcast</a>
+    </div></div></div></div></html>
+    """
+
+
+def test_arm_pdf_and_publisher_meeting_clock_are_distinct_from_publication(monkeypatch):
+    cover = "Arm Holdings Plc  (ARM )\nQ2 2027 Earnings Call\n04 -Nov -2026\n"
+    blocks = ["MANAGEMENT DISCUSSION SECTION", *BODY[:-3], "QUESTION AND AN SWER SECTION", *BODY[-2:]]
+    created = instant("2026-11-05T16:02:34+00:00")
+    monkeypatch.setattr(calls, "_pdf_pages", lambda data: ([cover, "\n".join(blocks)], created))
+    get, requested = _routes({ARM_QUARTERS: _arm_page(), ARM_PDF: _Response(b"%PDF-1.4\nfixture", "application/pdf")})
+    material = calls.get_us_public_call_material("ARM.US", None, as_of=NOW, fiscal_year=2027, fiscal_quarter=2, request_get=get)
+
+    assert material and material.call_date == date(2026, 11, 4)
+    assert material.call_at == instant("2026-11-04T22:00:00+00:00")
+    assert material.content_kind == "transcript" and material.source_url == ARM_PDF
+    assert material.call_date_source_url == ARM_QUARTERS and material.published_at is None
+    assert material.prepared_text and "QUESTION AND ANSWER" not in material.prepared_text
+    assert [url for url, _ in requested] == [ARM_QUARTERS, ARM_PDF]
+    early = instant("2026-11-05T15:00:00+00:00")
+    assert calls.get_us_public_call_material("ARM", None, as_of=early, fiscal_year=2027, fiscal_quarter=2, request_get=get) is None
+
+    monkeypatch.setattr(calls, "_pdf_pages", lambda data: ([cover.replace("2027", "2026"), "\n".join(blocks)], created))
+    assert calls.get_us_public_call_material("ARM", None, as_of=NOW, fiscal_year=2027, fiscal_quarter=2, request_get=get) is None
+
+
+@pytest.mark.parametrize("query, page", [
+    (1, _arm_page()),
+    (2, _arm_page(transcript_url=f"https://unrelated.example{ARM_PDF_PATH}")),
+    (2, _arm_page(linked_title="Shareholder Letter")),
+])
+def test_arm_rejects_audio_only_earnings_release_and_cross_origin_url(query, page):
+    get, requested = _routes({ARM_QUARTERS: page})
+    assert calls.get_us_public_call_material("ARM", None, as_of=NOW, fiscal_year=2027, fiscal_quarter=query, request_get=get) is None
+    assert [url for url, _ in requested] == [ARM_QUARTERS]
 
 
 def test_microsoft_matches_fiscal_rollover_and_preserves_speaker_turns():

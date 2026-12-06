@@ -1,0 +1,129 @@
+from copy import deepcopy
+from datetime import date, datetime, timezone
+from threading import Event
+from types import SimpleNamespace
+
+from lxml import html
+
+from api.v1.schemas.stock_earnings import EarningsHistoryResponse
+from src.services import us_earnings_exhibit_eps as exhibits
+from src.services.us_filing_source import _Observation
+
+_CIK = "0000789019"
+_ANNUAL = "0001193125-26-323660"
+_8K = "0001193125-26-323632"
+_PERIOD = "2026-06-30"
+_CUTOFF = datetime(2026, 8, 1, tzinfo=timezone.utc)
+_BASE = "https://www.sec.gov/Archives/edgar/data/789019/000119312526323632/"
+
+
+def _history():
+    return {"symbol": "MSFT", "cik": _CIK, "status": "partial", "reason": "limited_quarter_coverage",
+            "coverage_reason": "limited_quarter_coverage", "quarters": [{
+                "period_start": "2026-04-01", "period_end": _PERIOD, "fiscal_year": 2026, "fiscal_quarter": 4,
+                "currency": "USD", "accounting_basis": "us_gaap", "filing": {
+                    "accession": _ANNUAL, "form": "10-K", "filed": "2026-07-29", "accepted_at": "2026-07-29T20:15:00+00:00",
+                    "url": "https://www.sec.gov/Archives/edgar/data/789019/000119312526323660/msft-20260630.htm",
+                }, "metrics": {"revenue": 90_007_000_000, "diluted_eps": None}, "metric_methods": {"revenue": "reported"},
+                "metric_filings": {}, "comparisons": {"yoy": {}, "qoq": {}},
+            }]}
+
+
+def _statement(heading="CONDENSED CONSOLIDATED STATEMENTS OF INCOME", quarter="Three Months Ended June 30,", currency="$"):
+    return f"""<html><body><table>
+        <tr><td colspan="9">{heading}</td></tr>
+        <tr><td colspan="2"></td><td colspan="3">{quarter}</td><td></td><td colspan="3">Twelve Months Ended June 30,</td></tr>
+        <tr><td colspan="2"></td><td>2025</td><td></td><td>2026</td><td></td><td>2025</td><td></td><td>2026</td></tr>
+        <tr><td colspan="2">Earnings per share:</td></tr>
+        <tr><td colspan="2">Diluted</td><td>{currency}3.65</td><td></td><td>{currency}4.81</td><td></td><td>{currency}13.64</td><td></td><td>{currency}17.95</td></tr>
+        <tr><td colspan="2">Weighted-average shares used to compute earnings per share:</td></tr>
+        <tr><td colspan="2">Diluted</td><td>7461</td><td></td><td>7443</td><td></td><td>7465</td><td></td><td>7453</td></tr>
+    </table></body></html>"""
+
+
+def test_gaap_exact_quarter_column_distinguishes_annual_and_other_currency():
+    cutoff = date(2026, 6, 30)
+    assert exhibits._gaap_eps(html.fromstring(_statement()), cutoff) == 4.81
+    assert exhibits._gaap_eps(html.fromstring(_statement()), date(2025, 6, 30)) == 3.65
+    assert exhibits._gaap_eps(html.fromstring(_statement(quarter="Twelve Months Ended June 30,")), cutoff) is None
+    assert exhibits._gaap_eps(html.fromstring(_statement(currency="EUR ")), cutoff) is None
+    assert exhibits._gaap_eps(html.fromstring(_statement(heading="Adjusted income statements")), cutoff) is None
+    assert exhibits._gaap_eps(html.fromstring(_statement()), date(2026, 6, 29)) is None
+
+
+def test_index_picks_only_exact_original_exhibit_bound_to_issuer_and_accession():
+    def index(url, kind="EX-99.1"):
+        return html.fromstring(f"<table><tr><td>2</td><td>Release</td><td><a href='{url}'>Document</a></td><td>{kind}</td></tr></table>")
+
+    assert exhibits._exhibit(index("press.htm"), _BASE + f"{_8K}-index.htm", _CIK, _8K) == _BASE + "press.htm"
+    assert exhibits._exhibit(index("press.htm", "EX-99.2"), _BASE + f"{_8K}-index.htm", _CIK, _8K) is None
+    assert exhibits._exhibit(index("https://external.test/press.htm"), _BASE + f"{_8K}-index.htm", _CIK, _8K) is None
+    assert exhibits._exhibit(index("../other/press.htm"), _BASE + f"{_8K}-index.htm", _CIK, _8K) is None
+
+
+def test_bundled_verified_real_filing_fills_only_missing_eps_and_keeps_provenance(monkeypatch):
+    def unexpected(*args, **kwargs):
+        raise AssertionError("bundled matched filing must not fetch from SEC")
+
+    monkeypatch.setattr(exhibits, "_collect", unexpected)
+    original = _history()
+    response = exhibits.supplement_filed_quarter_eps(original, symbol="MSFT", as_of=_CUTOFF)
+    validated = EarningsHistoryResponse.model_validate(response)
+    current = validated.quarters[0]
+    assert original["quarters"][0]["metrics"]["diluted_eps"] is None
+    assert current.metrics == {"revenue": 90_007_000_000, "diluted_eps": 4.81}
+    assert current.metric_methods["diluted_eps"] == "reported"
+    assert current.metric_filings["diluted_eps"][0].url == _BASE + "msft-ex99_1.htm"
+    assert current.metric_filings["diluted_eps"][0].form == "8-K"
+    assert current.comparisons.yoy == {} and current.comparisons.qoq == {}
+    assert validated.coverage_reason == "limited_quarter_coverage"
+    assert exhibits.supplement_filed_quarter_eps(original, symbol="GOOGL", as_of=_CUTOFF) == original
+
+
+def test_cached_collection_does_not_mix_dates_and_uses_stable_annual_key(tmp_path, monkeypatch):
+    original = _history()
+    first = datetime(2026, 7, 29, 20, 16, tzinfo=timezone.utc)
+    second = datetime(2026, 7, 29, 23, 0, tzinfo=timezone.utc)
+    item = deepcopy(exhibits._bundled()[_CIK][0])
+    item["filing"]["accepted_at"] = "2026-07-29T21:30:00+00:00"
+    db = SimpleNamespace(_db_url=f"sqlite:///{tmp_path / 'app.sqlite'}")
+    calls = []
+
+    def collect(symbol, cik, actual_targets, cutoff, db_manager):
+        calls.append((symbol, cutoff))
+        assert cutoff > second
+        return _Observation({"items": [item]})
+
+    monkeypatch.setattr(exhibits, "_bundled", lambda: {})
+    monkeypatch.setattr(exhibits, "_collect", collect)
+    assert exhibits.supplement_filed_quarter_eps(original, symbol="MSFT", as_of=first, db_manager=db) == original
+    shown = exhibits.supplement_filed_quarter_eps(original, symbol="MSFT", as_of=second, db_manager=db)
+    assert shown["quarters"][0]["metrics"]["diluted_eps"] == 4.81
+    assert len(calls) == 1
+
+
+def test_inflight_exhibit_lookup_preserves_current_rows_until_terminal_gap(tmp_path, monkeypatch):
+    original = _history()
+    started = Event()
+    complete = Event()
+    db = SimpleNamespace(_db_url=f"sqlite:///{tmp_path / 'app.sqlite'}")
+
+    def collect(*args):
+        started.set()
+        assert complete.wait(3)
+        return _Observation({"items": []})
+
+    monkeypatch.setattr(exhibits, "_bundled", lambda: {})
+    monkeypatch.setattr(exhibits, "_collect", collect)
+    monkeypatch.setattr(exhibits, "_WAIT", 0.01)
+    try:
+        result = exhibits.supplement_filed_quarter_eps(original, symbol="MSFT", as_of=_CUTOFF, db_manager=db)
+        assert started.wait(2)
+        assert result["status"] == "partial" and result["reason"] == "source_pending"
+        assert result["quarters"] == original["quarters"] and result["coverage_reason"] == original["coverage_reason"]
+    finally:
+        complete.set()
+    with exhibits._LOCK:
+        future, = exhibits._JOBS.values()
+    future.result(timeout=2)
+    assert exhibits.supplement_filed_quarter_eps(original, symbol="MSFT", as_of=_CUTOFF, db_manager=db) == original

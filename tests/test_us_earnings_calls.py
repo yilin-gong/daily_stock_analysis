@@ -122,6 +122,14 @@ def test_adjacent_supply_assumption_is_part_of_guidance():
     assert point["format"] == "excerpt" and point["text"].endswith(condition)
 
 
+def test_quarter_named_revenue_guidance_keeps_both_midpoint_and_spread():
+    point = calls._guidance_fact("Jane Doe", "For Q3, we expect revenue of $1.54 billion, plus or minus $50 million.")
+    assert point and point["category"] == "guidance" and point["format"] == "fact"
+    assert "Q3" in point["text"] and "$1.54 billion, plus or minus $50 million" in point["text"]
+    assert "$1.54B" in point["text_zh"] and "$50M" in point["text_zh"]
+    assert calls._guidance_fact("Jane Doe", "For Q3, we expect revenue of $1.54 billion, plus or minus $50 million if approved.") is None
+
+
 def test_pdf_broken_lines_and_explicit_questions_are_not_misattributed():
     body = """Presentation
     Jane Doe {BIO 12345678 <GO>}

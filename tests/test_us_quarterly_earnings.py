@@ -243,3 +243,134 @@ def test_source_outage_uses_dated_evidence_and_filters_each_filing_by_report_tim
     assert len(service.load_quarterly_earnings("AAPL")["quarters"]) == 2
     (tmp_path / "AAPL.json.gz").write_bytes(b"invalid gzip")
     assert service.load_quarterly_earnings("AAPL")["reason"] == "source_unavailable"
+
+
+def test_reused_off_calendar_fiscal_label_requires_an_adjacent_completed_annual_anchor():
+    source = _source()
+    older = _filing(source, "2025-09-30", "2025-11-01T20:00:00Z")
+    annual = _filing(source, "2026-06-30", "2026-08-10T20:00:00Z", "10-K")
+    latest = _filing(source, "2026-09-30", "2026-11-03T20:00:00Z")
+    _core(source, older, "2025-07-01", 2026, "Q1", 150, 22, 1.19)
+    _core(source, annual, "2025-07-01", 2026, "FY", 720, 80, 4.12)
+    _core(source, latest, "2026-07-01", 2026, "Q1", 237, 38, 1.90)
+    _fact(source, latest, "EarningsPerShareDiluted", "2025-07-01", 1.19, 2026, "Q1", end="2025-09-30", unit="USD/shares")
+
+    current = _normalize(source)["quarters"]
+    assert [(q["fiscal_year"], q["fiscal_quarter"]) for q in current] == [(2027, 1), (2026, 1)]
+    assert current[0]["filing"]["accession"] == latest["accession"]
+    assert current[0]["accounting_basis"] == "us_gaap"
+    assert current[0]["comparisons"]["yoy"]["diluted_eps"]["previous"] == 1.19
+    historical = _normalize(source, _moment("2026-11-03T19:59:59Z"))
+    assert [q["fiscal_year"] for q in historical["quarters"]] == [2026]
+    source["filings"].remove(annual)
+    assert _normalize(source)["quarters"] == []  # A repeated tag alone cannot identify two fiscal years.
+
+
+def test_lagging_companyfacts_uses_exact_periodic_inline_values_with_cutoff(monkeypatch):
+    from src.services import us_periodic_inline
+
+    source = _source()
+    source.update(source_quality="fresh", source="sec_edgar")
+    first = _filing(source, "2026-03-31", "2026-04-22T20:00:00Z")
+    later = _filing(source, "2026-06-30", "2026-07-22T20:00:00Z")
+    _core(source, first, "2026-01-01", 2026, "Q1", 150, 30, .10)
+    html = b"""<html><body>
+      <xbrli:unit id="D"><xbrli:measure>iso4217:USD</xbrli:measure></xbrli:unit>
+      <xbrli:unit id="EPS"><xbrli:divide><xbrli:unitnumerator><xbrli:measure>iso4217:USD</xbrli:measure></xbrli:unitnumerator>
+        <xbrli:unitdenominator><xbrli:measure>xbrli:shares</xbrli:measure></xbrli:unitdenominator></xbrli:divide></xbrli:unit>
+      <xbrli:context id="current"><xbrli:entity><xbrli:identifier scheme="http://www.sec.gov/CIK">0000320193</xbrli:identifier></xbrli:entity>
+        <xbrli:period><xbrli:startdate>2026-04-01</xbrli:startdate><xbrli:enddate>2026-06-30</xbrli:enddate></xbrli:period></xbrli:context>
+      <xbrli:context id="segment"><xbrli:entity><xbrli:identifier scheme="http://www.sec.gov/CIK">0000320193</xbrli:identifier>
+        <xbrli:segment><xbrldi:explicitmember>segment</xbrldi:explicitmember></xbrli:segment></xbrli:entity>
+        <xbrli:period><xbrli:startdate>2026-04-01</xbrli:startdate><xbrli:enddate>2026-06-30</xbrli:enddate></xbrli:period></xbrli:context>
+      <ix:nonnumeric name="dei:DocumentFiscalYearFocus" contextref="current">2026</ix:nonnumeric>
+      <ix:nonnumeric name="dei:DocumentFiscalPeriodFocus" contextref="current">Q2</ix:nonnumeric>
+      <ix:nonfraction name="us-gaap:Revenues" contextref="current" unitref="D" scale="6">105</ix:nonfraction>
+      <ix:nonfraction name="us-gaap:NetIncomeLoss" contextref="current" unitref="D" scale="6" sign="-">1</ix:nonfraction>
+      <ix:nonfraction name="us-gaap:EarningsPerShareDiluted" contextref="current" unitref="EPS">0.24</ix:nonfraction>
+      <ix:nonfraction name="us-gaap:Revenues" contextref="segment" unitref="D" scale="6">999</ix:nonfraction>
+      <ix:nonfraction name="us-gaap:EarningsPerShareBasic" contextref="current" unitref="EPS">0.27</ix:nonfraction>
+    </body></html>"""
+    calls = []
+
+    def fake_read(cik, filing, **kwargs):
+        calls.append(filing.accession)
+        return {"cik": cik, "facts": us_periodic_inline.filing_facts(html, cik, filing)}
+
+    monkeypatch.setattr(us_filing_source, "get_filing_source", lambda *_args, **_kwargs: source)
+    monkeypatch.setattr(us_periodic_inline, "read_periodic_filing_facts", fake_read)
+    before = load_quarterly_earnings("AAPL", as_of=_moment("2026-07-22T19:59:59Z"))
+    assert before["quarters"][0]["period_end"] == "2026-03-31"
+    assert not before["newer_periodic_filing"] and not calls
+    pending_facts = _normalize(source)["newer_periodic_filing"]
+    assert pending_facts["period_end"] == "2026-06-30" and pending_facts["url"] == later["url"]
+    restored = load_quarterly_earnings("AAPL", as_of=_moment("2026-07-22T20:00:00Z"))
+    newest = restored["quarters"][0]
+    assert newest["period_end"] == "2026-06-30" and calls == [later["accession"]]
+    assert newest["metrics"]["revenue"] == 105_000_000
+    assert newest["metrics"]["net_income"] == -1_000_000
+    assert newest["metrics"]["diluted_eps"] == .24
+    assert newest["metric_methods"]["diluted_eps"] == "reported"
+    assert newest["metric_filings"]["diluted_eps"][0]["url"] == later["url"]
+    assert restored["newer_periodic_filing"] is None
+
+
+def test_official_fund_class_is_explicit_without_marking_adr_or_reused_stock_ticker(monkeypatch):
+    calls = []
+
+    def source(code, **kwargs):
+        calls.append(code)
+        return {"symbol": code, "reason": "symbol_not_found"}
+
+    monkeypatch.setattr(us_filing_source, "get_filing_source", source)
+    assert load_quarterly_earnings("SOXX.US")["reason"] == "fund_not_applicable"
+    assert load_quarterly_earnings("JEPQ")["reason"] == "fund_not_applicable"
+    assert calls == []
+    assert load_quarterly_earnings("TSM")["reason"] == "source_unavailable"
+    assert load_quarterly_earnings("SPCX")["reason"] == "source_unavailable"
+    assert calls == ["TSM", "SPCX"]
+
+
+def test_existing_partial_quarter_recovers_inclusive_revenue_and_explicit_dual_label_eps(monkeypatch):
+    from src.services import us_periodic_inline
+
+    source = _source()
+    source.update(source_quality="fresh", source="sec_edgar")
+    filing = _filing(source, "2026-09-30", "2026-11-03T20:00:00Z")
+    _fact(source, filing, "NetIncomeLoss", "2026-07-01", -2_301_000, 2026, "Q3")
+    template = b"""<html><body>
+      <xbrli:unit id="USD"><xbrli:measure>iso4217:USD</xbrli:measure></xbrli:unit>
+      <xbrli:unit id="USD-share"><xbrli:divide><xbrli:unitnumerator><xbrli:measure>iso4217:USD</xbrli:measure></xbrli:unitnumerator>
+        <xbrli:unitdenominator><xbrli:measure>xbrli:shares</xbrli:measure></xbrli:unitdenominator></xbrli:divide></xbrli:unit>
+      <xbrli:context id="q"><xbrli:entity><xbrli:identifier scheme="http://www.sec.gov/CIK">0000320193</xbrli:identifier></xbrli:entity>
+        <xbrli:period><xbrli:startdate>2026-07-01</xbrli:startdate><xbrli:enddate>2026-09-30</xbrli:enddate></xbrli:period></xbrli:context>
+      <ix:nonnumeric name="dei:DocumentFiscalYearFocus" contextref="q">2026</ix:nonnumeric>
+      <ix:nonnumeric name="dei:DocumentFiscalPeriodFocus" contextref="q">Q3</ix:nonnumeric>
+      <table>
+       <tr><td>Revenue</td><td><ix:nonfraction name="us-gaap:RevenueFromContractWithCustomerIncludingAssessedTax"
+            contextref="q" unitref="USD" scale="3">29,063</ix:nonfraction></td></tr>
+       <tr><td>EPS-LABEL</td><td><ix:nonfraction name="us-gaap:EarningsPerShareBasic" contextref="q"
+            unitref="USD-share" sign="-">0.08</ix:nonfraction></td></tr>
+      </table>
+    </body></html>"""
+    label = b"Basic and diluted net loss per share"
+
+    def read(cik, original, **kwargs):
+        assert original.accession == filing["accession"]
+        return {"cik": cik, "facts": us_periodic_inline.filing_facts(template.replace(b"EPS-LABEL", label), cik, original)}
+
+    monkeypatch.setattr(us_filing_source, "get_filing_source", lambda *_args, **_kwargs: source)
+    monkeypatch.setattr(us_periodic_inline, "read_periodic_filing_facts", read)
+    result = load_quarterly_earnings("AAPL", as_of=LATE)
+    assert result["newer_periodic_filing"] is None
+    before = _normalize(source)["quarters"][0]
+    assert before["metrics"]["revenue"] is None and before["metrics"]["diluted_eps"] is None
+    newest = result["quarters"][0]
+    assert newest["metrics"]["revenue"] == 29_063_000
+    assert newest["metrics"]["diluted_eps"] == -.08
+    assert newest["metric_filings"]["diluted_eps"][0]["url"] == filing["url"]
+
+    label = b"Basic net loss per share"
+    basic = load_quarterly_earnings("AAPL", as_of=LATE)["quarters"][0]
+    assert basic["metrics"]["revenue"] == 29_063_000
+    assert basic["metrics"]["diluted_eps"] is None

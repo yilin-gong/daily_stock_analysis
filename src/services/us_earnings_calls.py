@@ -53,7 +53,7 @@ _ROLE = re.compile(r"\b(?:CEO|CFO|COO|CTO|CPO|president|officer|chairman|founder
 _ANALYST = re.compile(r"\banalyst\b|\b(?:Morgan Stanley|Goldman Sachs|JPMorgan|BofA|UBS|Bernstein|Citi|Barclays|Wells Fargo)\b", re.I)
 _GUIDANCE = re.compile(r"\b(?:we expect|is expected to be|we anticipate|we forecast|we project|we guide|guidance|outlook)\b", re.I)
 _RESULTS = re.compile(r"\b(?:revenue|sales|earnings per share|EPS|margin|free cash flow|net income|operating income)\b", re.I)
-_AMOUNT = re.compile(r"\$\d[\d,.]*(?:\s+(?:million|billion|trillion))?|\d+(?:\.\d+)?%", re.I)
+_AMOUNT = re.compile(r"(?:[$€£]|EUR\s+)\d[\d,.]*(?:\s+(?:million|billion|trillion))?|\d+(?:\.\d+)?%", re.I)
 _METRICS = {
     "total company revenue": "公司整体营收", "total revenue": "总营收", "net income": "净利润",
     "operating income": "营业利润", "free cash flow": "自由现金流",
@@ -104,6 +104,14 @@ _ANNUAL_GROWTH_GUIDANCE = re.compile(
 _RAISED_GROWTH_GUIDANCE = re.compile(
     r"^we expect revenue to grow (?P<approx>approximately )?(?P<new>\d+(?:\.\d+)?%) year-over-year, "
     r"up from (?P<old>\d+(?:\.\d+)?%), and off what is now a higher fiscal (?P<base>20\d{2}) base\.?$", re.I,
+)
+_REPORTED_REVENUE_GROWTH = re.compile(
+    rf"^(?:we delivered (?:another |a )?(?:strong|record) quarter with total revenue growing|total revenue grew) "
+    rf"(?P<growth>\d+(?:\.\d+)?%) year[- ]on[- ]year to (?P<total>{_NUMBER})\.?$", re.I,
+)
+_REVENUE_GUIDANCE_RANGE = re.compile(
+    rf"^for Q(?P<quarter>[1-4]), we expect (?:total )?revenue (?:of|to be) (?P<mid>{_NUMBER}),? "
+    rf"plus or minus (?P<width>{_NUMBER})\.?$", re.I,
 )
 _SUPPLY_OUTLOOK = re.compile(r"^this is a supply[- ]constrained outlook\.?$", re.I)
 _NEXT_GUIDANCE_CONDITION = re.compile(
@@ -251,7 +259,8 @@ def _pdf_turns(text: str) -> tuple[_Turn, ...]:
         question_heading = _SECTION.fullmatch(line)
         named = re.fullmatch(rf"(?:([QA])\s*-\s*)?({person})\s+\{{BIO [^}}]+\}}", line)
         role_line = lines[index + 1] if index + 1 < len(lines) else ""
-        has_role = re.fullmatch(person, line) and role_line.endswith(("NVIDIA Corp.", "NVIDIA Corp. A", "LLC Q", "Inc. Q"))
+        has_role = re.fullmatch(person, line) and role_line.endswith(("NVIDIA Corp.", "NVIDIA Corp. A", "Arm Holdings Plc",
+                                                                       "Arm Holdings Plc A", "LLC Q", "Inc. Q"))
         operator = re.fullmatch(r"Operator(?::\s*(.+))?", line)
         if question_heading or named or has_role or operator:
             if words:
@@ -303,9 +312,10 @@ def _from_official(symbol, year, quarter, call_date, now) -> _Material | None:
     source_kind = {"transcript": "full_transcript", "prepared_remarks": "prepared_remarks"}.get(material.content_kind)
     if not source_kind:
         return None
-    turns = _pdf_turns(material.text) if urlsplit(material.source_url).path.lower().endswith(".pdf") else ()
+    turns = _pdf_turns(material.text) if material.symbol == "ARM" or urlsplit(material.source_url).path.lower().endswith(".pdf") else ()
     return _Material(material.call_date, material.call_at, material.published_at, material.source_url,
-                     material.source_label, source_kind, turns or _official_turns(material.text), material.source_url)
+                     material.source_label, source_kind, turns or _official_turns(material.text),
+                     material.call_date_source_url or material.source_url)
 
 
 def _fetch_alpha(symbol, year, quarter, key, dated: _Material) -> _Material | None:
@@ -391,6 +401,11 @@ def _summary_item(category, speaker, text, *, text_zh=None, format="fact") -> di
 
 
 def _management_fact(speaker, sentence) -> dict | None:
+    growth = _REPORTED_REVENUE_GROWTH.fullmatch(sentence)
+    if growth and growth["total"].startswith("$"):
+        percent, value = growth.groups()
+        return _summary_item("management", speaker, f"Reported total revenue of {value}, up {percent} year over year.",
+                             text_zh=f"管理层披露总营收为 {_currency_zh(value)}，同比增长 {percent}。")
     found = _REPORTED.search(sentence)
     if not found or _BAD_FACT.search(sentence) or _GUIDANCE.search(sentence) or _PRIOR.search(sentence):
         return None
@@ -423,6 +438,11 @@ def _guidance_fact(speaker, sentence, following="") -> dict | None:
         return None
     en_following = " Management described the outlook as supply-constrained." if supply_outlook else ""
     zh_following = "管理层指出，这一展望受到供应限制。" if supply_outlook else ""
+    explicit_range = _REVENUE_GUIDANCE_RANGE.fullmatch(sentence)
+    if explicit_range and explicit_range["mid"].startswith("$") and explicit_range["width"].startswith("$"):
+        quarter, midpoint, uncertainty = explicit_range.groups()
+        return _summary_item("guidance", speaker, f"Management expects Q{quarter} revenue of {midpoint}, plus or minus {uncertainty}.{en_following}",
+                             text_zh=f"管理层预计第 {quarter} 财季营收为 {_currency_zh(midpoint)}，上下浮动 {_currency_zh(uncertainty)}。{zh_following}")
     annual = _ANNUAL_GROWTH_GUIDANCE.fullmatch(sentence)
     if annual:
         approximate, growth, period = annual.groups()
@@ -554,7 +574,7 @@ def _bundled_snapshots() -> tuple[dict, ...]:
     return ()
 
 
-def _snapshot_url(url: str, symbol: str, year: int, quarter: int) -> bool:
+def _snapshot_url(url: str, symbol: str, year: int, quarter: int, *, date_reference: bool = False) -> bool:
     if not isinstance(url, str) or not _safe_url(url):
         return False
     parsed = urlsplit(url)
@@ -571,6 +591,10 @@ def _snapshot_url(url: str, symbol: str, year: int, quarter: int) -> bool:
         paths["www.microsoft.com"] = rf"/en-us/investor/events/fy-{year}/earnings-fy-{year}-q{quarter}/?"
     elif symbol in ("GOOG", "GOOGL"):
         paths["abc.xyz"] = rf"/investor/events/event-details/20\d{{2}}/{year}-Q{quarter}-Earnings-Call-[\w-]+/(?:default\.aspx)?"
+    elif symbol == "ARM":
+        paths["investors.arm.com"] = r"/financials/quarterly-annual-results" if date_reference else (
+            r"/static-files/[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}"
+        )
     return bool(".." not in parsed.path.split("/") and re.fullmatch(paths.get(parsed.hostname, r"(?!)"), parsed.path))
 
 
@@ -634,7 +658,8 @@ def _bundled_snapshot(symbol, year, quarter, period_end, call_date, now) -> dict
                 or published.astimezone(_NY).date() < day or (stamp and published < stamp)))):
         return None
     link, date_link, label = (payload.get(key) for key in ("source_url", "call_date_source_url", "source_label"))
-    if (not _snapshot_url(link, symbol, year, quarter) or (date_link and not _snapshot_url(date_link, symbol, year, quarter))
+    if (not _snapshot_url(link, symbol, year, quarter)
+            or (date_link and not _snapshot_url(date_link, symbol, year, quarter, date_reference=True))
             or not isinstance(label, str) or not label.strip() or len(label) > 100
             or payload.get("source_kind") not in ("full_transcript", "prepared_remarks")
             or not _snapshot_summary(payload.get("summary"))):

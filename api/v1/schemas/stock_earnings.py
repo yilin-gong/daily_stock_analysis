@@ -7,11 +7,16 @@ from pydantic import AwareDatetime, BaseModel, Field, FiniteFloat
 
 
 class StockFiling(BaseModel):
-    accession: str
+    accession: str | None = None
     form: str
     filed: date | None = None
-    accepted_at: AwareDatetime
+    accepted_at: AwareDatetime | None = None
     url: str
+    source_kind: Literal["sec_filing", "issuer_release"] = "sec_filing"
+    source_label: str | None = None
+    published_at: AwareDatetime | None = None
+    known_by: AwareDatetime | None = None
+    period_end: date | None = None
 
 
 class EarningsComparison(BaseModel):
@@ -21,6 +26,8 @@ class EarningsComparison(BaseModel):
     change_pct: FiniteFloat | None = None
     turn: Literal["profit_to_loss", "loss_to_profit"] | None = None
     previous_period_end: date
+    original_previous: FiniteFloat | None = None
+    comparison_source_url: str | None = None
 
 
 class EarningsComparisons(BaseModel):
@@ -34,6 +41,7 @@ class FiscalQuarter(BaseModel):
     fiscal_year: int
     fiscal_quarter: int = Field(ge=1, le=4)
     currency: str | None = None
+    accounting_basis: Literal["us_gaap", "ifrs"] | None = None
     filing: StockFiling
     metrics: dict[str, FiniteFloat | None]
     metric_methods: dict[str, Literal["reported", "annual_less_ytd", "ytd_difference", "derived_ratio"]]
@@ -51,12 +59,14 @@ class EarningsView(BaseModel):
 
 class EarningsHistoryResponse(EarningsView):
     source: str = "sec_edgar"
+    issuer_url: str | None = None
     cik: str | None = None
     quarters: list[FiscalQuarter] = Field(default_factory=list)
     coverage_reason: str | None = None
     source_quality: str | None = None
     source_fetched_at: AwareDatetime | None = None
     recent_announcements: list[StockFiling] = Field(default_factory=list)
+    newer_periodic_filing: StockFiling | None = None
 
 
 class CallSummaryPoint(BaseModel):

@@ -17138,6 +17138,17 @@
             "title": "Source",
             "default": "sec_edgar"
           },
+          "issuer_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Issuer Url"
+          },
           "cik": {
             "anyOf": [
               {
@@ -17196,6 +17207,16 @@
             },
             "type": "array",
             "title": "Recent Announcements"
+          },
+          "newer_periodic_filing": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/StockFiling"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "type": "object",
@@ -17237,6 +17258,21 @@
               }
             ],
             "title": "Currency"
+          },
+          "accounting_basis": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "us_gaap",
+                  "ifrs"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Accounting Basis"
           },
           "filing": {
             "$ref": "#/components/schemas/StockFiling"
@@ -17299,7 +17335,14 @@
       "StockFiling": {
         "properties": {
           "accession": {
-            "type": "string",
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
             "title": "Accession"
           },
           "form": {
@@ -17319,20 +17362,81 @@
             "title": "Filed"
           },
           "accepted_at": {
-            "type": "string",
-            "format": "date-time",
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
             "title": "Accepted At"
           },
           "url": {
             "type": "string",
             "title": "Url"
+          },
+          "source_kind": {
+            "type": "string",
+            "enum": [
+              "sec_filing",
+              "issuer_release"
+            ],
+            "title": "Source Kind",
+            "default": "sec_filing"
+          },
+          "source_label": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Label"
+          },
+          "published_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Published At"
+          },
+          "known_by": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Known By"
+          },
+          "period_end": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Period End"
           }
         },
         "type": "object",
         "required": [
-          "accession",
           "form",
-          "accepted_at",
           "url"
         ],
         "title": "StockFiling"
@@ -17455,6 +17559,28 @@
             "type": "string",
             "format": "date",
             "title": "Previous Period End"
+          },
+          "original_previous": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Original Previous"
+          },
+          "comparison_source_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Comparison Source Url"
           }
         },
         "type": "object",

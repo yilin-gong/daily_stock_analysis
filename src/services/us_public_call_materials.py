@@ -25,6 +25,8 @@ _ET = ZoneInfo("America/New_York")
 _PT = ZoneInfo("America/Los_Angeles")
 _MS = "https://www.microsoft.com"
 _GOOGLE = "https://abc.xyz"
+_ARM = "https://investors.arm.com"
+_ARM_QUARTERS = f"{_ARM}/financials/quarterly-annual-results"
 _NVIDIA = "https://investor.nvidia.com"
 _NVIDIA_CDN = "https://s201.q4cdn.com"
 _Q4_EVENTS = "/feed/Event.svc/GetEventList"
@@ -62,6 +64,7 @@ _LABELS = {
     "GOOG": "Alphabet Investor Relations",
     "GOOGL": "Alphabet Investor Relations",
     "NVDA": "NVIDIA Investor Relations",
+    "ARM": "Arm Investor Relations",
 }
 
 
@@ -80,6 +83,7 @@ class PublicCallMaterial:
     text: str
     prepared_text: str | None = None
     source: Literal["issuer_ir"] = "issuer_ir"
+    call_date_source_url: str | None = None
 
 
 @dataclass(frozen=True)
@@ -320,6 +324,84 @@ def _pdf_pages(pdf: bytes) -> tuple[list[str], datetime | None]:
     return parsed["pages"], _iso_instant(parsed.get("created_at"))
 
 
+def _day_on_pdf_cover(cover: str, day: date) -> bool:
+    month = _MONTHS[day.month - 1]
+    return bool(
+        re.search(rf"\b0?{day.day}\s*-?\s*(?:{month}|{month[:3]})\s*-?\s*{day.year}\b", cover, re.I)
+        or re.search(rf"\bFINAL TRANSCRIPT\s+{day.isoformat()}\b", cover, re.I)
+        or _month_date(cover) == day
+    )
+
+
+def _arm_clock(doc, day: date) -> datetime | None:
+    matches = set()
+    for block in doc.xpath('//p[contains(., "webcast with management")]')[:8]:
+        text = _text(block)
+        clock = re.search(r"\bat (\d{2}):(\d{2}) PT\b", text)
+        if _month_date(text) == day and clock:
+            hours, minutes = map(int, clock.groups())
+            if 0 <= hours < 24 and 0 <= minutes < 60:
+                matches.add(datetime(day.year, day.month, day.day, hours, minutes, tzinfo=_PT))
+    return matches.pop() if len(matches) == 1 else None
+
+
+def _arm(get, day: date | None, period: tuple[int, int] | None, as_of: datetime) -> PublicCallMaterial | None:
+    doc = html.fromstring(_download(get, _ARM_QUARTERS))
+    matches = set()
+    static_file = re.compile(r"/static-files/[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}", re.I)
+    groups = doc.xpath('//div[contains(concat(" ", normalize-space(@class), " "), " lfg-acc--item-wrapper ")]')
+    for group in groups[:16]:
+        years = group.xpath('./div[contains(@class, "lfg-acc--item-title")]')
+        year_label = re.fullmatch(r"FYE(\d{2}|20\d{2})", _text(years[0])) if len(years) == 1 else None
+        if not year_label:
+            continue
+        year = int(year_label[1])
+        year = year + 2000 if year < 100 else year
+        if period and period[0] != year:
+            continue
+        for card in group.xpath('.//div[h3 and div[contains(@class, "qrGridContent")]]')[:4]:
+            heading = card.xpath('./h3')
+            match = re.fullmatch(r"Q([1-4])", _text(heading[0])) if len(heading) == 1 else None
+            if not match:
+                continue
+            quarter = int(match[1])
+            if period and period[1] != quarter:
+                continue
+            clocks = card.xpath('.//div[contains(@class, "subgroup-date")]')
+            if len(clocks) != 1:
+                continue
+            try:
+                call_date = datetime.strptime(_text(clocks[0]), "%d %b %Y").date()
+            except ValueError:
+                continue
+            if (day and call_date != day) or call_date >= as_of.astimezone(_ET).date():
+                continue
+            for anchor in card.xpath('.//a[@href]'):
+                if _text(anchor) == "Conference Call Transcript" and (url := _safe_url(_ARM, anchor.get("href"), static_file)):
+                    matches.add((year, quarter, call_date, url))
+    if len(matches) != 1:
+        return None
+    year, quarter, call_date, url = matches.pop()
+    pages, created_at = _pdf_pages(_download(get, url, fmt="pdf"))
+    if not pages or (created_at and created_at > as_of):
+        return None
+    cover = pages[0]
+    if (not re.search(r"\bArm Holdings Plc\s*\(ARM\s*\)", cover, re.I)
+            or not re.search(rf"\bQ{quarter}\s+{year}\s+Earnings Call\b", cover, re.I)
+            or not _day_on_pdf_cover(cover, call_date)):
+        return None
+    blocks = [re.sub(r"\bAN\s+SWER\b", "ANSWER", line.strip()) for page in pages for line in page.splitlines()
+              if len(line.strip()) > 1 and not _NVDA_HEADER.match(line.strip())]
+    text = _excerpt(blocks)
+    if len(text) < 600 or not _has_qa(blocks):
+        return None
+    call_at = _arm_clock(doc, call_date)
+    return PublicCallMaterial(
+        "ARM", call_date, year, quarter, call_at, None, f"Arm Q{quarter} FY{year} Earnings Call",
+        url, _LABELS["ARM"], "transcript", text, _prepared(blocks), call_date_source_url=_ARM_QUARTERS,
+    )
+
+
 def _nvidia(get, event: _Event, as_of: datetime) -> PublicCallMaterial | None:
     rows = _q4_rows(
         get, _NVIDIA, _Q4_REPORTS, "GetFinancialReportListResult", event.fiscal_year,
@@ -344,17 +426,8 @@ def _nvidia(get, event: _Event, as_of: datetime) -> PublicCallMaterial | None:
         return None
     cover = pages[0]
     labels = rf"\bQ{event.fiscal_quarter}\s+{event.fiscal_year}\s+Earnings Call\b"
-    day_labels = (
-        _MONTHS[event.call_date.month - 1],
-        _MONTHS[event.call_date.month - 1][:3],
-    )
-    day_on_cover = any(re.search(
-        rf"\b0?{event.call_date.day}[- ]+(?:{label})[- ]+{event.call_date.year}\b", cover, re.I,
-    ) for label in day_labels) or re.search(
-        rf"\bFINAL TRANSCRIPT\s+{event.call_date.isoformat()}\b", cover, re.I,
-    ) or _month_date(cover) == event.call_date
     issuer_on_cover = re.search(r"NVIDIA[^\n]{0,20}\(NVDA(?: US Equity)?\s*\)", cover, re.I)
-    if not day_on_cover or not re.search(labels, cover, re.I) or not issuer_on_cover:
+    if not _day_on_pdf_cover(cover, event.call_date) or not re.search(labels, cover, re.I) or not issuer_on_cover:
         return None
     blocks = [line.strip() for page in pages for line in page.splitlines()
               if len(line.strip()) > 1 and not _NVDA_HEADER.match(line.strip())]
@@ -395,6 +468,8 @@ def get_us_public_call_material(
     try:
         if canonical == "MSFT":
             material = _microsoft(get, period or _microsoft_period(call_date))
+        elif canonical == "ARM":
+            material = _arm(get, call_date, period, as_of)
         else:
             event = _q4_event(get, canonical, call_date, period, as_of)
             material = (_nvidia(get, event, as_of) if canonical == "NVDA" else _alphabet(get, canonical, event)) if event else None

@@ -1,0 +1,178 @@
+{
+  "retrieved_at": "2026-12-06T02:13:56.679167+00:00",
+  "filings": {
+    "0000789019": [
+      {
+        "period_end": "2026-06-30",
+        "annual_accession": "0001193125-26-323660",
+        "value": 4.81,
+        "filing": {
+          "accession": "0001193125-26-323632",
+          "form": "8-K",
+          "source_kind": "sec_filing",
+          "source_label": "SEC 8-K earnings release (Exhibit 99.1)",
+          "filed": "2026-07-29",
+          "accepted_at": "2026-07-29T20:04:53+00:00",
+          "url": "https://www.sec.gov/Archives/edgar/data/789019/000119312526323632/msft-ex99_1.htm",
+          "period_end": "2026-06-30"
+        }
+      },
+      {
+        "period_end": "2025-06-30",
+        "annual_accession": "0000950170-25-100235",
+        "value": 3.65,
+        "filing": {
+          "accession": "0000950170-25-100226",
+          "form": "8-K",
+          "source_kind": "sec_filing",
+          "source_label": "SEC 8-K earnings release (Exhibit 99.1)",
+          "filed": "2025-07-30",
+          "accepted_at": "2025-07-30T20:08:53+00:00",
+          "url": "https://www.sec.gov/Archives/edgar/data/789019/000095017025100226/msft-ex99_1.htm",
+          "period_end": "2025-06-30"
+        }
+      },
+      {
+        "period_end": "2024-06-30",
+        "annual_accession": "0000950170-24-087843",
+        "value": 2.95,
+        "filing": {
+          "accession": "0000950170-24-087835",
+          "form": "8-K",
+          "source_kind": "sec_filing",
+          "source_label": "SEC 8-K earnings release (Exhibit 99.1)",
+          "filed": "2024-07-30",
+          "accepted_at": "2024-07-30T20:03:22+00:00",
+          "url": "https://www.sec.gov/Archives/edgar/data/789019/000095017024087835/msft-ex99_1.htm",
+          "period_end": "2024-06-30"
+        }
+      }
+    ],
+    "0001652044": [
+      {
+        "period_end": "2025-12-31",
+        "annual_accession": "0001652044-26-000018",
+        "value": 2.82,
+        "filing": {
+          "accession": "0001652044-26-000012",
+          "form": "8-K",
+          "source_kind": "sec_filing",
+          "source_label": "SEC 8-K earnings release (Exhibit 99.1)",
+          "filed": "2026-02-04",
+          "accepted_at": "2026-02-04T21:01:37+00:00",
+          "url": "https://www.sec.gov/Archives/edgar/data/1652044/000165204426000012/googexhibit991q42025.htm",
+          "period_end": "2025-12-31"
+        }
+      },
+      {
+        "period_end": "2024-12-31",
+        "annual_accession": "0001652044-25-000014",
+        "value": 2.15,
+        "filing": {
+          "accession": "0001652044-25-000010",
+          "form": "8-K",
+          "source_kind": "sec_filing",
+          "source_label": "SEC 8-K earnings release (Exhibit 99.1)",
+          "filed": "2025-02-04",
+          "accepted_at": "2025-02-04T21:01:27+00:00",
+          "url": "https://www.sec.gov/Archives/edgar/data/1652044/000165204425000010/googexhibit991q42024.htm",
+          "period_end": "2024-12-31"
+        }
+      }
+    ],
+    "0001018724": [
+      {
+        "period_end": "2025-12-31",
+        "annual_accession": "0001018724-26-000004",
+        "value": 1.95,
+        "filing": {
+          "accession": "0001018724-26-000002",
+          "form": "8-K",
+          "source_kind": "sec_filing",
+          "source_label": "SEC 8-K earnings release (Exhibit 99.1)",
+          "filed": "2026-02-05",
+          "accepted_at": "2026-02-05T21:25:12+00:00",
+          "url": "https://www.sec.gov/Archives/edgar/data/1018724/000101872426000002/amzn-20251231xex991.htm",
+          "period_end": "2025-12-31"
+        }
+      },
+      {
+        "period_end": "2024-12-31",
+        "annual_accession": "0001018724-25-000004",
+        "value": 1.86,
+        "filing": {
+          "accession": "0001018724-25-000002",
+          "form": "8-K",
+          "source_kind": "sec_filing",
+          "source_label": "SEC 8-K earnings release (Exhibit 99.1)",
+          "filed": "2025-02-06",
+          "accepted_at": "2025-02-06T21:09:12+00:00",
+          "url": "https://www.sec.gov/Archives/edgar/data/1018724/000101872425000002/amzn-20241231xex991.htm",
+          "period_end": "2024-12-31"
+        }
+      },
+      {
+        "period_end": "2023-12-31",
+        "annual_accession": "0001018724-24-000008",
+        "value": 1.0,
+        "filing": {
+          "accession": "0001018724-24-000006",
+          "form": "8-K",
+          "source_kind": "sec_filing",
+          "source_label": "SEC 8-K earnings release (Exhibit 99.1)",
+          "filed": "2024-02-01",
+          "accepted_at": "2024-02-01T21:06:02+00:00",
+          "url": "https://www.sec.gov/Archives/edgar/data/1018724/000101872424000006/amzn-20231231xex991.htm",
+          "period_end": "2023-12-31"
+        }
+      },
+      {
+        "period_end": "2022-12-31",
+        "annual_accession": "0001018724-23-000004",
+        "value": 0.03,
+        "filing": {
+          "accession": "0001018724-23-000002",
+          "form": "8-K",
+          "source_kind": "sec_filing",
+          "source_label": "SEC 8-K earnings release (Exhibit 99.1)",
+          "filed": "2023-02-02",
+          "accepted_at": "2023-02-02T21:08:48+00:00",
+          "url": "https://www.sec.gov/Archives/edgar/data/1018724/000101872423000002/amzn-20221231xex991.htm",
+          "period_end": "2022-12-31"
+        }
+      }
+    ],
+    "0001326801": [
+      {
+        "period_end": "2025-12-31",
+        "annual_accession": "0001628280-26-003942",
+        "value": 8.88,
+        "filing": {
+          "accession": "0001628280-26-003832",
+          "form": "8-K",
+          "source_kind": "sec_filing",
+          "source_label": "SEC 8-K earnings release (Exhibit 99.1)",
+          "filed": "2026-01-28",
+          "accepted_at": "2026-01-28T21:04:20+00:00",
+          "url": "https://www.sec.gov/Archives/edgar/data/1326801/000162828026003832/meta-12312025xexhibit991.htm",
+          "period_end": "2025-12-31"
+        }
+      },
+      {
+        "period_end": "2024-12-31",
+        "annual_accession": "0001326801-25-000017",
+        "value": 8.02,
+        "filing": {
+          "accession": "0001326801-25-000014",
+          "form": "8-K",
+          "source_kind": "sec_filing",
+          "source_label": "SEC 8-K earnings release (Exhibit 99.1)",
+          "filed": "2025-01-29",
+          "accepted_at": "2025-01-29T21:47:14+00:00",
+          "url": "https://www.sec.gov/Archives/edgar/data/1326801/000132680125000014/meta-12312024xexhibit991.htm",
+          "period_end": "2024-12-31"
+        }
+      }
+    ]
+  }
+}

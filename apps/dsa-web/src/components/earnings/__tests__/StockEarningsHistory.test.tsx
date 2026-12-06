@@ -1,6 +1,6 @@
 import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { stockEarningsApi, type EarningsQuarter, type StockEarningsCall, type StockEarningsHistory } from '../../../api/stockEarnings';
+import { stockEarningsApi, type EarningsFiling, type EarningsQuarter, type StockEarningsCall, type StockEarningsHistory } from '../../../api/stockEarnings';
 import type { ReportMeta } from '../../../types/analysis';
 import { ReportOverview } from '../../report/ReportOverview';
 import { StockEarningsHistoryReportButton } from '../StockEarningsHistory';
@@ -17,6 +17,11 @@ const FILING = 'https://www.sec.gov/Archives/edgar/data/1/1/first.htm';
 const OLD_FILING = 'https://www.sec.gov/Archives/edgar/data/1/2/second.htm';
 const CALL = 'https://investor.nvidia.com/events-and-presentations/source';
 const EVENT = 'https://investor.nvidia.com/events-and-presentations/date';
+const ISSUER_RELEASE = 'https://investor.nvidia.com/news/verified-earnings-release';
+const releaseFiling: EarningsFiling = {
+  sourceKind: 'issuer_release', accession: null, form: 'Earnings release', filed: '2026-11-20', acceptedAt: null,
+  publishedAt: '2026-11-20T21:30:00Z', knownBy: '2026-11-20T21:30:00Z', sourceLabel: 'NVIDIA Investor Relations', url: ISSUER_RELEASE,
+};
 const first: EarningsQuarter = {
   periodStart: '2026-07-01', periodEnd: FIRST, fiscalYear: 2027, fiscalQuarter: 3, currency: 'USD',
   filing: { accession: 'first', form: '10-Q', filed: '2026-11-27', acceptedAt: '2026-11-25T20:10:00Z', url: FILING },
@@ -205,5 +210,151 @@ describe('Stock earnings history', () => {
     expect(screen.getByText('No verified quarterly filings are available.')).toBeVisible();
     expect(screen.queryByRole('table')).not.toBeInTheDocument();
     expect(callClient).not.toHaveBeenCalled();
+  });
+
+  it('identifies a supplemented metric by source and names missing items for each fiscal quarter', async () => {
+    const supplemented = {
+      ...first, accountingBasis: 'us_gaap' as const, metrics: { ...first.metrics, grossProfit: 3e9 },
+      metricFilings: { grossProfit: [releaseFiling] },
+    };
+    historyClient.mockResolvedValue(current({ source: 'sec_edgar_and_issuer_ir', status: 'partial', reason: 'incomplete_metrics',
+      quarters: [supplemented, second] }));
+    open();
+    expect(await screen.findByTestId('stock-earnings-disclosure-kind')).toHaveTextContent('SEC 正式申报');
+    const table = within(screen.getByRole('table', { name: '季度财务指标' }));
+    expect(table.getByRole('rowheader', { name: /毛利润/ })).toHaveTextContent('公司公告补充');
+    expect(screen.queryByText('本财季暂未核实')).not.toBeInTheDocument();
+    const other = screen.getByText('查看其他财季缺项 (1)');
+    fireEvent.click(other);
+    expect(other.parentElement).toHaveTextContent('2027 财年 Q2 · 净利润 / 稀释每股收益 / 毛利润 / 经营现金流 / 毛利率');
+    fireEvent.click(screen.getByText('查看指标来源'));
+    expect(screen.getByRole('link', { name: /查看公司业绩公告/ })).toHaveAttribute('href', ISSUER_RELEASE);
+    fireEvent.change(screen.getByLabelText('财季'), { target: { value: SECOND } });
+    expect(screen.getByText('本财季暂未核实').parentElement).toHaveTextContent('净利润 / 稀释每股收益 / 毛利润 / 经营现金流 / 毛利率');
+    const missing = within(screen.getByRole('row', { name: /经营现金流/ }));
+    expect(missing.getByText('该财季暂无经核实的数值')).toBeInTheDocument();
+    expect(missing.getAllByText('暂无可比数据')).toHaveLength(2);
+  });
+
+  it('labels the original and the restatement source while comparing on the restated sales base', async () => {
+    const source = 'https://www.nokia.com/about-us/news/releases/2026/q3-results/';
+    historyClient.mockResolvedValue(current({ symbol: 'NOK', source: 'issuer_ir', quarters: [{
+      ...first, currency: 'EUR', accountingBasis: 'ifrs', filing: { ...releaseFiling, url: source, sourceLabel: 'Nokia' },
+      metrics: { revenue: 5_154_000_000 }, comparisons: { yoy: { revenue: {
+        previous: 4_700_000_000, originalPrevious: 4_828_000_000, current: 5_154_000_000, delta: 454_000_000,
+        changePct: 454_000_000 / 4_700_000_000 * 100, turn: null, previousPeriodEnd: '2025-09-30', comparisonSourceUrl: source,
+      } } },
+    }] }));
+    render(<StockEarningsHistoryReportButton scope={{ stockCode: 'NOK' }} stockName="Nokia" language="en" />);
+    fireEvent.click(screen.getByRole('button', { name: 'Earnings history' }));
+    const table = await screen.findByRole('table', { name: 'Quarterly financial metrics' });
+    const sales = within(table).getByRole('row', { name: /Revenue/ });
+    const highlight = screen.getByRole('region', { name: 'Financial highlights' });
+    expect(sales).toHaveTextContent('+9.7%');
+    expect(highlight).toHaveTextContent('YoY from €4.7B to €5.15B (+9.7%)');
+    for (const section of [sales, highlight]) {
+      expect(within(section).getByRole('link', { name: 'Restated in this release. Originally reported €4.828B.' }))
+        .toHaveAttribute('href', source);
+    }
+  });
+
+  it('links a comparison basis disclosed in the current release without calling it a restatement', async () => {
+    const reported = first.comparisons?.yoy?.revenue;
+    if (!reported) throw new Error('Test fixture must include a comparable revenue observation');
+    historyClient.mockResolvedValue(current({ quarters: [{
+      ...first, comparisons: { yoy: { revenue: { ...reported, originalPrevious: null, comparisonSourceUrl: ISSUER_RELEASE } } },
+    }] }));
+    open();
+    const table = await screen.findByRole('table', { name: '季度财务指标' });
+    const change = within(table).getByRole('row', { name: /营收/ });
+    const highlights = screen.getByRole('region', { name: '财务亮点' });
+    expect(change).toHaveTextContent('+25%');
+    for (const section of [change, highlights]) {
+      expect(within(section).getByRole('link', { name: '比较基数由本次公告披露' })).toHaveAttribute('href', ISSUER_RELEASE);
+      expect(within(section).queryByText(/按本次公告重列/)).not.toBeInTheDocument();
+    }
+  });
+
+  it('shows a verified preliminary quarter using the company publication and marks its plotted data', async () => {
+    const preliminary = { ...first, filing: releaseFiling, accountingBasis: 'us_gaap' as const,
+      metrics: { ...first.metrics, dilutedEps: null } };
+    historyClient.mockResolvedValue(current({ source: 'sec_edgar_and_issuer_ir', status: 'partial', coverageReason: 'limited_quarter_coverage',
+      reason: 'limited_quarter_coverage', quarters: [preliminary, { ...second, accountingBasis: 'us_gaap' }],
+      newerPeriodicFiling: { ...first.filing, periodEnd: FIRST } }));
+    open();
+    expect(await screen.findByTestId('stock-earnings-disclosure-kind')).toHaveTextContent('公司业绩预披露');
+    expect(screen.getByText(/公司发布日期/).querySelector('time')).toHaveAttribute('datetime', releaseFiling.publishedAt);
+    expect(screen.getByRole('link', { name: /查看公司业绩公告/ })).toHaveAttribute('href', ISSUER_RELEASE);
+    expect(screen.queryByRole('link', { name: /查看 SEC 原始申报/ })).not.toBeInTheDocument();
+    const formalNotice = within(screen.getByRole('region', { name: '已发布正式申报' }));
+    expect(formalNotice.getByText(/结构化指标暂未取得/)).toBeVisible();
+    expect(formalNotice.getByRole('link', { name: '10-Q · 2026-11-27' })).toHaveAttribute('href', FILING);
+    expect(screen.getByText('本财季暂未核实').parentElement).toHaveTextContent('稀释每股收益');
+    expect(screen.getByText(/已核实 2 个财季/)).toBeVisible();
+    const trend = within(screen.getByRole('region', { name: '季度趋势' }));
+    expect(trend.getByRole('button', { name: /Q3.*公司业绩预披露/ }).querySelector('[data-trend-source]'))
+      .toHaveAttribute('data-trend-source', 'issuer_release');
+    expect(screen.getByRole('table')).toHaveTextContent('+25%');
+  });
+
+  it('classifies an exact-time SEC 8-K exhibit as preliminary at the historical cutoff', async () => {
+    const asOf = '2026-11-25T21:00:34Z';
+    const secUrl = 'https://www.sec.gov/Archives/edgar/data/1/77/ex991.htm';
+    const exhibit: EarningsFiling = {
+      ...first.filing, sourceKind: 'sec_filing', form: '8-K', acceptedAt: asOf, knownBy: asOf,
+      sourceLabel: 'SEC 8-K EX-99.1', url: secUrl,
+    };
+    historyClient.mockResolvedValue(current({ asOf, reportId: 9, quarters: [
+      { ...first, filing: { ...first.filing, acceptedAt: '2026-11-25T21:00:35Z' } },
+      { ...first, filing: exhibit },
+      { ...first, filing: { ...exhibit, acceptedAt: '2026-11-25T21:00:35Z' }, periodEnd: '2026-10-31', fiscalQuarter: 4 },
+      { ...first, filing: { ...releaseFiling, filed: '2026-11-26', publishedAt: null, knownBy: '2026-11-26T05:00:00Z' } },
+    ] }));
+    render(<StockEarningsHistoryReportButton scope={{ stockCode: 'NVDA', reportId: 9, reportCutoff: asOf }} stockName="NVIDIA" />);
+    fireEvent.click(screen.getByRole('button', { name: '历史财报' }));
+    const picker = await screen.findByLabelText('财季');
+    expect(within(picker).getAllByRole('option')).toHaveLength(1);
+    expect(within(picker).getByRole('option')).toHaveTextContent('公司业绩预披露');
+    expect(screen.getByTestId('stock-earnings-disclosure-kind')).toHaveTextContent('公司业绩预披露');
+    const observed = screen.getByText(/SEC 接收时间/).querySelector('time');
+    expect(observed).toHaveAttribute('datetime', asOf);
+    expect(observed).toHaveTextContent('16:00:34');
+    expect(screen.getByRole('link', { name: '查看 SEC 业绩公告附件 · SEC 8-K EX-99.1' })).toHaveAttribute('href', secUrl);
+    expect(screen.queryByRole('link', { name: /查看 SEC 原始申报/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: /查看公司业绩公告/ })).not.toBeInTheDocument();
+    expect(screen.getByRole('region', { name: '季度趋势' }).querySelector('[data-trend-source="sec_exhibit"]')).toBeInTheDocument();
+  });
+
+  it('keeps historical releases and supplemented values out until every source is knowable', async () => {
+    const asOf = '2026-11-25T21:00:00Z';
+    const separateRelease = { ...releaseFiling, knownBy: '2026-11-26T00:00:00Z' };
+    historyClient.mockResolvedValue(current({ asOf, reportId: 9, source: 'sec_edgar_and_issuer_ir', quarters: [
+      { ...first, filing: separateRelease, periodEnd: '2026-10-31', fiscalQuarter: 4 },
+      { ...first, metrics: { ...first.metrics, grossProfit: 3e9 }, metricFilings: { grossProfit: [first.filing, separateRelease] } },
+    ], newerPeriodicFiling: { ...first.filing, periodEnd: '2026-10-31', knownBy: separateRelease.knownBy } }));
+    render(<StockEarningsHistoryReportButton scope={{ stockCode: 'NVDA', reportId: 9, reportCutoff: asOf }} stockName="NVIDIA" />);
+    fireEvent.click(screen.getByRole('button', { name: '历史财报' }));
+    const picker = await screen.findByLabelText('财季');
+    expect(within(picker).getAllByRole('option')).toHaveLength(1);
+    expect(picker).toHaveValue(FIRST);
+    expect(screen.getByText('本财季暂未核实').parentElement).toHaveTextContent('毛利润');
+    expect(screen.queryByText('公司公告补充')).not.toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: /查看公司业绩公告/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole('region', { name: '已发布正式申报' })).not.toBeInTheDocument();
+  });
+
+  it.each([
+    ['fund_not_applicable', '此标的是 ETF 或基金。适用的是基金定期披露，暂无单家公司财报与电话会。'],
+    ['unsupported_symbol', '暂无法核实此代码对应的上市发行人，无法关联公司财报。'],
+    ['no_standalone_issuer_quarters', '目前暂无该公司的独立季度财报可供核实。'],
+  ])('explains %s without showing metric values', async (reason, label) => {
+    historyClient.mockResolvedValue(current({ status: 'unavailable', reason, quarters: [], issuerUrl: ISSUER_RELEASE }));
+    open();
+    expect(await screen.findByText(label)).toBeVisible();
+    expect(screen.queryByRole('table')).not.toBeInTheDocument();
+    expect(callClient).not.toHaveBeenCalled();
+    if (reason === 'no_standalone_issuer_quarters') {
+      expect(screen.getByRole('link', { name: '查看公司公开披露' })).toHaveAttribute('href', ISSUER_RELEASE);
+    }
   });
 });

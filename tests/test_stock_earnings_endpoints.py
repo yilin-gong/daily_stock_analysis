@@ -42,7 +42,7 @@ def stock_view(monkeypatch):
     app.include_router(stock_earnings.router, prefix="/api/v1/stocks")
     app.dependency_overrides[get_config_dep] = lambda: None
     app.dependency_overrides[get_database_manager] = lambda: SimpleNamespace(get_analysis_history_by_id=lambda i: record if i == 8 else None)
-    monkeypatch.setattr(stock_earnings, "load_quarterly_earnings", history)
+    monkeypatch.setattr(stock_earnings, "load_stock_earnings_history", history)
     monkeypatch.setattr(stock_earnings, "get_us_earnings_call", call)
     return TestClient(app), seen, record
 

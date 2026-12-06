@@ -11,7 +11,7 @@ from src.market_phase_summary import extract_market_phase_summary
 from src.services.alpaca_volume_data import alpaca_volume_symbol
 from src.services.report_technical_chart import SNAPSHOT_KEY, _aware_time, _mapping
 from src.services.us_earnings_calls import get_us_earnings_call
-from src.services.us_quarterly_earnings import load_quarterly_earnings
+from src.services.stock_earnings_history import load_stock_earnings_history
 from src.storage import DatabaseManager
 
 router = APIRouter()
@@ -54,7 +54,7 @@ def stock_earnings_history(
     scope, reason = _view_scope(stock_code, report_id, db)
     if reason:
         return {**scope, "status": "unavailable", "reason": reason, "quarters": []}
-    history = load_quarterly_earnings(scope["symbol"], as_of=scope["as_of"], db_manager=db)
+    history = load_stock_earnings_history(scope["symbol"], as_of=scope["as_of"], db_manager=db)
     return {**history, **scope}
 
 
@@ -73,10 +73,10 @@ def stock_earnings_call(
 
     # Bind the issuer's fiscal year and quarter to an actual disclosed period,
     # including non-calendar fiscal years and the report's historical cutoff.
-    history = load_quarterly_earnings(scope["symbol"], as_of=scope["as_of"], db_manager=db)
+    history = load_stock_earnings_history(scope["symbol"], as_of=scope["as_of"], db_manager=db)
     quarter = next((item for item in history.get("quarters", []) if str(item["period_end"]) == period_end.isoformat()), None)
     if quarter is None:
-        reason = history.get("reason") if not history.get("quarters") else None
+        reason = history.get("reason") if not history.get("quarters") or history.get("reason") == "source_pending" else None
         return {**scope, "status": "pending" if reason == "source_pending" else "unavailable", "reason": reason or "quarter_unavailable"}
     call = get_us_earnings_call(
         scope["symbol"], fiscal_year=quarter["fiscal_year"], fiscal_quarter=quarter["fiscal_quarter"],

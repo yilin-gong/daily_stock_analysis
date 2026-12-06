@@ -6,9 +6,11 @@ import gzip
 import json
 import logging
 import re
+import time
 from collections import defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta, timezone
+from functools import lru_cache
 from math import isfinite
 from pathlib import Path
 from typing import Any, Mapping
@@ -20,10 +22,13 @@ from src.storage import DatabaseManager
 
 logger = logging.getLogger(__name__)
 _FILING_SNAPSHOTS = Path(__file__).resolve().parents[2] / "resources" / "us_earnings" / "filings"
+_FUND_DIRECTORY = Path(__file__).with_name("us_earnings_funds.json.gz")
 _MAX_SNAPSHOT_BYTES = 4 * 1024 * 1024
+_MAX_FUND_DIRECTORY_BYTES = 512 * 1024
 _CONCEPTS = {
     "revenue": ("us-gaap:RevenueFromContractWithCustomerExcludingAssessedTax", "us-gaap:Revenues",
-                "us-gaap:SalesRevenueNet", "ifrs-full:Revenue"),
+                "us-gaap:SalesRevenueNet", "us-gaap:RevenueFromContractWithCustomerIncludingAssessedTax",
+                "us-gaap:RegulatedAndUnregulatedOperatingRevenue", "ifrs-full:Revenue"),
     "net_income": ("us-gaap:NetIncomeLoss", "us-gaap:ProfitLoss", "ifrs-full:ProfitLossAttributableToOwnersOfParent", "ifrs-full:ProfitLoss"),
     "diluted_eps": ("us-gaap:EarningsPerShareDiluted", "ifrs-full:DilutedEarningsLossPerShare"),
     "gross_profit": ("us-gaap:GrossProfit", "ifrs-full:GrossProfit"),
@@ -217,6 +222,52 @@ def _prior_number(year: int, quarter: int) -> tuple[int, int]:
     return (year, quarter - 1) if quarter > 1 else (year - 1, 4)
 
 
+def _reconcile_fiscal_years(facts: list[_Fact]) -> list[_Fact]:
+    """Use a complete, already-filed fiscal year to disambiguate a reused quarter label."""
+    annual_ends: dict[int, dict[date, datetime]] = defaultdict(dict)
+    quarter_ends: dict[tuple[int, int], set[date]] = defaultdict(set)
+    for point in facts:
+        year, quarter = point.fiscal_year, point.fiscal_quarter
+        if year is None or quarter is None or point.end != point.filing.end:
+            continue
+        if quarter == 4 and point.filing.form in _ANNUAL_FORMS and _within(point.start, point.end, 4):
+            end = point.end
+            previous = annual_ends[year].get(end, point.filing.accepted_at)
+            annual_ends[year][end] = min(previous, point.filing.accepted_at)
+        elif quarter < 4:
+            quarter_ends[year, quarter].add(point.end)
+
+    corrections: set[tuple[str, int, int]] = set()
+    for point in facts:
+        year, quarter = point.fiscal_year, point.fiscal_quarter
+        if (year is None or quarter is None or quarter == 4 or point.end != point.filing.end
+                or len(quarter_ends[year, quarter]) < 2 or not _within(point.start, point.end, quarter)):
+            continue
+        # A mislabeled Q1 starts on the day after the preceding annual close.
+        # For Q2/Q3, require the actual year-to-date context with that same start.
+        # The original SEC form, dates, values and link remain unchanged.
+        prior_ends = annual_ends.get(year, {})
+        if len(prior_ends) != 1:
+            continue
+        end, accepted_at = next(iter(prior_ends.items()))
+        if point.start == end + _ONE_DAY and accepted_at <= point.filing.accepted_at:
+            corrections.add((point.filing.accession, year, quarter))
+    return [
+        replace(point, fiscal_year=point.fiscal_year + 1)
+        if point.fiscal_year is not None and (point.filing.accession, point.fiscal_year, point.fiscal_quarter) in corrections
+        else point for point in facts
+    ]
+
+
+def _accounting_basis(metrics: Mapping[str, _Metric]) -> str | None:
+    namespaces = {concept.split(":", 1)[0] for metric in metrics.values() for concept in metric.concepts}
+    if namespaces == {"us-gaap"}:
+        return "us_gaap"
+    if namespaces == {"ifrs-full"}:
+        return "ifrs"
+    return None
+
+
 def _selection(candidates: list[tuple[_Metric, _Fact]], currency: str | None) -> _Metric | None:
     allowed = [(item, fact) for item, fact in candidates if currency is None or item.unit.split("/", 1)[0] == currency]
     if not allowed:
@@ -321,7 +372,19 @@ def _compare(
     return result
 
 
-def normalize_quarterly_earnings(symbol: str, source: Mapping[str, Any], *, as_of: datetime) -> dict[str, Any]:
+def _newer_periodic_filing(filings: Mapping[str, _Filing], end: date | None) -> dict[str, Any] | None:
+    newest = max((filing for filing in filings.values() if end is None or filing.end > end),
+                 key=lambda filing: (filing.end, filing.accepted_at), default=None)
+    return {**newest.public(), "period_end": newest.end.isoformat()} if newest else None
+
+
+def _fact_key(point: _Fact) -> tuple:
+    return point.filing.accession, point.concept, point.unit, point.start, point.end
+
+
+def normalize_quarterly_earnings(
+    symbol: str, source: Mapping[str, Any], *, as_of: datetime, inline_facts: tuple[Mapping, ...] = (),
+) -> dict[str, Any]:
     cutoff = _instant(as_of)
     if cutoff is None:
         return _empty(symbol, None, "invalid_as_of")
@@ -333,11 +396,14 @@ def normalize_quarterly_earnings(symbol: str, source: Mapping[str, Any], *, as_o
         result["source_quality"] = "stale"
     if fetched := _instant(source.get("source_fetched_at") or source.get("fetched_at")):
         result["source_fetched_at"] = fetched.isoformat()
+    if source.get("reason") == "fund_not_applicable":
+        return {**result, "reason": "fund_not_applicable"}
     if not isinstance(cik, str) or not re.fullmatch(r"[0-9]{10}", cik) or not int(cik):
         return {**result, "reason": "source_pending" if source.get("reason") == "provider_pending" else "source_unavailable"}
     result["cik"] = cik
     raw_filings, raw_facts = source.get("filings"), source.get("facts")
     filings = _filings(raw_filings, cik, cutoff)
+    result["newer_periodic_filing"] = _newer_periodic_filing(filings, None)
     published_through = max((filing.accepted_at for filing in filings.values()), default=None)
     announcements = sorted(_filings(raw_filings, cik, cutoff, announcements=True).values(), key=lambda item: item.accepted_at, reverse=True)
     result["recent_announcements"] = [item.public() for item in announcements if published_through is None or item.accepted_at > published_through][:2]
@@ -345,9 +411,16 @@ def normalize_quarterly_earnings(symbol: str, source: Mapping[str, Any], *, as_o
     if facts_cik is not None and (not str(facts_cik).isascii() or not str(facts_cik).isdigit() or int(facts_cik) != int(cik)):
         return {**result, "reason": "source_unavailable"}
     facts = _facts(raw_facts, filings)
+    for edition in inline_facts:
+        if edition.get("cik") == cik:
+            recovered = {_fact_key(point): point for point in _facts(edition, filings)}
+            for point in facts:
+                recovered.pop(_fact_key(point), None)  # CompanyFacts stays authoritative for an existing context.
+            facts.extend(recovered.values())
+    facts = _reconcile_fiscal_years(facts)
     if not facts and source.get("reason") == "provider_pending":
         return {**result, "reason": "source_pending"}
-    if not raw_facts or not raw_filings:
+    if not facts and (not raw_facts or not raw_filings):
         return {**result, "reason": "source_unavailable"}
 
     groups: dict[tuple[int, int, date], list[_Fact]] = defaultdict(list)
@@ -375,9 +448,10 @@ def normalize_quarterly_earnings(symbol: str, source: Mapping[str, Any], *, as_o
     shown = list(quarters.values())[:_ROWS]
     if not shown:
         return result
+    result["newer_periodic_filing"] = _newer_periodic_filing(filings, shown[0].end)
     result["quarters"] = [{
         "period_start": row.start.isoformat(), "period_end": row.end.isoformat(), "fiscal_year": row.year, "fiscal_quarter": row.number,
-        "filing": row.filing.public(), "currency": row.currency,
+        "filing": row.filing.public(), "currency": row.currency, "accounting_basis": _accounting_basis(row.metrics),
         "metrics": {name: row.metrics[name].value if name in row.metrics else None for name in _METRICS},
         "metric_methods": {name: metric.method for name, metric in row.metrics.items()},
         "metric_filings": {name: [filing.public() for filing in metric.filings] for name, metric in row.metrics.items()},
@@ -399,7 +473,23 @@ def normalize_quarterly_earnings(symbol: str, source: Mapping[str, Any], *, as_o
 def _empty(symbol: str, as_of: datetime | None, reason: str) -> dict[str, Any]:
     return {"symbol": symbol, "cik": None, "source": "sec_edgar", "status": "unavailable", "reason": reason,
             "as_of": as_of.isoformat() if as_of is not None else None, "quarters": [], "recent_announcements": [],
-            "source_quality": None, "source_fetched_at": None, "coverage_reason": None}
+            "source_quality": None, "source_fetched_at": None, "coverage_reason": None, "newer_periodic_filing": None}
+
+
+@lru_cache(maxsize=1)
+def _fund_symbols() -> frozenset[str]:
+    try:
+        with gzip.open(_FUND_DIRECTORY, "rb") as handle:
+            raw = handle.read(_MAX_FUND_DIRECTORY_BYTES + 1)
+        if len(raw) > _MAX_FUND_DIRECTORY_BYTES:
+            return frozenset()
+        payload = _map(json.loads(raw))
+        symbols = payload.get("symbols")
+        if not isinstance(symbols, list):
+            return frozenset()
+        return frozenset(symbol for symbol in symbols if isinstance(symbol, str) and re.fullmatch(r"[A-Z]{1,5}(?:\.[A-Z])?", symbol))
+    except (ValueError, OSError, EOFError, RecursionError):
+        return frozenset()
 
 
 def _verified_snapshot(symbol: str, live: Mapping[str, Any], now: datetime) -> dict | None:
@@ -429,8 +519,57 @@ def _verified_snapshot(symbol: str, live: Mapping[str, Any], now: datetime) -> d
     return {**snapshot, "source_quality": "stale", "reason": "stale_source"}
 
 
+def _latest_quarter_end(result: Mapping[str, Any]) -> date | None:
+    return _date(result["quarters"][0]["period_end"]) if result["quarters"] else None
+
+
+def _latest_quarter_has_missing_metrics(result: Mapping[str, Any]) -> bool:
+    if not result["quarters"]:
+        return False
+    quarter = result["quarters"][0]
+    return quarter["filing"]["form"] in _QUARTERLY_FORMS and any(quarter["metrics"].get(name) is None for name in _REQUIRED)
+
+
+def _recovered_core_metrics(current: Mapping[str, Any], recovered: Mapping[str, Any]) -> bool:
+    if not current["quarters"] or not recovered["quarters"]:
+        return False
+    original, supplement = current["quarters"][0], recovered["quarters"][0]
+    if original["filing"]["accession"] != supplement["filing"]["accession"] or any(
+        original.get(key) != supplement.get(key) for key in ("period_start", "period_end", "currency", "accounting_basis")
+    ):
+        return False
+    a, b = original["metrics"], supplement["metrics"]
+    return all(b.get(name) == value for name, value in a.items() if value is not None) and any(
+        a.get(name) is None and b.get(name) is not None for name in _REQUIRED
+    )
+
+
+def _recover_newer_periodic_facts(
+    code: str, source: Mapping[str, Any], current: dict, *, cutoff: datetime, db_manager: DatabaseManager | None,
+) -> dict:
+    from src.services.us_periodic_inline import read_periodic_filing_facts
+
+    cik = current["cik"]
+    end = _latest_quarter_end(current)
+    missing_latest = _latest_quarter_has_missing_metrics(current)
+    by_period = {}
+    for filing in _filings(source.get("filings"), cik, cutoff).values():
+        previous = by_period.get(filing.end)
+        if (end is None or filing.end > end or (missing_latest and filing.end == end)) and (
+            previous is None or filing.accepted_at > previous.accepted_at
+        ):
+            by_period[filing.end] = filing
+    dates = sorted(by_period, reverse=True)[:2]
+    deadline = time.monotonic() + 3.0
+    editions = tuple(edition for date_key in dates if (edition := read_periodic_filing_facts(
+        cik, by_period[date_key], db_manager=db_manager, deadline=deadline,
+    )))
+    return normalize_quarterly_earnings(code, source, as_of=cutoff, inline_facts=editions) if editions else current
+
+
 def load_quarterly_earnings(
     symbol: str, *, as_of: datetime | None = None, db_manager: DatabaseManager | None = None,
+    filing_source: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Load the latest eight verified SEC quarters available by the cutoff."""
     from src.services.us_filing_source import get_filing_source
@@ -442,21 +581,46 @@ def load_quarterly_earnings(
     code = alpaca_volume_symbol(symbol)
     if code is None:
         return _empty(symbol, cutoff, "invalid_symbol")
+    if code in _fund_symbols():
+        return _empty(code, cutoff, "fund_not_applicable")
     try:
-        source = get_filing_source(code, db_manager=db_manager)
+        source = filing_source if filing_source is not None else get_filing_source(code, db_manager=db_manager)
         latest = normalize_quarterly_earnings(code, source, as_of=cutoff)
     except Exception as exc:
         logger.warning("Quarterly SEC evidence unavailable for %s (%s)", code, type(exc).__name__)
         source = {}
         latest = _empty(code, cutoff, "source_unavailable")
-    if latest["quarters"] or latest["reason"] not in {"source_unavailable", "source_pending"}:
+    if source.get("reason") in {"issuer_mismatch", "unsupported_asset", "symbol_not_found", "fund_not_applicable"}:
         return latest
-    if source.get("reason") in {"issuer_mismatch", "unsupported_asset", "symbol_not_found"}:
+    if source.get("source_quality") == "fresh" and (latest["newer_periodic_filing"] or _latest_quarter_has_missing_metrics(latest)):
+        try:
+            latest = _recover_newer_periodic_facts(code, source, latest, cutoff=cutoff, db_manager=db_manager)
+        except Exception as exc:
+            logger.warning("SEC inline XBRL evidence unavailable for %s (%s)", code, type(exc).__name__)
+    live_end = _latest_quarter_end(latest)
+    if (live_end is not None and latest["source_quality"] != "stale" and not latest["newer_periodic_filing"]
+            and not _latest_quarter_has_missing_metrics(latest)):
+        # Some accepted filings are visible in EDGAR before CompanyFacts has
+        # their consolidated facts. The older available quarters do not prove
+        # coverage of the newest known filing.
         return latest
     snapshot = _verified_snapshot(code, source, now)
     if snapshot:
         verified = normalize_quarterly_earnings(code, snapshot, as_of=cutoff)
+        recovered_end = _latest_quarter_end(verified)
+        if live_end is not None and (recovered_end is None or recovered_end < live_end or (
+            recovered_end == live_end and not _recovered_core_metrics(latest, verified)
+        )):
+            return latest
         if verified["quarters"] or verified["recent_announcements"]:
+            notice = latest["newer_periodic_filing"]
+            notice_end = _date(notice["period_end"]) if notice else None
+            bundled_notice = verified["newer_periodic_filing"]
+            bundled_notice_end = _date(bundled_notice["period_end"]) if bundled_notice else None
+            if notice_end is not None and (recovered_end is None or notice_end > recovered_end) and (
+                bundled_notice_end is None or notice_end > bundled_notice_end
+            ):
+                verified["newer_periodic_filing"] = notice
             if latest["recent_announcements"] and latest["cik"] == verified["cik"]:
                 # An 8-K may be available online even when CompanyFacts is down.
                 # Keep separately dated notices newer than the recovered periodic filing.

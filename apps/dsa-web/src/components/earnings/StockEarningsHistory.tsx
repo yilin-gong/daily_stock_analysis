@@ -2,7 +2,7 @@ import { useCallback, useEffect, useId, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { ChevronDown, ExternalLink, FileChartColumn } from 'lucide-react';
 import {
-  EARNINGS_METRICS, stockEarningsApi, type EarningsComparison, type EarningsFiling, type EarningsMetric,
+  EARNINGS_METRICS, isPreliminaryEarningsFiling, isSecEarningsExhibit, stockEarningsApi, type EarningsComparison, type EarningsFiling, type EarningsMetric,
   type EarningsQuarter, type StockEarningsCall, type StockEarningsHistory, type StockEarningsScope,
 } from '../../api/stockEarnings';
 import { useUiLanguage } from '../../contexts/UiLanguageContext';
@@ -16,6 +16,7 @@ import { STOCK_EARNINGS_TEXT } from './stockEarningsText';
 type Copy = (typeof STOCK_EARNINGS_TEXT)[ReportLanguage];
 type Scope = { stockCode: string; reportId?: number; reportCutoff?: string | null };
 type LanguageProps = { language?: ReportLanguage };
+const UNKNOWN_ISSUER_REASONS = new Set(['invalid_symbol', 'unsupported_symbol', 'issuer_not_found', 'issuer_not_verified']);
 const CALL_SECTIONS = ['management', 'guidance', 'qa'] as const;
 const RECHECK_MS = [2_000, 8_000, 15_000];
 const pendingHistory = (data: StockEarningsHistory) => data.status === 'pending' || data.reason === 'source_pending';
@@ -45,25 +46,44 @@ function validDate(day: string | null | undefined) {
   return Number.isFinite(sessionTimestamp(day));
 }
 
+function disclosureUrl(filing: EarningsFiling) {
+  const kind = filing.sourceKind ?? 'sec_filing';
+  if (kind === 'issuer_release') return safeSource(filing.url);
+  return kind === 'sec_filing' ? safeSource(filing.url, true) : null;
+}
+
 function knownBy(filing: EarningsFiling | undefined, cutoff: string | null, report: boolean) {
   if (!filing) return false;
+  const issuer = filing.sourceKind === 'issuer_release';
   const asOf = hourTimestamp(cutoff);
-  const accepted = hourTimestamp(filing.acceptedAt);
-  if (!Number.isFinite(asOf)) return !report && (Number.isFinite(accepted) || validDate(filing.filed));
-  if (Number.isFinite(accepted)) return accepted <= asOf;
-  return !report && validDate(filing.filed) && filing.filed! <= easternSessionDate(asOf);
+  const publication = hourTimestamp(issuer ? filing.publishedAt : filing.acceptedAt);
+  if (isSecEarningsExhibit(filing) && !Number.isFinite(publication)) return false;
+  const observed = Math.max(...[hourTimestamp(filing.knownBy), publication].filter(Number.isFinite));
+  if (!Number.isFinite(asOf)) return !report && (Number.isFinite(observed) || (!issuer && validDate(filing.filed)));
+  if (Number.isFinite(observed)) return observed <= asOf;
+  return !issuer && !report && validDate(filing.filed) && filing.filed! <= easternSessionDate(asOf);
 }
 
 function visibleQuarters(history: StockEarningsHistory, report: boolean) {
   if (history.status === 'unavailable' && history.reason !== 'stale_source' && history.sourceQuality !== 'stale') return [];
   const seen = new Set<string>();
-  return [...history.quarters].sort((a, b) => b.periodEnd.localeCompare(a.periodEnd)).filter((quarter) => {
-    const knownDate = easternSessionDate(hourTimestamp(quarter.filing?.acceptedAt)) || quarter.filing?.filed;
-    if (seen.has(quarter.periodEnd) || !validDate(quarter.periodStart) || !validDate(quarter.periodEnd)
-      || quarter.periodStart > quarter.periodEnd || !knownBy(quarter.filing, history.asOf, report)
-      || !knownDate || quarter.periodEnd > knownDate) return false;
-    seen.add(quarter.periodEnd);
-    return true;
+  const sorted = [...history.quarters].sort((a, b) => b.periodEnd.localeCompare(a.periodEnd)
+    || Number(isPreliminaryEarningsFiling(a.filing)) - Number(isPreliminaryEarningsFiling(b.filing)));
+  return sorted.flatMap((quarter) => {
+    const { filing, periodStart, periodEnd } = quarter;
+    if (seen.has(periodEnd) || !filing || !disclosureUrl(filing) || !validDate(periodStart) || !validDate(periodEnd)
+      || periodStart > periodEnd || !knownBy(filing, history.asOf, report)) return [];
+    const publication = filing.sourceKind === 'issuer_release' ? filing.publishedAt : filing.acceptedAt;
+    const knownDate = easternSessionDate(hourTimestamp(publication)) || filing.filed;
+    if (!knownDate || periodEnd > knownDate) return [];
+    seen.add(periodEnd);
+
+    const metrics = { ...quarter.metrics };
+    for (const metric of EARNINGS_METRICS) {
+      const inputs = quarter.metricFilings?.[metric];
+      if (inputs?.some((source) => !disclosureUrl(source) || !knownBy(source, history.asOf, report))) metrics[metric] = null;
+    }
+    return [{ ...quarter, metrics }];
   });
 }
 
@@ -100,14 +120,18 @@ function DateValue({ day }: { day: string | null | undefined }) {
   return validDate(day) ? <time dateTime={day ?? undefined}>{day}</time> : null;
 }
 
-function ClockValue({ at, copy }: { at: string | null | undefined; copy: Copy }) {
+function ClockValue({ at, copy, precise = false }: { at: string | null | undefined; copy: Copy; precise?: boolean }) {
   const instant = hourTimestamp(at);
   if (!Number.isFinite(instant)) return null;
-  const format = new Intl.DateTimeFormat(copy.locale, { dateStyle: 'medium', timeStyle: 'short', timeZone: 'America/New_York' });
+  const format = new Intl.DateTimeFormat(copy.locale, { dateStyle: 'medium', timeStyle: precise ? 'medium' : 'short', timeZone: 'America/New_York' });
   return <time dateTime={at ?? undefined}>{format.format(instant)} {copy.et}</time>;
 }
 
-function FilingDate({ filing, copy }: { filing: EarningsFiling; copy: Copy }) {
+function FilingDate({ filing, copy, exhibitTime = false }: { filing: EarningsFiling; copy: Copy; exhibitTime?: boolean }) {
+  if (exhibitTime && isSecEarningsExhibit(filing)) return <ClockValue at={filing.acceptedAt} copy={copy} precise />;
+  if (filing.sourceKind === 'issuer_release' && Number.isFinite(hourTimestamp(filing.publishedAt))) {
+    return <ClockValue at={filing.publishedAt} copy={copy} />;
+  }
   return validDate(filing.filed) ? <DateValue day={filing.filed} /> : <ClockValue at={filing.acceptedAt} copy={copy} />;
 }
 
@@ -127,15 +151,23 @@ function finite(value: unknown): value is number {
   return typeof value === 'number' && Number.isFinite(value);
 }
 
-function amount(value: number, metric: EarningsMetric, currency: string | null, copy: Copy, signed = false) {
+function missingMetrics(quarter: EarningsQuarter) {
+  return EARNINGS_METRICS.filter((metric) => !finite(quarter.metrics[metric]));
+}
+
+function MissingValue({ label }: { label: string }) {
+  return <><span aria-hidden="true">—</span><span className="sr-only">{label}</span></>;
+}
+
+function amount(value: number, metric: EarningsMetric, currency: string | null, copy: Copy, signed = false, precision = 2) {
   if (metric === 'grossMarginPct') return `${new Intl.NumberFormat(copy.locale, {
-    maximumFractionDigits: 2, signDisplay: signed ? 'exceptZero' : 'auto',
+    maximumFractionDigits: precision, signDisplay: signed ? 'exceptZero' : 'auto',
   }).format(value)}${signed ? ` ${copy.points}` : '%'}`;
   const code = currency && /^[A-Z]{3}$/.test(currency) ? currency : null;
   return new Intl.NumberFormat(copy.locale, {
     ...(code ? { style: 'currency', currency: code } : {}),
     notation: metric === 'dilutedEps' ? 'standard' : 'compact',
-    maximumFractionDigits: metric === 'dilutedEps' ? 4 : 2,
+    maximumFractionDigits: metric === 'dilutedEps' ? 4 : precision,
     signDisplay: signed ? 'exceptZero' : 'auto',
   }).format(value);
 }
@@ -158,6 +190,21 @@ function changeText(value: EarningsComparison, item: EarningsMetric, currency: s
   return delta;
 }
 
+function ComparisonSourceNote({ change, metric, currency, copy }: {
+  change: EarningsComparison; metric: EarningsMetric; currency: string | null; copy: Copy;
+}) {
+  const source = safeSource(change.comparisonSourceUrl);
+  const original = change.originalPrevious;
+  let label: string;
+  if (finite(original) && original !== change.previous) label = copy.restatement(amount(original, metric, currency, copy, false, 3));
+  else if ((original === null || original === undefined) && source) label = copy.comparatorDisclosed;
+  else return null;
+  return <span className="mt-0.5 block text-[11px] font-normal leading-tight text-secondary-text">
+    {source ? <a href={source} target="_blank" rel="noopener noreferrer"
+      className="inline-block min-h-6 min-w-6 text-primary underline underline-offset-2 focus-visible:outline-2">{label}</a> : label}
+  </span>;
+}
+
 function MetricTable({ quarter, copy }: { quarter: EarningsQuarter; copy: Copy }) {
   return <section aria-label={copy.values}>
     <table aria-label={copy.values} className="w-full table-fixed border-collapse text-start text-xs tabular-nums sm:text-sm">
@@ -171,19 +218,25 @@ function MetricTable({ quarter, copy }: { quarter: EarningsQuarter; copy: Copy }
       <tbody>{EARNINGS_METRICS.map((item) => {
         const value = quarter.metrics[item];
         const method = quarter.metricMethods?.[item];
+        const supplemented = !isPreliminaryEarningsFiling(quarter.filing) && finite(value)
+          && quarter.metricFilings?.[item]?.some(isPreliminaryEarningsFiling);
         return <tr key={item} className="border-b border-subtle align-top">
           <th scope="row" className="py-2 pr-1 text-left font-medium text-secondary-text">{copy.metrics[item]}
             {item === 'dilutedEps' ? <small className="block">{copy.perShare}</small> : null}
-            {method && method !== 'reported' && Object.hasOwn(copy.methods, method)
+            {finite(value) && method && method !== 'reported' && Object.hasOwn(copy.methods, method)
               ? <small className="block font-normal leading-snug">{copy.methods[method]}</small> : null}
+            {supplemented ? <small className="block font-normal leading-snug text-primary">{copy.supplemented}</small> : null}
           </th>
           <td className="px-1 py-2 text-right font-semibold text-foreground [overflow-wrap:anywhere]">
-            {finite(value) ? amount(value, item, quarter.currency, copy) : <span aria-label={copy.missing}>—</span>}
+            {finite(value) ? amount(value, item, quarter.currency, copy) : <MissingValue label={copy.actualMissing} />}
           </td>
           {(['qoq', 'yoy'] as const).map((period) => {
             const point = comparisonFor(quarter, item, period);
             return <td key={period} className="px-1 py-2 text-right font-medium text-secondary-text [overflow-wrap:anywhere]">
-              {point ? changeText(point, item, quarter.currency, copy) : <span aria-label={copy.missing}>—</span>}
+              {point ? <>
+                {changeText(point, item, quarter.currency, copy)}
+                <ComparisonSourceNote change={point} metric={item} currency={quarter.currency} copy={copy} />
+              </> : <MissingValue label={copy.missing} />}
             </td>;
           })}
         </tr>;
@@ -191,6 +244,28 @@ function MetricTable({ quarter, copy }: { quarter: EarningsQuarter; copy: Copy }
     </table>
     <p className="mt-2 text-xs leading-relaxed text-secondary-text">{copy.comparisonNote}</p>
   </section>;
+}
+
+function QuarterCoverage({ quarter, quarters, limited, copy }: {
+  quarter: EarningsQuarter; quarters: EarningsQuarter[]; limited: boolean; copy: Copy;
+}) {
+  const missing = missingMetrics(quarter);
+  const other = quarters.filter((item) => item.periodEnd !== quarter.periodEnd)
+    .map((item) => ({ item, missing: missingMetrics(item) })).filter((entry) => entry.missing.length > 0);
+  return limited || missing.length > 0 || other.length > 0 ? <section className="space-y-1.5 text-xs leading-relaxed text-secondary-text">
+    {limited ? <p>{copy.coverageLimited(quarters.length)}</p> : null}
+    {missing.length ? <p><strong className="font-medium text-foreground">{copy.missingThisQuarter}</strong>
+      {' · '}{missing.map((metric) => copy.metrics[metric]).join(' / ')}</p> : null}
+    {other.length ? <details>
+      <summary className="flex min-h-11 cursor-pointer items-center gap-2 font-medium text-primary focus-visible:outline-2 focus-visible:outline-primary">
+        {copy.missingOtherQuarters} ({other.length})<ChevronDown size={14} aria-hidden="true" />
+      </summary>
+      <ul className="space-y-1 pl-2">{other.map(({ item, missing: metrics }) => <li key={item.periodEnd}>
+        <span className="font-medium text-foreground">{copy.fiscal(item.fiscalYear, item.fiscalQuarter)}</span>
+        {' · '}{metrics.map((metric) => copy.metrics[metric]).join(' / ')}
+      </li>)}</ul>
+    </details> : null}
+  </section> : null;
 }
 
 function FinancialHighlights({ quarter, copy }: { quarter: EarningsQuarter; copy: Copy }) {
@@ -211,22 +286,37 @@ function FinancialHighlights({ quarter, copy }: { quarter: EarningsQuarter; copy
     <ul className="mt-1.5 space-y-1 text-sm text-secondary-text">{points.map(({ item, change, period }) => (
       <li key={item}><strong className="font-semibold text-foreground">{copy.metrics[item]} </strong>
         {copy.comparison(period, amount(change.previous, item, quarter.currency, copy),
-          amount(change.current, item, quarter.currency, copy), changeText(change, item, quarter.currency, copy))}</li>
+          amount(change.current, item, quarter.currency, copy), changeText(change, item, quarter.currency, copy))}
+        <ComparisonSourceNote change={change} metric={item} currency={quarter.currency} copy={copy} />
+      </li>
     ))}</ul>
   </section>;
 }
 
 function RecentAnnouncements({ data, historical, copy }: { data: StockEarningsHistory; historical: boolean; copy: Copy }) {
   const links = (data.recentAnnouncements ?? []).flatMap((filing) => {
-    const url = safeSource(filing.url, true);
+    const url = disclosureUrl(filing);
     return url && knownBy(filing, data.asOf, historical) ? [{ filing, url }] : [];
   });
   if (!links.length) return null;
   return <section aria-label={copy.announcements} className="rounded-xl border border-subtle px-3 py-2 text-xs text-secondary-text">
     <h3 className="font-semibold text-foreground">{copy.announcements}</h3>
     <ul className="flex flex-wrap gap-x-4">{links.map(({ filing, url }) => (
-      <li key={url}><SourceLink url={url}>{filing.form} · <FilingDate filing={filing} copy={copy} /></SourceLink></li>
+      <li key={url}><SourceLink url={url}>{filing.sourceKind === 'issuer_release' ? copy.issuerLink : filing.form}
+        {' · '}<FilingDate filing={filing} copy={copy} /></SourceLink></li>
     ))}</ul>
+  </section>;
+}
+
+function NewerPeriodicFiling({ data, historical, copy }: { data: StockEarningsHistory; historical: boolean; copy: Copy }) {
+  const filing = data.newerPeriodicFiling;
+  if (!filing || isPreliminaryEarningsFiling(filing) || !validDate(filing.periodEnd) || !knownBy(filing, data.asOf, historical)) return null;
+  const url = disclosureUrl(filing);
+  if (!url) return null;
+  return <section aria-label={copy.newerFiling} className="rounded-xl border border-subtle px-3 py-2 text-xs text-secondary-text">
+    <h3 className="font-semibold text-foreground">{copy.newerFiling} · <DateValue day={filing.periodEnd} /></h3>
+    <p>{copy.newerFilingNote}</p>
+    <SourceLink url={url}>{filing.form} · <FilingDate filing={filing} copy={copy} /></SourceLink>
   </section>;
 }
 
@@ -317,24 +407,36 @@ function EarningsContent({ scope, copy, language }: { scope: Scope; copy: Copy; 
   const data = response.data;
   const historical = reportId !== undefined;
   const stale = data.reason === 'stale_source' || data.sourceQuality === 'stale';
+  const secOnly = !data.source || data.source === 'sec_edgar';
   const announcements = <RecentAnnouncements data={data} historical={historical} copy={copy} />;
+  const newerFiling = <NewerPeriodicFiling data={data} historical={historical} copy={copy} />;
   const quarters = visibleQuarters(data, historical);
   const quarter = quarters.find((entry) => entry.periodEnd === selected) ?? quarters[0];
   if (!quarter) {
-    const message = pendingHistory(data) ? copy.pending : data.reason === 'source_unavailable' ? copy.sourceUnavailable
-      : data.reason === 'invalid_symbol' ? copy.unsupported : historical && !Number.isFinite(hourTimestamp(data.asOf))
-        ? copy.historicalUnavailable : copy.noQuarters;
-    return <div className="space-y-3">{announcements}
+    const issuerUrl = data.reason === 'no_standalone_issuer_quarters' ? safeSource(data.issuerUrl) : null;
+    let message: string = historical ? copy.noHistoricalQuarters : copy.noQuarters;
+    if (data.reason === 'fund_not_applicable') message = copy.fund;
+    else if (data.reason === 'no_standalone_issuer_quarters') message = copy.noStandalone;
+    else if (UNKNOWN_ISSUER_REASONS.has(data.reason ?? '')) message = copy.unsupported;
+    else if (pendingHistory(data)) message = copy.pending;
+    else if (data.reason === 'source_unavailable') message = secOnly ? copy.sourceUnavailable : copy.disclosureUnavailable;
+    else if (historical && !Number.isFinite(hourTimestamp(data.asOf))) message = copy.historicalUnavailable;
+    return <div className="space-y-3">{announcements}{newerFiling}
       <Notice copy={copy} retry={pendingHistory(data) || data.reason === 'source_unavailable' ? retry : undefined}>{message}</Notice>
+      {issuerUrl ? <SourceLink url={issuerUrl}>{copy.issuerDisclosures}</SourceLink> : null}
     </div>;
   }
+  const preliminary = isPreliminaryEarningsFiling(quarter.filing);
+  const secExhibit = isSecEarningsExhibit(quarter.filing);
   const quarterLabel = (item: EarningsQuarter) => Number.isInteger(item.fiscalYear) && item.fiscalQuarter >= 1 && item.fiscalQuarter <= 4
-    ? `${copy.fiscal(item.fiscalYear, item.fiscalQuarter)} · ${item.periodEnd}` : item.periodEnd;
-  const filingUrl = safeSource(quarter.filing.url, true);
+    ? `${copy.fiscal(item.fiscalYear, item.fiscalQuarter)} · ${item.periodEnd}${isPreliminaryEarningsFiling(item.filing) ? ` · ${copy.preliminary}` : ''}`
+    : item.periodEnd;
+  const filingUrl = disclosureUrl(quarter.filing);
   const metricSources = new Map<string, { url: string; filing: EarningsFiling; metrics: Set<EarningsMetric> }>();
   for (const metric of EARNINGS_METRICS) {
+    if (!finite(quarter.metrics[metric])) continue;
     for (const filing of quarter.metricFilings?.[metric] ?? []) {
-      const url = safeSource(filing.url, true);
+      const url = disclosureUrl(filing);
       if (!url || !knownBy(filing, data.asOf, historical)) continue;
       const key = filing.accession || url;
       const existing = metricSources.get(key);
@@ -343,7 +445,8 @@ function EarningsContent({ scope, copy, language }: { scope: Scope; copy: Copy; 
     }
   }
   const filings = [...metricSources.values()];
-  const showMetricSources = filings.some(({ filing }) => filing.accession !== quarter.filing.accession);
+  const showMetricSources = filings.some(({ url }) => url !== filingUrl);
+  const limited = (data.coverageReason ?? data.reason) === 'limited_quarter_coverage';
   const showCall = callQuarter === quarter.periodEnd;
   const changeQuarter = (periodEnd: string) => {
     if (periodEnd === quarter.periodEnd) return;
@@ -352,10 +455,11 @@ function EarningsContent({ scope, copy, language }: { scope: Scope; copy: Copy; 
   };
   return <div className="min-w-0 space-y-4">
     {announcements}
+    {newerFiling}
     <div className="flex flex-wrap items-end justify-between gap-2">
-      <label className="grid min-w-0 gap-1 text-xs font-medium text-secondary-text">{copy.quarter}
+      <label className="grid min-w-0 max-w-full gap-1 text-xs font-medium text-secondary-text">{copy.quarter}
         <select value={quarter.periodEnd} onChange={(event) => changeQuarter(event.currentTarget.value)}
-          className="min-h-11 min-w-0 rounded-lg border border-subtle bg-base px-2 text-sm text-foreground">
+          className="min-h-11 min-w-0 max-w-full truncate rounded-lg border border-subtle bg-base px-2 text-sm text-foreground">
           {quarters.map((item) => <option key={item.periodEnd} value={item.periodEnd}>{quarterLabel(item)}</option>)}
         </select>
       </label>
@@ -364,16 +468,24 @@ function EarningsContent({ scope, copy, language }: { scope: Scope; copy: Copy; 
       </span> : null}
     </div>
     <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-xs text-secondary-text">
+      <span data-testid="stock-earnings-disclosure-kind" className="rounded-md bg-secondary px-2 py-1 font-semibold text-foreground">
+        {preliminary ? copy.preliminary : copy.formal}
+      </span>
       <span>{copy.period} <DateValue day={quarter.periodStart} />–<DateValue day={quarter.periodEnd} /></span>
-      <span>{validDate(quarter.filing.filed) ? copy.filed : copy.accepted} <FilingDate filing={quarter.filing} copy={copy} /></span>
+      <span>{secExhibit ? copy.accepted : preliminary ? copy.issuerPublished : validDate(quarter.filing.filed) ? copy.filed : copy.accepted}{' '}
+        <FilingDate filing={quarter.filing} copy={copy} exhibitTime={secExhibit} /></span>
       {quarter.currency ? <span>{copy.currency} {quarter.currency}</span> : null}
-      {filingUrl ? <SourceLink url={filingUrl}>{copy.filingLink}{quarter.filing.form ? ` · ${quarter.filing.form}` : ''}</SourceLink> : null}
+      {quarter.accountingBasis ? <span>{copy.accounting[quarter.accountingBasis]}</span> : null}
+      {filingUrl ? <SourceLink url={filingUrl}>{secExhibit ? copy.secExhibitLink : preliminary ? copy.issuerLink : copy.filingLink}
+        {preliminary ? (quarter.filing.sourceLabel ? ` · ${quarter.filing.sourceLabel}` : '') : (quarter.filing.form ? ` · ${quarter.filing.form}` : '')}
+      </SourceLink> : null}
     </div>
-    {stale ? <Notice copy={copy} retry={retry}>{historical ? copy.staleHistorical : copy.stale}
+    {preliminary ? <p className="text-xs leading-relaxed text-secondary-text">{copy.preliminaryNote}</p> : null}
+    {stale ? <Notice copy={copy} retry={retry}>
+      {secOnly ? (historical ? copy.staleHistorical : copy.stale) : (historical ? copy.staleMixedHistorical : copy.staleMixed)}
       {Number.isFinite(hourTimestamp(data.sourceFetchedAt)) ? <span className="block text-xs">{copy.sourceChecked} <ClockValue at={data.sourceFetchedAt} copy={copy} /></span> : null}
-    </Notice>
-      : pendingHistory(data) ? <Notice copy={copy} retry={retry}>{copy.pending}</Notice>
-        : data.status === 'partial' ? <Notice copy={copy}>{copy.partial}</Notice> : null}
+    </Notice> : pendingHistory(data) ? <Notice copy={copy} retry={retry}>{copy.pending}</Notice> : null}
+    <QuarterCoverage quarter={quarter} quarters={quarters} limited={limited} copy={copy} />
     <QuarterlyEarningsTrend quarters={quarters} selectedPeriodEnd={quarter.periodEnd} onSelectQuarter={changeQuarter} language={language} />
     <FinancialHighlights quarter={quarter} copy={copy} />
     <MetricTable quarter={quarter} copy={copy} />
@@ -382,7 +494,9 @@ function EarningsContent({ scope, copy, language }: { scope: Scope; copy: Copy; 
         {copy.metricSources}<ChevronDown className="size-3.5" aria-hidden="true" />
       </summary>
       <ul>{filings.map(({ url, filing, metrics }) => <li key={url} className="flex flex-wrap items-center gap-x-3">
-        <SourceLink url={url}>{filing.form} · <FilingDate filing={filing} copy={copy} /></SourceLink>
+        <SourceLink url={url}>{isSecEarningsExhibit(filing) ? copy.secExhibitLink : filing.sourceKind === 'issuer_release' ? copy.issuerLink : filing.form}
+          {' · '}<FilingDate filing={filing} copy={copy} exhibitTime /></SourceLink>
+        {isPreliminaryEarningsFiling(filing) && filing.sourceLabel ? <span>{filing.sourceLabel}</span> : null}
         <span>{[...metrics].map((metric) => copy.metrics[metric]).join(' / ')}</span>
       </li>)}</ul>
     </details> : null}

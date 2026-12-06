@@ -185,7 +185,10 @@ def _save_cache(path: Path | None, key: str, reply: _Observation, ttl: float, *,
         pass
 
 
-def _request(url: str, deadline: float, *, max_bytes: int, params: dict[str, str] | None = None) -> _Observation:
+def _request(
+    url: str, deadline: float, *, max_bytes: int, params: dict[str, str] | None = None,
+    parser: Callable[[bytes], dict | None] | None = None,
+) -> _Observation:
     """Fetch only caller-selected SEC hosts, with no redirects or response-derived paths."""
     global _NEXT_REQUEST_AT
     if not _REQUEST_SLOTS.acquire(blocking=False):
@@ -206,6 +209,8 @@ def _request(url: str, deadline: float, *, max_bytes: int, params: dict[str, str
         agent = os.getenv("DSA_SEC_USER_AGENT", "").strip()
         if 0 < len(agent) <= 180 and agent.isascii() and agent.isprintable():
             headers = {**headers, "User-Agent": agent}
+        if parser is not None:
+            headers = {**headers, "Accept": "text/html, application/xhtml+xml"}
         with httpx.stream("GET", url, params=params, headers=headers, timeout=remaining, follow_redirects=False) as response:
             if response.status_code in (429, 503):
                 retry = response.headers.get("Retry-After", "")
@@ -223,7 +228,7 @@ def _request(url: str, deadline: float, *, max_bytes: int, params: dict[str, str
                 if len(body) + len(chunk) > max_bytes or time.monotonic() >= deadline:
                     return _Observation(reason="provider_payload_invalid")
                 body.extend(chunk)
-        document = json.loads(body, parse_constant=lambda value: None)
+        document = parser(bytes(body)) if parser is not None else json.loads(body, parse_constant=lambda value: None)
         return _Observation(document) if isinstance(document, dict) else _Observation(reason="provider_payload_invalid")
     except (httpx.HTTPError, OSError, ValueError, RecursionError) as error:
         _LOG.info("SEC EDGAR request failed host=%s error=%s", urlsplit(url).hostname, type(error).__name__)

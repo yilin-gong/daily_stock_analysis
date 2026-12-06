@@ -1,0 +1,161 @@
+from datetime import date, datetime
+from types import SimpleNamespace
+
+import httpx
+import pytest
+from lxml import html
+
+from src.services import us_additional_issuer_results as additional
+from src.services.us_filing_source import _Observation
+
+
+GFS_RELEASE = """
+<h1>GlobalFoundries Reports Third Quarter 2026 Financial Results</h1>
+<p>GlobalFoundries Inc. (Nasdaq: GFS) reported for September 30, 2026 (in USD millions).</p>
+<table>
+  <tr><th></th><th>Q3 2026</th><th>Q2 2026</th><th>Q3 2025</th></tr>
+  <tr><td>Net revenue</td><td>$</td><td>1,899</td><td>1,786</td></tr>
+  <tr><td>Gross profit</td><td>571</td><td>505</td></tr>
+  <tr><td>Gross margin</td><td>30.1</td><td>%</td><td>28.3</td></tr>
+  <tr><td>Non-IFRS gross margin</td><td>31.4</td><td>29.9</td></tr>
+  <tr><td>Net income (loss)</td><td>(270)</td><td>167</td></tr>
+  <tr><td>Non-IFRS net income</td><td>298</td><td>256</td></tr>
+  <tr><td>Diluted earnings (loss) per share ("EPS")</td><td>(0.49)</td><td>0.30</td></tr>
+  <tr><td>Cash from operating activities</td><td>341</td><td>405</td></tr>
+</table>
+"""
+NBIS_RELEASE = """
+<h1>Nebius reports third quarter 2026 financial results</h1>
+<p>Nebius Group N.V. (NASDAQ: NBIS) reported for the three and nine months ended September 30, 2026.</p>
+<p>All amounts are shown in USD millions except per-share amounts.</p>
+<table>
+  <tr><th></th><th colspan="2">Three months ended September 30,</th><th colspan="2">Nine months ended September 30,</th></tr>
+  <tr><th></th><th>2025</th><th>2026</th><th>2025</th><th>2026</th></tr>
+  <tr><td>Revenues</td><td>146.1</td><td>980.8</td><td>302.1</td><td>1,962.1</td></tr>
+  <tr><td>Net income / (loss) from continuing operations</td><td>(119.6</td><td>)</td><td>(33.5</td><td>)</td><td>278.6</td><td>393.3</td></tr>
+  <tr><td>Net income / (loss)</td><td>(119.6</td><td>)</td><td>(37.5</td><td>)</td><td>351.3</td><td>393.3</td></tr>
+  <tr><td>Net income / (loss) from continuing operations per Class A and Class B share:</td></tr>
+  <tr><td>Basic</td><td>(0.50)</td><td>(0.12)</td><td>1.16</td><td>1.40</td></tr>
+  <tr><td>Diluted</td><td>(0.50)</td><td>(0.12)</td><td>1.15</td><td>1.39</td></tr>
+  <tr><td>Net income / (loss) per Class A and Class B share:</td></tr>
+  <tr><td>Basic</td><td>(0.50)</td><td>(0.13)</td><td>1.46</td><td>1.40</td></tr>
+  <tr><td>Diluted</td><td>(0.50)</td><td>(0.13)</td><td>1.44</td><td>1.39</td></tr>
+</table>
+<table>
+  <tr><th></th><th colspan="2">Three months ended September 30,</th><th colspan="2">Nine months ended September 30,</th></tr>
+  <tr><th></th><th>2025</th><th>2026</th><th>2025</th><th>2026</th></tr>
+  <tr><td>Net cash provided by / (used in) operating activities</td><td>(80.6)</td><td>(273.0)</td><td>(449.5)</td><td>4,231.1</td></tr>
+</table>
+"""
+
+
+def instant(value):
+    return datetime.fromisoformat(value)
+
+
+@pytest.mark.parametrize("code,document,accepted,basis,expected", [
+    ("GFS", GFS_RELEASE, "2026-11-04T12:09:30+00:00", "ifrs", (1_899_000_000, -270_000_000, -.49, 341_000_000)),
+    ("NBIS", NBIS_RELEASE, "2026-11-12T14:22:11+00:00", "us_gaap", (980_800_000, -37_500_000, -.13, -273_000_000)),
+])
+def test_release_matches_quarter_and_reported_currency_and_basis(code, document, accepted, basis, expected):
+    parsed = additional._release(code, html.fromstring(document), date(2026, 9, 30), instant(accepted), "https://www.sec.gov/example.htm")
+    assert (parsed["period_start"], parsed["period_end"], parsed["known_by"]) == ("2026-07-01", "2026-09-30", accepted)
+    assert parsed["published_at"] is None
+    assert (parsed["currency"], parsed["accounting_basis"], parsed["source_kind"]) == ("USD", basis, "issuer_release")
+    assert tuple(parsed["metrics"][key] for key in ("revenue", "net_income", "diluted_eps", "operating_cash_flow")) == expected
+    assert additional._release(code, html.fromstring(document.replace(f"Nasdaq: {code}", "Nasdaq: OTHER").replace(f"NASDAQ: {code}", "NASDAQ: OTHER")),
+                               date(2026, 9, 30), instant(accepted), "https://www.sec.gov/example.htm") is None
+
+
+def test_fiscal_cutoff_keeps_acceptance_evidence_separate_from_retrieval(monkeypatch, tmp_path):
+    url = "https://www.sec.gov/Archives/edgar/data/1709048/000170904826000259/globalfoundries3q2026earni.htm"
+    before = instant("2026-11-04T12:09:29+00:00")
+    accepted = instant("2026-11-04T12:09:30+00:00")
+    parsed = additional._release("GFS", html.fromstring(GFS_RELEASE), date(2026, 9, 30), accepted, url)
+    db = SimpleNamespace(_db_url=f"sqlite:///{tmp_path / 'edgar.db'}")
+    monkeypatch.setattr(additional.edgar, "get_filing_source", lambda *args, **kwargs: {"cik": "0001709048"})
+    checks = []
+    def pull(*_args):
+        checks.append("transport")
+        return _Observation({"items": [parsed]})
+    monkeypatch.setattr(additional, "_pull", pull)
+    early = additional.get_additional_issuer_results("GFS.US", as_of=before, db_manager=db)
+    assert early["reason"] == "no_verified_quarters" and not early["items"]
+    later = additional.get_additional_issuer_results("GFS", as_of=accepted, db_manager=db)
+    assert later["status"] == "available" and later["source_quality"] == "fresh"
+    assert later["items"][0]["known_by"] == accepted.isoformat()
+    assert instant(later["source_fetched_at"]) > accepted
+    assert checks == ["transport"]
+
+
+def test_verified_latest_snapshot_reports_stale_on_provider_failure(monkeypatch, tmp_path):
+    db = SimpleNamespace(_db_url=f"sqlite:///{tmp_path / 'edgar.db'}")
+    monkeypatch.setattr(additional.edgar, "get_filing_source", lambda *args, **kwargs: {"reason": "provider_unavailable"})
+    observed = additional.get_additional_issuer_results("NBIS", as_of=instant("2026-12-06T02:00:00+00:00"), db_manager=db)
+    assert observed["source_quality"] == "stale" and observed["reason"] == "stale_source"
+    assert observed["source_fetched_at"] == additional._SNAPSHOT_CHECKED_AT
+    selected = observed["items"][0]
+    assert selected["period_end"] == "2026-09-30" and selected["metrics"]["revenue"] == 980_800_000
+    past = additional.get_additional_issuer_results("NBIS", as_of=instant("2026-11-12T14:22:10+00:00"), db_manager=db)
+    assert [row["period_end"] for row in past["items"]] == ["2026-06-30"]
+    before_both = additional.get_additional_issuer_results("NBIS", as_of=instant("2026-08-12T13:15:22+00:00"), db_manager=db)
+    assert before_both["reason"] == "no_verified_quarters" and not before_both["items"]
+
+
+def test_recent_ipo_provides_official_prospectus_without_manufacturing_quarters(monkeypatch):
+    source = {"cik": "0002130357", "filings": [{"form": "8-K", "items": "1.01,9.01", "accepted_at": "2026-11-25T21:10:29+00:00"}]}
+    monkeypatch.setattr(additional.edgar, "get_filing_source", lambda *args, **kwargs: source)
+    early = additional.get_additional_issuer_results("ANT", as_of=instant("2026-11-19T11:05:49+00:00"))
+    assert not early["items"] and early.get("issuer_url") is None
+    ipo = additional.get_additional_issuer_results("ANT", as_of=instant("2026-11-25T22:05:50+00:00"))
+    assert ipo["reason"] == "no_standalone_issuer_quarters" and not ipo["items"]
+    assert ipo["issuer_url"] == additional._ANT_PROSPECTUS
+    source["filings"][0]["items"] = "2.02,9.01"
+    next_report = additional.get_additional_issuer_results("ANT", as_of=instant("2026-11-25T22:05:50+00:00"))
+    assert next_report["reason"] == "no_verified_quarters"
+
+
+def test_sec_contact_header_does_not_leave_sec(monkeypatch):
+    received = []
+    sec_requests = []
+    monkeypatch.setenv("DSA_SEC_USER_AGENT", "Synthetic testing contact qa@example.invalid")
+    def transport(req):
+        received.append((req.url.host, req.headers["User-Agent"]))
+        return httpx.Response(200, text="<p>quarter</p>")
+    def edgar_fetch(url, deadline, *, max_bytes, parser):
+        sec_requests.append((url, max_bytes))
+        return _Observation(parser(b"<p>quarter</p>"))
+    monkeypatch.setattr(additional.edgar, "_request", edgar_fetch)
+    with httpx.Client(transport=httpx.MockTransport(transport)) as client:
+        assert additional._download(client, additional._NEBIUS_FINANCIALS, float("inf")) is not None
+        assert additional._download(client, "https://www.sec.gov/Archives/example.htm", float("inf")) is not None
+        assert additional._download(client, "https://elsewhere.invalid/", float("inf")) is None
+    assert received == [("nebius.com", "DailyStockAnalysis public results")]
+    assert sec_requests == [("https://www.sec.gov/Archives/example.htm", additional._MAX_BODY)]
+
+
+def test_existing_edgar_response_is_reused_even_if_unavailable(monkeypatch, tmp_path):
+    db = SimpleNamespace(_db_url=f"sqlite:///{tmp_path / 'edgar.db'}")
+    def unexpected(*args, **kwargs):
+        pytest.fail("the initial SEC response was already available to the caller")
+    monkeypatch.setattr(additional.edgar, "get_filing_source", unexpected)
+    observed = additional.get_additional_issuer_results("GFS", as_of=instant("2026-12-06T02:00:00+00:00"),
+                                                        db_manager=db, filing_source={})
+    assert observed["source_quality"] == "stale"
+    assert observed["items"][0]["metrics"]["net_income"] == -270_000_000
+
+
+def test_formats_of_previous_release_tables():
+    period = date(2026, 9, 30)
+    gfs = html.fromstring(GFS_RELEASE.replace("Q3 2026", "Q3’26"))
+    nbis = html.fromstring(NBIS_RELEASE.replace("Class A and Class B", "ClassA and ClassB"))
+    assert additional._gfs_values(gfs, period)["diluted_eps"] == -0.49
+    assert additional._nbis_values(nbis, period)["diluted_eps"] == -0.13
+
+
+def test_nebius_uses_current_column_when_prior_year_has_a_footnote():
+    document = html.fromstring(NBIS_RELEASE.replace("<th>2025</th>", "<th>2025*</th>"))
+    values = additional._nbis_values(document, date(2026, 9, 30))
+    assert values["revenue"] == 980_800_000
+    assert values["net_income"] == -37_500_000
+    assert values["operating_cash_flow"] == -273_000_000
