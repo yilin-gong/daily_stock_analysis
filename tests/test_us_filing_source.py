@@ -12,6 +12,7 @@ from src.services import us_filing_source as source
 
 _CIK = "0001045810"
 _BRK = "0001067983"
+_SPCX = "0001181412"
 _NOW = datetime(2026, 12, 6, 14, tzinfo=timezone.utc)
 
 
@@ -124,6 +125,52 @@ def test_wrong_cik_cannot_yield_any_financial_evidence(db, monkeypatch):
     assert len(calls) == 2
     assert source.get_filing_source("^GSPC", db_manager=db, now=_NOW)["reason"] == "unsupported_asset"
     assert len(calls) == 2
+
+
+def test_blocked_directories_resolve_bundled_ticker_using_official_submissions(db, monkeypatch):
+    bundled = source._bundled_ticker_map()
+    assert bundled["SPCX"] == _SPCX and bundled["NVDA"] == _CIK
+    filing = _columns(
+        ("0001181412-26-000006", "10-Q", "2026-11-06", "2026-11-06T21:30:00Z", "2026-09-30", "space-20260930.htm", ""),
+    )
+    calls = _mock_fetch(monkeypatch, {
+        source._TICKERS: source._Observation(reason="provider_unavailable"),
+        source._TICKER_SEARCH: source._Observation(reason="provider_unavailable"),
+        source._SUBMISSIONS + f"CIK{_SPCX}.json": _submissions(_SPCX, ["SPCX"], recent=filing),
+        source._FACTS + f"CIK{_SPCX}.json": _fact_data(_SPCX),
+    })
+    view = source.get_filing_source("SPCX", db_manager=db, now=_NOW)
+    assert view["status"] == "available" and view["cik"] == _SPCX
+    assert view["filings"][0]["accession"] == "0001181412-26-000006"
+    assert len(calls) == 4
+    assert source.get_filing_source("SPCX.US", db_manager=db, now=_NOW) == view
+    assert len(calls) == 4
+    assert source.get_filing_source("ZZZQZ", db_manager=db, now=_NOW)["reason"] == "ticker_unavailable"
+
+
+@pytest.mark.parametrize("tickers, reason", [(["OTHER"], "issuer_mismatch"), ([], "filings_unavailable")])
+def test_bundled_ticker_requires_exact_live_corroboration_before_reading_facts(db, monkeypatch, tickers, reason):
+    calls = _mock_fetch(monkeypatch, {
+        source._TICKERS: source._Observation(reason="provider_unavailable"),
+        source._TICKER_SEARCH: source._Observation(reason="provider_unavailable"),
+        source._SUBMISSIONS + f"CIK{_SPCX}.json": _submissions(_SPCX, tickers),
+    })
+    result = source.get_filing_source("SPCX", db_manager=db, now=_NOW)
+    assert result["status"] == "unavailable" and result["reason"] == reason
+    assert result["facts"] == {} and result["filings"] == []
+    assert len(calls) == 3
+
+
+def test_bundled_ticker_keeps_malformed_provider_response_temporary(db, monkeypatch):
+    calls = _mock_fetch(monkeypatch, {
+        source._TICKERS: source._Observation(reason="provider_unavailable"),
+        source._TICKER_SEARCH: source._Observation(reason="provider_unavailable"),
+        source._SUBMISSIONS + f"CIK{_SPCX}.json": {"error": "not currently available"},
+    })
+    result = source.get_filing_source("SPCX", db_manager=db, now=_NOW)
+    assert result["reason"] == "filings_unavailable"
+    assert result["facts"] == {} and result["filings"] == []
+    assert len(calls) == 3
 
 
 def test_sec_effective_filing_date_is_not_the_observation_time(db, monkeypatch):

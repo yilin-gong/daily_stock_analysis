@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 import sqlite3
@@ -12,9 +13,11 @@ from collections.abc import Callable, Mapping
 from contextlib import closing
 from dataclasses import dataclass, replace
 from datetime import date, datetime, timezone
+from functools import lru_cache
 from pathlib import Path
 from threading import BoundedSemaphore, Lock
 from typing import Any
+from urllib.parse import urlsplit
 
 import httpx
 from sqlalchemy.engine import make_url
@@ -26,6 +29,8 @@ _TICKER_SEARCH = "https://efts.sec.gov/LATEST/search-index"
 _SUBMISSIONS = "https://data.sec.gov/submissions/"
 _FACTS = "https://data.sec.gov/api/xbrl/companyfacts/"
 _ARCHIVES = "https://www.sec.gov/Archives/edgar/data/"
+_BUNDLED_TICKERS = Path(__file__).with_name("us_filing_tickers.json")
+_LOG = logging.getLogger(__name__)
 _HEADERS = {
     "User-Agent": "DailyStockAnalysis EDGAR client (https://github.com/ZhuLinsen/daily_stock_analysis)",
     "Accept": "application/json",
@@ -208,6 +213,7 @@ def _request(url: str, deadline: float, *, max_bytes: int, params: dict[str, str
                 with _RATE_LOCK:
                     _NEXT_REQUEST_AT = max(_NEXT_REQUEST_AT, time.monotonic() + max(cooldown, 1))
             if response.status_code != 200:
+                _LOG.info("SEC EDGAR request unavailable host=%s status=%s", urlsplit(url).hostname, response.status_code)
                 return _Observation(reason="not_found" if response.status_code == 404 else "provider_unavailable")
             if length := response.headers.get("Content-Length"):
                 if length.isascii() and length.isdigit() and (len(length) > 12 or int(length) > max_bytes):
@@ -219,7 +225,8 @@ def _request(url: str, deadline: float, *, max_bytes: int, params: dict[str, str
                 body.extend(chunk)
         document = json.loads(body, parse_constant=lambda value: None)
         return _Observation(document) if isinstance(document, dict) else _Observation(reason="provider_payload_invalid")
-    except (httpx.HTTPError, OSError, ValueError, RecursionError):
+    except (httpx.HTTPError, OSError, ValueError, RecursionError) as error:
+        _LOG.info("SEC EDGAR request failed host=%s error=%s", urlsplit(url).hostname, type(error).__name__)
         return _Observation(reason="provider_unavailable")
     finally:
         _REQUEST_SLOTS.release()
@@ -292,21 +299,39 @@ def _search_ticker(symbol: str, deadline: float) -> _Observation:
     return _Observation({"cik": matches.pop()})
 
 
+@lru_cache(maxsize=1)
+def _bundled_ticker_map() -> dict[str, str]:
+    try:
+        if _BUNDLED_TICKERS.stat().st_size > 1_000_000:
+            return {}
+        payload = json.loads(_BUNDLED_TICKERS.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(payload, dict) or payload.get("source") != _TICKERS or not isinstance(payload.get("tickers"), dict):
+        return {}
+    return {ticker: cik for ticker, cik in payload["tickers"].items() if _ticker(ticker) == ticker and _cik(cik) == cik}
+
+
 def _resolve_cik(path: Path | None, symbol: str, deadline: float) -> _Observation:
+    retained = _read_cache(path, f"verified-ticker:{symbol}")
+    if retained is not None and retained.expires > time.time() and retained.observation.data is not None:
+        return retained.observation
     table = _cached(path, "ticker-map", _TTL_TICKERS, lambda: _ticker_map(deadline))
     if table.data is not None:
         if cik := _cik(table.data.get(symbol)):
             return _Observation({"cik": cik}, table.reason)
         if table.reason != "stale_source":
             return _Observation(reason="issuer_mismatch" if symbol in table.data else "symbol_not_found")
-    if table.reason == "provider_pending":
-        return table
     # The SEC's public issuer autocomplete is a different official endpoint.
     # Match the ticker itself, never a company-name or prefix guess.
-    search = _cached(path, f"ticker:{symbol}", _TTL_TICKERS, lambda: _search_ticker(symbol, deadline))
-    return search if search.data is not None or search.reason in (
-        "provider_pending", "symbol_not_found", "issuer_mismatch",
-    ) else _Observation(reason="ticker_unavailable")
+    search = table if table.reason == "provider_pending" else _cached(
+        path, f"ticker:{symbol}", _TTL_TICKERS, lambda: _search_ticker(symbol, deadline),
+    )
+    if search.data is not None or search.reason in ("symbol_not_found", "issuer_mismatch"):
+        return search
+    if cik := _bundled_ticker_map().get(symbol):
+        return _Observation({"cik": cik, "bundled": True})
+    return search if search.reason == "provider_pending" else _Observation(reason="ticker_unavailable")
 
 
 def _filings(columns: object, cik: str) -> list[dict]:
@@ -355,8 +380,13 @@ def _archive_names(meta: object, cik: str) -> list[str]:
 
 def _data_for_cik(url: str, deadline: float, cik: str, *, max_bytes: int, required: str) -> _Observation:
     reply = _request(url, deadline, max_bytes=max_bytes)
-    if reply.data is not None and (_cik(reply.data.get("cik")) != cik or not isinstance(reply.data.get(required), dict)):
-        return _Observation(reason="issuer_mismatch")
+    if reply.data is not None:
+        received_cik = _cik(reply.data.get("cik"))
+        if received_cik is not None and received_cik != cik:
+            return _Observation(reason="issuer_mismatch")
+        if received_cik is None or not isinstance(reply.data.get(required), dict):
+            _LOG.info("SEC EDGAR response missing required issuer fields artifact=%s", required)
+            return _Observation(reason="provider_payload_invalid")
     return reply
 
 
@@ -378,6 +408,7 @@ def get_filing_source(symbol: str, *, db_manager: Any = None, now: datetime | No
         return {**result, "reason": resolved.reason}
     cik = resolved.data["cik"]
     result["cik"] = cik
+    bundled = resolved.data.get("bundled") is True
     key = f"CIK{cik}.json"
     submissions = _cached(path, f"submissions:{cik}", _TTL_ISSUER, lambda: _data_for_cik(
         _SUBMISSIONS + key, deadline, cik, max_bytes=4 * 1024 * 1024, required="filings",
@@ -387,7 +418,14 @@ def get_filing_source(symbol: str, *, db_manager: Any = None, now: datetime | No
     sub = submissions.data or {}
     tickers = sub.get("tickers")
     if isinstance(tickers, list) and tickers and code not in map(_ticker, tickers):
+        _LOG.info("SEC EDGAR issuer check refused a mismatched ticker bundled=%s", bundled)
         return {**result, "reason": "issuer_mismatch"}
+    if bundled:
+        if not isinstance(tickers, list) or code not in map(_ticker, tickers):
+            return {**result, "reason": "provider_pending" if submissions.reason == "provider_pending" else "filings_unavailable"}
+        if resolved.data.get("confirmed") is not True and submissions.reason != "stale_source":
+            _save_cache(path, f"verified-ticker:{code}", _Observation({"cik": cik, "bundled": True, "confirmed": True}), _TTL_ISSUER)
+            _LOG.info("SEC EDGAR confirmed a bundled ticker against official submissions")
     filings_data = sub.get("filings", {})
     recent = _filings(filings_data.get("recent"), cik)
     kinds = filings_data.get("recent", {}).get("form", []) if isinstance(filings_data.get("recent"), dict) else []

@@ -47,6 +47,7 @@ export interface StockEarningsHistory extends StockEarningsScope {
   reason: string | null;
   quarters: EarningsQuarter[];
   recentAnnouncements?: EarningsFiling[];
+  sourceQuality?: 'fresh' | 'stale' | 'unavailable' | null;
   sourceFetchedAt?: string | null;
 }
 
@@ -62,6 +63,8 @@ export interface StockEarningsCall extends StockEarningsScope {
   publishedAt?: string | null;
   sourceKind?: 'full_transcript' | 'prepared_remarks' | null;
   sourceLabel?: string | null;
+  sourceQuality?: 'seed_snapshot' | 'live' | null;
+  sourceObservedAt?: string | null;
   sourceUrl?: string | null;
   summary: { category: 'management' | 'guidance' | 'qa'; speaker?: string | null; text: string; textZh?: string | null; format?: 'fact' | 'excerpt' }[];
 }

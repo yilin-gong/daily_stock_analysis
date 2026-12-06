@@ -17018,6 +17018,33 @@
             ],
             "title": "Source Label"
           },
+          "source_quality": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "seed_snapshot",
+                  "live"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Quality"
+          },
+          "source_observed_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Observed At"
+          },
           "source_url": {
             "anyOf": [
               {

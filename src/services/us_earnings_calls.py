@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import json
 import re
 from concurrent.futures import Future, ThreadPoolExecutor, TimeoutError
 from contextlib import closing
 from dataclasses import dataclass
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, timezone
+from functools import lru_cache
+from pathlib import Path
 from threading import Lock
 from time import time
 from typing import TYPE_CHECKING
@@ -29,6 +32,8 @@ _ALPHA = "https://www.alphavantage.co/query"
 _DAY = 86400
 _AVAILABLE_TTL = 365 * _DAY
 _UNAVAILABLE_TTL = 30 * 60
+_SNAPSHOT_REFRESH_TTL = 6 * 3600
+_SNAPSHOTS = Path(__file__).with_name("us_earnings_call_snapshots.json")
 _POOL = ThreadPoolExecutor(max_workers=2, thread_name_prefix="earnings-call")
 _LOCK = Lock()
 _JOBS: dict[tuple, Future] = {}
@@ -534,6 +539,111 @@ def _alpha_budget(path, now: datetime) -> bool:
     return any(claim_earnings_refresh(path, f"lease:earnings-call:alpha:{day}:{slot}", 2 * _DAY) for slot in range(5))
 
 
+@lru_cache(maxsize=1)
+def _bundled_snapshots() -> tuple[dict, ...]:
+    try:
+        with _SNAPSHOTS.open("rb") as source:
+            blob = source.read(128 * 1024 + 1)
+        if len(blob) > 128 * 1024:
+            return ()
+        data = json.loads(blob)
+        if isinstance(data, dict) and data.get("schema_version") == 1 and isinstance(data.get("rows"), list):
+            return tuple(item for item in data["rows"][:100] if isinstance(item, dict))
+    except (OSError, ValueError, RecursionError):
+        pass
+    return ()
+
+
+def _snapshot_url(url: str, symbol: str, year: int, quarter: int) -> bool:
+    if not isinstance(url, str) or not _safe_url(url):
+        return False
+    parsed = urlsplit(url)
+    if parsed.query or parsed.fragment:
+        return False
+    yahoo = re.escape(symbol.replace(".", "-"))
+    paths = {
+        "finance.yahoo.com": rf"/quote/{yahoo}/earnings/{yahoo}-Q{quarter}-{year}-earnings_call-\d{{1,12}}\.html",
+    }
+    if symbol == "NVDA":
+        paths["s201.q4cdn.com"] = r"/141608511/files/(?:content_files|doc_financials)/[A-Za-z0-9_./-]+\.pdf"
+        paths["investor.nvidia.com"] = r"/files/(?:content_files|doc_financials)/[A-Za-z0-9_./-]+\.pdf"
+    elif symbol == "MSFT":
+        paths["www.microsoft.com"] = rf"/en-us/investor/events/fy-{year}/earnings-fy-{year}-q{quarter}/?"
+    elif symbol in ("GOOG", "GOOGL"):
+        paths["abc.xyz"] = rf"/investor/events/event-details/20\d{{2}}/{year}-Q{quarter}-Earnings-Call-[\w-]+/(?:default\.aspx)?"
+    return bool(".." not in parsed.path.split("/") and re.fullmatch(paths.get(parsed.hostname, r"(?!)"), parsed.path))
+
+
+def _snapshot_summary(items: object) -> bool:
+    if not isinstance(items, list) or not 1 <= len(items) <= 3:
+        return False
+    categories = set()
+    excerpt_words = 0
+    for item in items:
+        if not isinstance(item, dict) or item.get("category") not in ("management", "guidance", "qa"):
+            return False
+        category = item["category"]
+        text_value = item.get("text")
+        if category in categories or item.get("format") not in ("fact", "excerpt") or not isinstance(text_value, str):
+            return False
+        if not text_value.strip() or len(text_value) > 500 or any(
+            field is not None and (not isinstance(field, str) or len(field) > 500)
+            for field in (item.get("speaker"), item.get("text_zh"))
+        ):
+            return False
+        if item["format"] == "excerpt":
+            excerpt_words += len(text_value.split())
+        categories.add(category)
+    return excerpt_words <= 25
+
+
+def _bundled_snapshot(symbol, year, quarter, period_end, call_date, now) -> dict | None:
+    matches = [item for item in _bundled_snapshots() if (
+        item.get("symbol"), item.get("fiscal_year"), item.get("fiscal_quarter"), item.get("period_end")
+    ) == (symbol, year, quarter, period_end.isoformat())]
+    if len(matches) != 1:
+        return None
+    row = matches[0]
+    payload = row.get("payload")
+    proof = row.get("period_proof")
+    if not isinstance(payload, dict) or not isinstance(proof, dict):
+        return None
+    proof_url = proof.get("url")
+    if not isinstance(proof_url, str) or not _safe_url(proof_url):
+        return None
+    origin = urlsplit(proof_url)
+    if proof.get("kind") == "sec_filing":
+        if origin.hostname not in {"www.sec.gov", "sec.gov"} or not origin.path.startswith("/Archives/edgar/data/"):
+            return None
+    elif proof.get("kind") == "issuer_press_release" and symbol == "NVDA":
+        if origin.hostname != "investor.nvidia.com" or not origin.path.startswith("/news/press-release-details/"):
+            return None
+    else:
+        return None
+    observed = _aware(payload.get("first_observed_at"))
+    try:
+        day = date.fromisoformat(payload["call_date"])
+    except (KeyError, ValueError, TypeError):
+        return None
+    stamp = _aware(payload.get("call_at"))
+    published = _aware(payload.get("published_at"))
+    if (observed is None or observed > now
+            or not period_end <= day <= observed.astimezone(_NY).date() or (call_date and call_date != day)
+            or (payload.get("call_at") is not None and (not stamp or stamp > observed or stamp.astimezone(_NY).date() != day))
+            or (payload.get("published_at") is not None and (not published or published > observed
+                or published.astimezone(_NY).date() < day or (stamp and published < stamp)))):
+        return None
+    link, date_link, label = (payload.get(key) for key in ("source_url", "call_date_source_url", "source_label"))
+    if (not _snapshot_url(link, symbol, year, quarter) or (date_link and not _snapshot_url(date_link, symbol, year, quarter))
+            or not isinstance(label, str) or not label.strip() or len(label) > 100
+            or payload.get("source_kind") not in ("full_transcript", "prepared_remarks")
+            or not _snapshot_summary(payload.get("summary"))):
+        return None
+    keys = ("call_date", "call_at", "published_at", "first_observed_at", "source_kind", "source_label", "source_url",
+            "call_date_source_url", "summary")
+    return {**{key: payload.get(key) for key in keys}, "reason": None, "source_quality": "seed_snapshot"}
+
+
 def _collect(path, key, symbol, year, quarter, period_end, call_date, alpha_key):
     lease_key = f"lease:{key}"
     lease = claim_earnings_refresh(path, lease_key, 90)
@@ -555,6 +665,11 @@ def _collect(path, key, symbol, year, quarter, period_end, call_date, alpha_key)
             yahoo = _find_yahoo(symbol, year, quarter)
             if yahoo and _suitable(yahoo, period_end, call_date, now):
                 candidates.append((yahoo, _summary(yahoo)))
+        if not any(candidate.turns for candidate, _ in candidates):
+            snapshot = _bundled_snapshot(symbol, year, quarter, period_end, call_date, now)
+            if snapshot:
+                payload, ttl = snapshot, _SNAPSHOT_REFRESH_TTL
+                return
         dated = next((candidate for candidate, _ in candidates), None)
         if (alpha_key and dated and not any(candidate.source_kind == "full_transcript" and summary
                                            for candidate, summary in candidates) and _alpha_budget(path, now)):
@@ -573,7 +688,7 @@ def _collect(path, key, symbol, year, quarter, period_end, call_date, alpha_key)
                 "first_observed_at": _now().isoformat(), "source_kind": material.source_kind,
                 "source_label": material.source_label, "source_url": material.source_url,
                 "call_date_source_url": material.call_date_source_url, "summary": summary,
-                "reason": None if summary else "summary_unavailable",
+                "reason": None if summary else "summary_unavailable", "source_quality": "live",
             }
             ttl = _AVAILABLE_TTL if summary else _UNAVAILABLE_TTL
     except (OSError, TypeError, ValueError):
@@ -595,6 +710,9 @@ def _response(base: dict, payload: dict, as_of: datetime) -> dict:
                 or (call_at and call_at > as_of) or (not call_at and call_date == day)):
             return {**base, "reason": "not_yet_available_as_of"}
     public = {key: value for key, value in payload.items() if key != "first_observed_at"}
+    if call_date:
+        public["source_quality"] = payload.get("source_quality", "live")
+        public["source_observed_at"] = payload.get("first_observed_at")
     return {**base, **public, "status": "available" if payload.get("source_url") else "unavailable"}
 
 
@@ -631,7 +749,10 @@ def get_us_earnings_call(
     key = f"earnings-call:v1:{symbol}:{fiscal_year}:Q{fiscal_quarter}:{period_end}:{call_date or '-'}"
     cached = read_earnings_observations(path, [key]).get(key)
     if cached:
-        return _response(base, cached[1], as_of)
+        payload = cached[1]
+        if not payload.get("source_url"):
+            payload = _bundled_snapshot(symbol, fiscal_year, fiscal_quarter, period_end, call_date, now) or payload
+        return _response(base, payload, as_of)
     if cache_only:
         return {**base, "reason": "transcript_unavailable"}
     with _LOCK:

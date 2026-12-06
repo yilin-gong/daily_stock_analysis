@@ -74,7 +74,7 @@ describe('Stock earnings history', () => {
 
   it('shows scoped dates, verified comparisons and distinct source filings before fetching the call', async () => {
     historyClient.mockResolvedValue(current());
-    callClient.mockResolvedValue(call());
+    callClient.mockResolvedValue(call({ sourceQuality: 'live', sourceObservedAt: CLOCK }));
     const opener = open();
     expect(historyClient).toHaveBeenCalledExactlyOnceWith('NVDA', null, expect.any(AbortSignal));
     const drawer = screen.getByRole('dialog', { name: '历史财报 · NVIDIA (NVDA)' });
@@ -99,6 +99,7 @@ describe('Stock earnings history', () => {
     const contents = showCall();
     expect(callClient).toHaveBeenCalledExactlyOnceWith('NVDA', FIRST, null, expect.any(AbortSignal));
     expect(await contents.findByText('申报营收 100 亿美元。')).toBeVisible();
+    expect(contents.queryByText(/上次核实/)).not.toBeInTheDocument();
     expect(contents.getByRole('heading', { name: '业绩指引' })).toBeVisible();
     expect(contents.getByRole('heading', { name: '问答' })).toBeVisible();
     expect(contents.getAllByText('原文摘录')).toHaveLength(2);
@@ -137,7 +138,8 @@ describe('Stock earnings history', () => {
       { ...first, periodEnd: '2026-10-31', filing: { ...first.filing, acceptedAt: '2026-11-25T22:00:00Z' } },
       { ...second, filing: { ...second.filing, acceptedAt: null } }, first,
     ] }));
-    callClient.mockResolvedValue(call({ reportId: 9, asOf, reason: 'not_yet_available_as_of', status: 'unavailable' }));
+    callClient.mockResolvedValue(call({ reportId: 9, asOf, reason: 'not_yet_available_as_of', status: 'unavailable',
+      sourceQuality: 'seed_snapshot', sourceObservedAt: CLOCK }));
     const meta: ReportMeta = {
       id: 9, stockCode: 'NVDA', stockName: 'NVIDIA', queryId: 'earnings-test', reportType: 'detailed', createdAt: asOf,
       marketPhaseSummary: { market: 'us', phase: 'postmarket', warnings: [] },
@@ -154,6 +156,42 @@ describe('Stock earnings history', () => {
     expect(callClient).toHaveBeenLastCalledWith('NVDA', FIRST, 9, expect.any(AbortSignal));
     expect(await contents.findByText('无法核实该材料在报告时点前已发布。')).toBeVisible();
     expect(contents.queryByRole('link')).not.toBeInTheDocument();
+    expect(contents.queryByText(/上次核实/)).not.toBeInTheDocument();
+  });
+
+  it('dates verified fallback filings and call materials separately from the current observation', async () => {
+    const checked = '2026-12-02T16:00:00Z';
+    const transcriptChecked = '2026-12-01T21:00:00Z';
+    historyClient.mockResolvedValue(current({ status: 'partial', reason: 'stale_source', sourceQuality: 'stale', sourceFetchedAt: checked }));
+    callClient.mockResolvedValue(call({ sourceQuality: 'seed_snapshot', sourceObservedAt: transcriptChecked }));
+    open();
+
+    const visible = await screen.findByText('暂未能核对最新资料，显示上次核实的 SEC 财报。');
+    expect(visible.querySelector('time')).toHaveAttribute('datetime', checked);
+    expect(screen.getByRole('link', { name: '查看 SEC 原始申报 · 10-Q' })).toHaveAttribute('href', FILING);
+    const contents = showCall();
+    const fallback = await contents.findByText('暂未能重新取得电话会材料，显示上次核实的资料。');
+    expect(fallback.querySelector('time')).toHaveAttribute('datetime', transcriptChecked);
+    expect(contents.getByRole('link', { name: '查看公开原文' })).toHaveAttribute('href', CALL);
+    expect(contents.getByText('申报营收 100 亿美元。')).toBeVisible();
+  });
+
+  it('allows retry for unavailable provider data without displaying unverified fallback content', async () => {
+    historyClient.mockResolvedValueOnce(current({ status: 'unavailable', reason: 'source_unavailable', quarters: [] }));
+    historyClient.mockResolvedValueOnce(current());
+    callClient.mockResolvedValueOnce(call({ status: 'unavailable', reason: 'transcript_unavailable', sourceUrl: null, summary: [] }));
+    callClient.mockResolvedValueOnce(call());
+    open();
+    expect(await screen.findByText('SEC 财报暂不可用，请稍后重试。')).toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: '重试' }));
+    await screen.findByLabelText('财季');
+    expect(historyClient).toHaveBeenCalledTimes(2);
+    const contents = showCall();
+    expect(await contents.findByText('此财季暂无可核实的电话会材料。')).toBeVisible();
+    expect(contents.queryByRole('link')).not.toBeInTheDocument();
+    fireEvent.click(contents.getByRole('button', { name: '重试' }));
+    expect(await contents.findByText('申报营收 100 亿美元。')).toBeVisible();
+    expect(callClient).toHaveBeenLastCalledWith('NVDA', FIRST, null, expect.any(AbortSignal));
   });
 
   it('shows an official announcement separately even without normalizable quarters and rejects unsafe sources', async () => {

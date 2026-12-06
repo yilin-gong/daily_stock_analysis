@@ -204,3 +204,42 @@ def test_reject_wrong_issuer_wrong_link_and_future_official_filing_dates(shape):
     else:
         filing["filed"] = "2025-05-02"
     assert not _normalize(source, _moment("2025-05-01T18:00:00Z"))["quarters"]
+
+
+def test_source_outage_uses_dated_evidence_and_filters_each_filing_by_report_time(tmp_path, monkeypatch):
+    import gzip
+    import json
+    from src.services import us_quarterly_earnings as service
+
+    evidence = _source()
+    first = _filing(evidence, "2025-03-31", "2025-04-30T20:00:00Z")
+    second = _filing(evidence, "2025-06-30", "2025-07-31T20:00:00Z")
+    _core(evidence, first, "2025-01-01", 2025, "Q1", 80, 10, .1)
+    _core(evidence, second, "2025-04-01", 2025, "Q2", 95, 11, .12)
+    observed = "2025-08-05T11:00:01+00:00"
+    evidence.update(source="sec_edgar", snapshot_schema_version=1, source_fetched_at=observed)
+    (tmp_path / "AAPL.json.gz").write_bytes(gzip.compress(json.dumps(evidence).encode()))
+    monkeypatch.setattr(service, "_FILING_SNAPSHOTS", tmp_path)
+    offline = {"cik": CIK, "reason": "filings_unavailable", "source_quality": "unavailable"}
+    monkeypatch.setattr(us_filing_source, "get_filing_source", lambda *_args, **_kwargs: offline)
+    before = service.load_quarterly_earnings("AAPL", as_of=_moment("2025-07-31T19:59:59Z"))
+    assert before["source_quality"] == "stale" and before["source_fetched_at"] == observed
+    assert [row["metrics"]["revenue"] for row in before["quarters"]] == [80]
+    received = service.load_quarterly_earnings("AAPL", as_of=_moment("2025-07-31T20:00:00Z"))
+    assert received["reason"] == "stale_source" and received["quarters"][0]["metrics"]["revenue"] == 95
+
+    offline.update(filings=[])
+    notice = _filing(offline, "2025-08-03", "2025-08-04T20:30:00Z", "8-K", items="2.02")
+    combined = service.load_quarterly_earnings("AAPL", as_of=_moment("2025-08-05T16:00:00Z"))
+    assert combined["quarters"][0]["metrics"]["revenue"] == 95
+    assert [row["url"] for row in combined["recent_announcements"]] == [notice["url"]]
+    offline.update(cik="0000000001")
+    assert service.load_quarterly_earnings("AAPL")["quarters"] == []
+    offline.update(cik=None, reason="issuer_mismatch")
+    assert service.load_quarterly_earnings("AAPL")["quarters"] == []
+    offline.update(reason="symbol_not_found")
+    assert service.load_quarterly_earnings("AAPL")["quarters"] == []
+    offline.update(reason="ticker_unavailable")
+    assert len(service.load_quarterly_earnings("AAPL")["quarters"]) == 2
+    (tmp_path / "AAPL.json.gz").write_bytes(b"invalid gzip")
+    assert service.load_quarterly_earnings("AAPL")["reason"] == "source_unavailable"

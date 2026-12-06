@@ -55,7 +55,7 @@ function knownBy(filing: EarningsFiling | undefined, cutoff: string | null, repo
 }
 
 function visibleQuarters(history: StockEarningsHistory, report: boolean) {
-  if (history.status === 'unavailable' && history.reason !== 'stale_source') return [];
+  if (history.status === 'unavailable' && history.reason !== 'stale_source' && history.sourceQuality !== 'stale') return [];
   const seen = new Set<string>();
   return [...history.quarters].sort((a, b) => b.periodEnd.localeCompare(a.periodEnd)).filter((quarter) => {
     const knownDate = easternSessionDate(hourTimestamp(quarter.filing?.acceptedAt)) || quarter.filing?.filed;
@@ -255,7 +255,8 @@ function CallContent({ scope, periodEnd, copy }: { scope: Scope; periodEnd: stri
     return <Notice copy={copy}>{copy.callAfterReport}</Notice>;
   }
   if ((data.status !== 'available' && data.reason !== 'summary_unavailable') || !url || !kind) {
-    return <Notice copy={copy}>{copy.callUnavailable}</Notice>;
+    const canRetry = ['', 'source_unavailable', 'transcript_unavailable', 'provider_unavailable'].includes(data.reason ?? '');
+    return <Notice copy={copy} retry={canRetry ? retry : undefined}>{copy.callUnavailable}</Notice>;
   }
   const sections = CALL_SECTIONS.map((category) => ({ category, entries: data.summary.filter((entry) => (
     entry.category === category && typeof entry.text === 'string' && entry.text.trim()
@@ -266,6 +267,11 @@ function CallContent({ scope, periodEnd, copy }: { scope: Scope; periodEnd: stri
   const sourceHost = new URL(url).hostname;
   const providerDoc = sourceHost === 'www.alphavantage.co' || sourceHost === 'alphavantage.co';
   return <div className="space-y-2.5">
+    {data.sourceQuality === 'seed_snapshot' ? <Notice copy={copy} retry={retry}>{copy.callCached}
+      {Number.isFinite(hourTimestamp(data.sourceObservedAt)) ? <span className="block text-xs">
+        {copy.sourceChecked} <ClockValue at={data.sourceObservedAt} copy={copy} />
+      </span> : null}
+    </Notice> : null}
     <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-secondary-text">
       <span className="font-semibold text-foreground">{kind}</span>
       {data.sourceLabel ? <span>{data.sourceLabel}</span> : null}
@@ -310,6 +316,7 @@ function EarningsContent({ scope, copy, language }: { scope: Scope; copy: Copy; 
   if (!response.data) return <Notice copy={copy} retry={retry} error>{copy.error}</Notice>;
   const data = response.data;
   const historical = reportId !== undefined;
+  const stale = data.reason === 'stale_source' || data.sourceQuality === 'stale';
   const announcements = <RecentAnnouncements data={data} historical={historical} copy={copy} />;
   const quarters = visibleQuarters(data, historical);
   const quarter = quarters.find((entry) => entry.periodEnd === selected) ?? quarters[0];
@@ -362,7 +369,7 @@ function EarningsContent({ scope, copy, language }: { scope: Scope; copy: Copy; 
       {quarter.currency ? <span>{copy.currency} {quarter.currency}</span> : null}
       {filingUrl ? <SourceLink url={filingUrl}>{copy.filingLink}{quarter.filing.form ? ` · ${quarter.filing.form}` : ''}</SourceLink> : null}
     </div>
-    {data.reason === 'stale_source' ? <Notice copy={copy} retry={retry}>{copy.stale}
+    {stale ? <Notice copy={copy} retry={retry}>{historical ? copy.staleHistorical : copy.stale}
       {Number.isFinite(hourTimestamp(data.sourceFetchedAt)) ? <span className="block text-xs">{copy.sourceChecked} <ClockValue at={data.sourceFetchedAt} copy={copy} /></span> : null}
     </Notice>
       : pendingHistory(data) ? <Notice copy={copy} retry={retry}>{copy.pending}</Notice>

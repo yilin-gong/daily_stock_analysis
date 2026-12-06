@@ -36,6 +36,22 @@ def get_call(config, **kwargs):
                                      config=config, wait_seconds=1, **kwargs)
 
 
+def bundled_row(**overrides):
+    observed = NOW - timedelta(days=1)
+    payload = {
+        "call_date": DAY.isoformat(), "call_at": CALL_AT.isoformat(), "published_at": None,
+        "first_observed_at": observed.isoformat(), "source_kind": "full_transcript",
+        "source_label": "Yahoo Finance / Quartr", "source_url": SOURCE, "call_date_source_url": SOURCE,
+        "summary": [calls._summary_item("management", "Jane Doe", "Reported services revenue of $12.7 billion.")],
+        **overrides,
+    }
+    return {
+        "symbol": "AAPL", "fiscal_year": 2026, "fiscal_quarter": 4, "period_end": PERIOD.isoformat(),
+        "period_proof": {"kind": "sec_filing", "url": "https://www.sec.gov/Archives/edgar/data/320193/123/aapl.htm"},
+        "payload": payload,
+    }
+
+
 def test_public_provider_matches_fiscal_quarter_and_actual_ny_call_time():
     root = etree.HTML(f'<a href="{SOURCE.split(".com")[1]}" title="AAPL Q4 FY2026 earnings call transcript">Q4</a>')
     assert calls._yahoo_path(root, "AAPL", 2026, 4) == SOURCE.split(".com")[1]
@@ -174,3 +190,50 @@ def test_provider_429_spends_no_second_attempt_and_never_replaces_public_transcr
     monkeypatch.setattr(calls, "_find_yahoo", lambda *_: sample())
     assert get_call(config)["source_kind"] == "full_transcript"
     assert len(requests) == 1
+
+
+def test_bundled_snapshot_is_secondary_to_live_and_preserves_observation_cutoff(monkeypatch, tmp_path):
+    monkeypatch.setattr(calls, "_now", lambda: NOW)
+    row = bundled_row()
+    monkeypatch.setattr(calls, "_bundled_snapshots", lambda: (row,))
+    lookups = []
+    monkeypatch.setattr(calls, "_from_official", lambda *_: lookups.append("issuer"))
+    monkeypatch.setattr(calls, "_find_yahoo", lambda *_: lookups.append("yahoo"))
+    config = local_config(tmp_path)
+    historical = get_call(config, cutoff=NOW - timedelta(days=2))
+    assert historical["reason"] == "not_yet_available_as_of" and historical["source_url"] is None
+    result = get_call(config, cache_only=True)
+    assert result["source_quality"] == "seed_snapshot"
+    assert result["source_observed_at"] == row["payload"]["first_observed_at"]
+    assert result["published_at"] is None and result["call_at"] == CALL_AT.isoformat()
+    assert lookups == ["issuer", "yahoo"]
+    cache = calls._cache_path(config)
+    key = f"earnings-call:v1:AAPL:2026:Q4:{PERIOD}:-"
+    expires, payload = calls.read_earnings_observations(cache, [key])[key]
+    assert 0 < expires - calls.time() <= calls._SNAPSHOT_REFRESH_TTL
+    calls.write_earnings_observations(cache, {key: (calls.time() - 5, payload)})
+    monkeypatch.setattr(calls, "_from_official", lambda *_: sample())
+    assert get_call(config)["source_quality"] == "live"
+
+
+@pytest.mark.parametrize("changes", [
+    {"source_url": "https://user@finance.yahoo.com/quote/AAPL/earnings/AAPL-Q4-2026-earnings_call-123.html"},
+    {"source_url": "https://finance.yahoo.com/quote/MSFT/earnings/MSFT-Q1-2027-earnings_call-123.html"},
+    {"call_date": "2026-12-05"},
+    {"first_observed_at": (NOW + timedelta(seconds=1)).isoformat()},
+    {"published_at": (NOW + timedelta(seconds=1)).isoformat()},
+    {"summary": [{"category": "qa", "format": "excerpt", "text": "word " * 26}]},
+])
+def test_bundled_snapshot_rejects_identity_clock_and_summary_mismatch(monkeypatch, changes):
+    monkeypatch.setattr(calls, "_bundled_snapshots", lambda: (bundled_row(**changes),))
+    assert calls._bundled_snapshot("AAPL", 2026, 4, PERIOD, None, NOW) is None
+
+
+def test_actual_bundled_material_has_valid_source_and_period_identity():
+    rows = calls._bundled_snapshots()
+    assert {row["symbol"] for row in rows} >= {"AAPL", "GOOG", "GOOGL", "MSFT", "NVDA"}
+    for row in rows:
+        observed = calls._aware(row["payload"]["first_observed_at"])
+        assert observed is not None
+        assert calls._bundled_snapshot(row["symbol"], row["fiscal_year"], row["fiscal_quarter"],
+                                       date.fromisoformat(row["period_end"]), None, observed + timedelta(days=730)) is not None

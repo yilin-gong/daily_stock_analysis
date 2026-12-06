@@ -76,6 +76,8 @@ class EarningsCallResponse(EarningsView):
     published_at: AwareDatetime | None = None
     source_kind: Literal["full_transcript", "prepared_remarks"] | None = None
     source_label: str | None = None
+    source_quality: Literal["seed_snapshot", "live"] | None = None
+    source_observed_at: AwareDatetime | None = None
     source_url: str | None = None
     call_date_source_url: str | None = None
     summary: list[CallSummaryPoint] = Field(default_factory=list)

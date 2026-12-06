@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import gzip
+import json
 import logging
 import re
 from collections import defaultdict
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from math import isfinite
+from pathlib import Path
 from typing import Any, Mapping
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
@@ -16,6 +19,8 @@ from src.services.alpaca_volume_data import alpaca_volume_symbol
 from src.storage import DatabaseManager
 
 logger = logging.getLogger(__name__)
+_FILING_SNAPSHOTS = Path(__file__).resolve().parents[2] / "resources" / "us_earnings" / "filings"
+_MAX_SNAPSHOT_BYTES = 4 * 1024 * 1024
 _CONCEPTS = {
     "revenue": ("us-gaap:RevenueFromContractWithCustomerExcludingAssessedTax", "us-gaap:Revenues",
                 "us-gaap:SalesRevenueNet", "ifrs-full:Revenue"),
@@ -397,6 +402,33 @@ def _empty(symbol: str, as_of: datetime | None, reason: str) -> dict[str, Any]:
             "source_quality": None, "source_fetched_at": None, "coverage_reason": None}
 
 
+def _verified_snapshot(symbol: str, live: Mapping[str, Any], now: datetime) -> dict | None:
+    if not re.fullmatch(r"[A-Z][A-Z0-9.\-]{0,15}", symbol):
+        return None
+    try:
+        with gzip.open(_FILING_SNAPSHOTS / f"{symbol}.json.gz", "rb") as handle:
+            raw = handle.read(_MAX_SNAPSHOT_BYTES + 1)
+        if len(raw) > _MAX_SNAPSHOT_BYTES:
+            return None
+        snapshot = json.loads(raw)
+    except FileNotFoundError:
+        return None
+    except (ValueError, OSError, EOFError, RecursionError) as exc:
+        logger.warning("SEC filing snapshot for %s could not be read (%s)", symbol, type(exc).__name__)
+        return None
+
+    if not isinstance(snapshot, dict) or snapshot.get("snapshot_schema_version") != 1:
+        return None
+    observed = _instant(snapshot.get("source_fetched_at"))
+    if (snapshot.get("symbol") != symbol or snapshot.get("source") != "sec_edgar"
+            or (live.get("cik") and snapshot.get("cik") != live["cik"])
+            or not observed or observed > now):
+        return None
+    # The cached evidence keeps its true observation time. Every SEC acceptance
+    # and financial period is filtered again for the requested report cutoff.
+    return {**snapshot, "source_quality": "stale", "reason": "stale_source"}
+
+
 def load_quarterly_earnings(
     symbol: str, *, as_of: datetime | None = None, db_manager: DatabaseManager | None = None,
 ) -> dict[str, Any]:
@@ -412,7 +444,30 @@ def load_quarterly_earnings(
         return _empty(symbol, cutoff, "invalid_symbol")
     try:
         source = get_filing_source(code, db_manager=db_manager)
-        return normalize_quarterly_earnings(code, source, as_of=cutoff)
+        latest = normalize_quarterly_earnings(code, source, as_of=cutoff)
     except Exception as exc:
-        logger.debug("Quarterly SEC evidence unavailable (%s)", type(exc).__name__)
-        return _empty(code, cutoff, "source_unavailable")
+        logger.warning("Quarterly SEC evidence unavailable for %s (%s)", code, type(exc).__name__)
+        source = {}
+        latest = _empty(code, cutoff, "source_unavailable")
+    if latest["quarters"] or latest["reason"] not in {"source_unavailable", "source_pending"}:
+        return latest
+    if source.get("reason") in {"issuer_mismatch", "unsupported_asset", "symbol_not_found"}:
+        return latest
+    snapshot = _verified_snapshot(code, source, now)
+    if snapshot:
+        verified = normalize_quarterly_earnings(code, snapshot, as_of=cutoff)
+        if verified["quarters"] or verified["recent_announcements"]:
+            if latest["recent_announcements"] and latest["cik"] == verified["cik"]:
+                # An 8-K may be available online even when CompanyFacts is down.
+                # Keep separately dated notices newer than the recovered periodic filing.
+                filings = verified["quarters"]
+                threshold = _instant(filings[0]["filing"]["accepted_at"]) if filings else None
+                notices = {row["accession"]: row for row in verified["recent_announcements"]}
+                for row in latest["recent_announcements"]:
+                    if (accepted := _instant(row["accepted_at"])) and (not threshold or accepted > threshold):
+                        notices[row["accession"]] = row
+                verified["recent_announcements"] = sorted(
+                    notices.values(), key=lambda row: row["accepted_at"], reverse=True,
+                )[:2]
+            return verified
+    return latest

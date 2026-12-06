@@ -60,6 +60,7 @@ REPAIR_SOURCES = (
     "api/v1/schemas/screening_scorecard.py",
     "api/v1/schemas/stocks.py",
     "api/v1/schemas/usage.py",
+    "scripts/refresh_us_earnings_snapshots.py",
     "data_provider/alphavantage_fetcher.py",
     "data_provider/base.py",
     "data_provider/finnhub_fetcher.py",
@@ -167,6 +168,8 @@ REPAIR_SOURCES = (
     "src/services/us_earnings_results.py",
     "src/services/us_earnings_calls.py",
     "src/services/us_filing_source.py",
+    "src/services/us_filing_tickers.json",
+    "src/services/us_earnings_call_snapshots.json",
     "src/services/us_public_call_materials.py",
     "src/services/us_quarterly_earnings.py",
     "src/services/us_fomc_calendar.py",
@@ -233,6 +236,8 @@ def package_release(destination: Path, previous_releases: tuple[Path, ...] = ())
             target = staging / "repairs" / name
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(repo / name, target)
+        snapshot_dir = Path("resources/us_earnings/filings")
+        shutil.copytree(repo / snapshot_dir, staging / "repairs" / snapshot_dir)
         shutil.copytree(frontend, staging / "web-static")
         assets = staging / "web-static" / "assets"
         # Record this build before merging earlier chunks so retention is bounded.
