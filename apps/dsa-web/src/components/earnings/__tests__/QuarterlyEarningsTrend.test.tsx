@@ -125,4 +125,23 @@ describe('QuarterlyEarningsTrend', () => {
       onSelectQuarter={selectQuarter} language="en" />);
     expect(detail).toHaveAttribute('data-inspected-quarter', later.periodEnd);
   });
+
+  it('shows the small TSLA revenue miss without rounding it to zero', () => {
+    const actual = 28_050_000_000;
+    const estimate = 28_060_000_000;
+    const delta = actual - estimate;
+    const teslaQuarter: EarningsQuarter = {
+      ...earlier,
+      metrics: { revenue: actual },
+      expectations: { revenue: expectation({ actual, estimate, delta, surprisePct: (delta / estimate) * 100, outcome: 'miss' }) },
+    };
+    render(<QuarterlyEarningsTrend quarters={[teslaQuarter]} selectedPeriodEnd={teslaQuarter.periodEnd}
+      onSelectQuarter={vi.fn()} language="zh" />);
+
+    const detail = screen.getByTestId('stock-earnings-expectations-detail');
+    const revenue = within(detail.querySelector<HTMLElement>('[data-expectation-detail-metric="revenue"]')!);
+    expect(revenue.getByText('低于预期')).toBeVisible();
+    expect(revenue.getByText('-0.0356%')).toBeVisible();
+    expect(revenue.queryByText('0%')).not.toBeInTheDocument();
+  });
 });

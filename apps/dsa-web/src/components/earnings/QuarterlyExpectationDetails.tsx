@@ -2,6 +2,7 @@ import { ExternalLink } from 'lucide-react';
 import { EARNINGS_EXPECTATION_METRICS, type EarningsExpectation, type EarningsQuarter } from '../../api/stockEarnings';
 import type { ReportLanguage } from '../../types/analysis';
 import { hourTimestamp, NEW_YORK } from '../../utils/stockTechnicalTime';
+import { formatEarningsSurprisePercent } from './quarterlyExpectationFormat';
 import { EXPECTATION_TEXT } from './quarterlyExpectationText';
 import { STOCK_EARNINGS_TEXT } from './stockEarningsText';
 
@@ -41,8 +42,8 @@ export function QuarterlyExpectationDetails({ id, quarter, language }: { id: str
           style: 'currency', currency, notation: metric === 'revenue' ? 'compact' : 'standard',
           maximumFractionDigits: metric === 'eps' ? 4 : 3, signDisplay: signed ? 'exceptZero' : 'auto',
         }).format(value);
-        const surprise = point && point.estimate !== 0 && point.surprisePct !== null && Number.isFinite(point.surprisePct)
-          ? new Intl.NumberFormat(financial.locale, { style: 'percent', maximumFractionDigits: 1, signDisplay: 'exceptZero' }).format(point.surprisePct / 100)
+        const surprise = point && point.estimate !== 0
+          ? formatEarningsSurprisePercent(point.surprisePct, financial.locale)
           : null;
         return <div key={metric} data-expectation-detail-metric={metric} className="min-w-0 rounded-md bg-secondary/35 px-2 py-1.5">
           <div className="flex flex-wrap items-center gap-1.5 text-xs">
