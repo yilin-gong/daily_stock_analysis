@@ -1475,6 +1475,8 @@ describe('PortfolioPage FX refresh', () => {
     expect(screen.queryByText('当前无持仓数据')).not.toBeInTheDocument();
     expect(screen.queryByText('最新')).not.toBeInTheDocument();
     expect(screen.getByText('无法读取持仓估值')).toBeInTheDocument();
+    expect(screen.getAllByRole('button', { name: '刷新数据' })).toHaveLength(1);
+    expect(screen.getByRole('button', { name: '重试' })).toBeInTheDocument();
     expect(screen.queryByText('当前范围暂无持仓')).not.toBeInTheDocument();
   });
 

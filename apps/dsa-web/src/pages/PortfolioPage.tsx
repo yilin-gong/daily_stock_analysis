@@ -2224,8 +2224,8 @@ const PortfolioPage: React.FC = () => {
               <p className="text-sm font-medium text-foreground">
                 {concentrationState === 'riskError' ? riskDashboardText.concentrationRiskFailed : riskDashboardText.concentrationSnapshotFailed}
               </p>
-              <button type="button" className="btn-secondary px-3 py-1.5 text-xs" onClick={() => void loadSnapshotAndRisk()}>
-                {concentrationState === 'riskError' ? riskDashboardText.concentrationRetryRisk : text.refreshData}
+              <button type="button" className="btn-secondary min-h-11 px-3 py-1.5 text-xs" onClick={() => void loadSnapshotAndRisk()}>
+                {concentrationState === 'riskError' ? riskDashboardText.concentrationRetryRisk : t('common.retry')}
               </button>
             </div>
           ) : null}
