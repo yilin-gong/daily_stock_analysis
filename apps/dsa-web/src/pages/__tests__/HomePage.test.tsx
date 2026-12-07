@@ -778,7 +778,7 @@ describe('HomePage', () => {
     expect(screen.getByText('贵州茅台 历史运行流')).toBeInTheDocument();
   });
 
-  it('shows market review history in the stock bar', async () => {
+  it('opens the saved market review from above the watchlist and keeps its stock bar history', async () => {
     vi.mocked(historyApi.getStockBarList).mockResolvedValue({
       total: 1,
       items: [{
@@ -816,6 +816,16 @@ describe('HomePage', () => {
       </MemoryRouter>,
     );
 
+    const shortcut = await screen.findByRole('button', { name: /^大盘复盘历史/ });
+    const watchlist = screen.getByTestId('home-stock-workspace');
+    expect(shortcut.compareDocumentPosition(watchlist) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    fireEvent.click(shortcut);
+    expect(await screen.findByText('大盘复盘摘要')).toBeInTheDocument();
+    expect(historyApi.getDetail).toHaveBeenCalledWith(marketReviewHistoryItem.id);
+    expect(analysisApi.triggerMarketReview).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: '返回看板' }));
+    await waitFor(() => expect(shortcut).toHaveFocus());
+
     const workspace = await openHistoryWorkspace();
     const newerStockButton = await within(workspace).findByRole('button', { name: /AAPL/ });
     const marketButton = within(workspace).getByRole('button', { name: /MARKET/ });
@@ -831,6 +841,23 @@ describe('HomePage', () => {
     fireEvent.click(marketButton);
 
     expect(await screen.findByText('大盘复盘摘要')).toBeInTheDocument();
+  });
+
+  it('distinguishes a failed market review history load from an empty one and retries', async () => {
+    let fail = true;
+    vi.mocked(historyApi.getList).mockImplementation(async (params: { reportType?: string } = {}) => {
+      if (params.reportType === 'market_review' && fail) throw new Error('offline');
+      return { total: 0, page: 1, limit: 10, items: [] };
+    });
+    render(<MemoryRouter><HomePage /></MemoryRouter>);
+
+    expect(await screen.findByText('记录读取失败')).toBeVisible();
+    expect(screen.queryByText('暂无大盘复盘')).not.toBeInTheDocument();
+    fail = false;
+    fireEvent.click(screen.getByRole('button', { name: '重试' }));
+    expect(await screen.findByText('暂无大盘复盘')).toBeVisible();
+    expect(screen.queryByRole('button', { name: /^大盘复盘历史/ })).not.toBeInTheDocument();
+    expect(analysisApi.triggerMarketReview).not.toHaveBeenCalled();
   });
 
   it('treats timezone-less stock-bar timestamps as Shanghai local time for watchlist pending state', async () => {

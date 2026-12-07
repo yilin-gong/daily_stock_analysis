@@ -420,6 +420,8 @@ const HomePage: React.FC = () => {
     isLoadingReport,
     isHistoryTrendOpen,
     marketReviewHistoryItems,
+    isLoadingMarketReviewHistory,
+    marketReviewHistoryLoadError,
     stockHistoryItems,
     stockHistoryTotal,
     stockHistoryHasMore,
@@ -1556,8 +1558,14 @@ const HomePage: React.FC = () => {
     watchlistState.watchlistCodes,
   ]);
 
+  const latestMarketReview = marketReviewHistoryItems[0];
+  const showMarketReviewShortcut = activeWorkspaceTab === 'watchlist';
+  const marketReviewTime = latestMarketReview ? parseAnalysisTime(latestMarketReview.createdAt) : 0;
+  const marketReviewDate = marketReviewTime ? new Intl.DateTimeFormat(uiLanguage === 'en' ? 'en-US' : 'zh-CN', {
+    year: 'numeric', month: 'short', day: 'numeric', timeZone: usEdition ? 'America/New_York' : 'Asia/Shanghai',
+  }).format(marketReviewTime) : null;
+  const marketReviewLabel = t('home.marketReviewHistoryTitle');
   const mergedStockBarItems = useMemo<StockBarItem[]>(() => {
-    const latestMarketReview = marketReviewHistoryItems[0];
     const stockItems = stockBarItems.filter((item) => item.stockCode !== 'MARKET');
     if (!latestMarketReview) {
       return stockItems;
@@ -1581,7 +1589,7 @@ const HomePage: React.FC = () => {
       const rightTime = right.lastAnalysisTime ? Date.parse(right.lastAnalysisTime) : 0;
       return rightTime - leftTime;
     });
-  }, [marketReviewHistoryItems, stockBarItems, t]);
+  }, [latestMarketReview, marketReviewHistoryItems.length, stockBarItems, t]);
 
   return (
     <div className="research-home" data-testid="home-dashboard">
@@ -1759,7 +1767,33 @@ const HomePage: React.FC = () => {
               </div>
             ) : null}
 
-            {error ? <ApiErrorAlert error={error} onDismiss={clearError} /> : null}
+            {error && !(showMarketReviewShortcut && !latestMarketReview && error === marketReviewHistoryLoadError)
+              ? <ApiErrorAlert error={error} onDismiss={clearError} /> : null}
+            {showMarketReviewShortcut ? (latestMarketReview ? (
+              <button type="button" className="research-review-shortcut research-review-shortcut--open" onClick={(event) => {
+                event.currentTarget.focus({ preventScroll: true });
+                handleHistoryItemClick(latestMarketReview.id);
+              }}>
+                <BarChart3 size={17} aria-hidden="true" />
+                <span className="research-review-shortcut__label">{marketReviewLabel}</span>
+                {marketReviewDate ? <time className="research-review-shortcut__status" dateTime={new Date(marketReviewTime).toISOString()}>{marketReviewDate}</time> : null}
+                <ArrowRight size={16} aria-hidden="true" />
+              </button>
+            ) : (
+              <div className="research-review-shortcut">
+                <BarChart3 size={17} aria-hidden="true" />
+                <span className="research-review-shortcut__label">{marketReviewLabel}</span>
+                <span className="research-review-shortcut__status" role="status">
+                  {isLoadingMarketReviewHistory ? t('common.loading') : marketReviewHistoryLoadError
+                    ? t('home.marketReviewHistoryLoadFailed') : t('home.marketReviewHistoryEmptyTitle')}
+                </span>
+                {marketReviewHistoryLoadError && !isLoadingMarketReviewHistory ? (
+                  <button type="button" className="research-review-shortcut__retry" onClick={() => void refreshMarketReviewHistory(false)}>
+                    {t('common.retry')}
+                  </button>
+                ) : null}
+              </div>
+            )) : null}
             <section ref={workspaceRef} tabIndex={-1} aria-label={t('home.stockPanelTitle')} className="research-workspace">
               <HomeStockWorkspace
                 activeTab={activeWorkspaceTab}

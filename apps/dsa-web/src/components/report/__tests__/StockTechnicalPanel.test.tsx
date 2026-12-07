@@ -38,6 +38,12 @@ function pointAt(svg: HTMLElement, action: 'pointermove' | 'pointerup', clientX:
   fireEvent(svg, event);
 }
 
+function candleCenter(date: string): number {
+  const wick = screen.getByTestId('stock-technical-chart').querySelector(`[data-candle-date="${date}"] line`);
+  expect(wick).toBeInTheDocument();
+  return Number(wick?.getAttribute('x1'));
+}
+
 describe('StockTechnicalPanel', () => {
   it('plots real OHLC, volume and distinct calculated change marks, with a dated accessible readout', () => {
     const { container } = render(<StockTechnicalPanel stockCode="AAPL" data={chart} phase="ready" onRetry={vi.fn()} />);
@@ -93,7 +99,7 @@ describe('StockTechnicalPanel', () => {
     const readoutDate = () => readout.querySelector('time')?.getAttribute('datetime');
     const readValue = (label: string) => within(readout).getByText(label, { selector: 'dt' }).nextElementSibling;
     expect(cursors()).toEqual(Array(5).fill('2026-12-04'));
-    pointAt(screen.getByTestId('stock-technical-macd'), 'pointermove', 300);
+    pointAt(screen.getByTestId('stock-technical-macd'), 'pointermove', candleCenter('2026-12-02'));
     expect(cursors()).toEqual(Array(5).fill('2026-12-02'));
     expect(readoutDate()).toBe('2026-12-02');
     expect(readValue('收盘')).toHaveTextContent('102.00');
@@ -107,16 +113,17 @@ describe('StockTechnicalPanel', () => {
     expect(readValue('TSI')).toHaveTextContent('71.00');
     expect(readValue('RSI')).toHaveTextContent('58.00');
     expect(readValue('Volume SuperTrend')).toHaveTextContent('97.00');
+    expect(screen.getByTestId('stock-technical-price-volume')).toHaveAttribute('data-total-volume', '186');
     expect(slider).toHaveValue('2');
     fireEvent.pointerOut(plot, { relatedTarget: document.body });
     expect(readoutDate()).toBe('2026-12-04');
 
-    pointAt(screen.getByTestId('stock-technical-rsi'), 'pointerup', 100, 'touch');
+    pointAt(screen.getByTestId('stock-technical-rsi'), 'pointerup', candleCenter('2026-12-01'), 'touch');
     expect(readout).toHaveAttribute('data-inspection-mode', 'pinned');
     expect(readoutDate()).toBe('2026-12-01');
     expect(cursors()).toEqual(Array(5).fill('2026-12-01'));
     expect(readValue('成交量')).toHaveTextContent('—');
-    pointAt(screen.getByTestId('stock-technical-rsi'), 'pointerup', 100, 'touch');
+    pointAt(screen.getByTestId('stock-technical-rsi'), 'pointerup', candleCenter('2026-12-01'), 'touch');
     expect(readoutDate()).toBe('2026-12-04');
     fireEvent.keyDown(plot, { key: 'Home' });
     fireEvent.keyDown(plot, { key: 'ArrowRight' });
@@ -139,11 +146,11 @@ describe('StockTechnicalPanel', () => {
       const svg = screen.getByTestId('stock-technical-chart');
       const slider = screen.getByRole('slider', { name: '选择交易日' });
       fireEvent.click(screen.getByRole('button', { name: '播放' }));
-      pointAt(svg, 'pointermove', 500);
+      pointAt(svg, 'pointermove', candleCenter('2026-12-01'));
       expect(screen.getByRole('button', { name: '暂停' })).toBeVisible();
       await act(async () => vi.advanceTimersByTimeAsync(900));
       expect(slider).toHaveValue('1');
-      pointAt(svg, 'pointerup', 100, 'touch');
+      pointAt(svg, 'pointerup', candleCenter('2026-12-01'), 'touch');
       expect(screen.getByRole('button', { name: '播放' })).toBeVisible();
       expect(slider).toHaveValue('1');
       expect(svg.querySelector('[data-chart-cursor]')).toHaveAttribute('data-cursor-date', '2026-12-01');

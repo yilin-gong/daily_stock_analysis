@@ -82,15 +82,18 @@ describe('Technical chart playback', () => {
     try {
       const { unmount } = renderChart();
       expect(displayedDays()).toEqual(DAYS);
+      expect(screen.getByTestId('stock-technical-price-volume')).toHaveAttribute('data-total-volume', '1400');
 
       press('播放');
       expect(screen.getByRole('button', { name: '暂停' })).toBeVisible();
       expect(displayedDays()).toEqual(DAYS.slice(0, 1));
+      expect(screen.getByTestId('stock-technical-price-volume')).toHaveAttribute('data-total-volume', '200');
       expect(readValue('收盘')).toBe('102.00');
       act(() => vi.advanceTimersByTime(899));
       expect(displayedDays()).toEqual(DAYS.slice(0, 1));
       act(() => vi.advanceTimersByTime(1));
       expect(displayedDays()).toEqual(DAYS.slice(0, 2));
+      expect(screen.getByTestId('stock-technical-price-volume')).toHaveAttribute('data-total-volume', '500');
       expect(readValue('收盘')).toBe('106.00');
 
       press('暂停');
@@ -153,6 +156,8 @@ describe('Technical chart playback', () => {
       expect(readValue('Volume SuperTrend')).toBe('96.25');
       expect(readValue('KNN 状态')).toBe('偏多');
       const pricePlot = candles.innerHTML;
+      expect(screen.getByTestId('stock-technical-price-volume')).toHaveAttribute('data-total-volume', '200');
+      expect(candles.querySelector('[data-price-high="104"]')).toBeInTheDocument();
 
       press('挤压动量');
       expect(readValue('动量')).toBe('1.25');
@@ -189,8 +194,11 @@ describe('Technical chart playback', () => {
 
       seek(0);
       expect(screen.queryByRole('checkbox', { name: '成交量' })).not.toBeInTheDocument();
+      expect(screen.queryByTestId('stock-technical-price-volume')).not.toBeInTheDocument();
+      expect(screen.getByTestId('stock-technical-price-volume-details')).toHaveTextContent('0/1 根 K 线有成交量数据');
       seek(1);
       expect(screen.getByRole('checkbox', { name: '成交量' })).toBeVisible();
+      expect(screen.getByTestId('stock-technical-price-volume')).toHaveAttribute('data-valid-bar-count', '1');
       expect(screen.queryByText('部分交易日缺少行情。')).not.toBeInTheDocument();
       press('挤压动量');
       expect(readValue('动量')).toBe('1.75');

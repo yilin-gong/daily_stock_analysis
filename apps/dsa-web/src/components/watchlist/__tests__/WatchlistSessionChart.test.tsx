@@ -98,6 +98,7 @@ describe('WatchlistSessionChart', () => {
     expect(within(dialog).getByRole('button', { name: '日线' })).toHaveAttribute('aria-pressed', 'true');
     expect(dailyClient).toHaveBeenLastCalledWith('AAPL', '1d', expect.any(AbortSignal));
     expect(await within(dialog).findByTestId('stock-technical-chart')).toHaveAttribute('data-chart-interval', '1d');
+    expect(within(dialog).getByTestId('stock-technical-price-volume')).toHaveAttribute('data-total-volume', '500');
     expect(within(dialog).getByText('日线和指标使用已核实的美股常规收盘行情。')).toBeVisible();
     expect(within(dialog).queryByText(/报告/)).not.toBeInTheDocument();
     expect(sessionClient).not.toHaveBeenCalled();
@@ -105,6 +106,7 @@ describe('WatchlistSessionChart', () => {
     selectInterval('1小时');
     expect(dailyClient).toHaveBeenLastCalledWith('AAPL', '1h', expect.any(AbortSignal));
     expect(await within(dialog).findByTestId('stock-technical-chart')).toHaveAttribute('data-chart-interval', '1h');
+    expect(within(dialog).getByTestId('stock-technical-price-volume')).toHaveAttribute('data-total-volume', '500');
     expect(within(dialog).getByText('仅使用已结束并可核实的美股常规交易时段。盘尾不足 1 小时按实际区间显示。')).toBeVisible();
 
     selectInterval('5分钟');
@@ -112,6 +114,7 @@ describe('WatchlistSessionChart', () => {
     const plot = await within(dialog).findByTestId('stock-technical-chart');
     expect(plot).toHaveAttribute('data-chart-interval', '5m');
     expect(plot.querySelectorAll('[data-candle-timestamp]')).toHaveLength(3);
+    expect(within(dialog).getByTestId('stock-technical-price-volume')).toHaveAttribute('data-total-volume', '37035');
     expect([...plot.querySelectorAll('[data-session-band]')].map((node) => node.getAttribute('data-session-band')))
       .toEqual(['pre', 'regular', 'post']);
     expect(within(dialog).getByLabelText('交易日期（美东）')).toHaveValue(DAY);
@@ -124,6 +127,7 @@ describe('WatchlistSessionChart', () => {
     vi.spyOn(plot, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 600, 260));
     pointerAt(plot, at('04:00'), 'pointermove', 'mouse');
     expect(detail).toHaveTextContent('盘前 · 04:00–04:05 美东');
+    expect(within(dialog).getByTestId('stock-technical-price-volume')).toHaveAttribute('data-total-volume', '37035');
     fireEvent.pointerOut(plot, { relatedTarget: document.body });
     expect(detail).toHaveTextContent('常规 · 09:30–09:35 美东');
     pointerAt(plot, at('04:00'), 'pointerup', 'touch');
@@ -132,6 +136,17 @@ describe('WatchlistSessionChart', () => {
     fireEvent.keyDown(dialog, { key: 'Escape' });
     expect(dialog).not.toBeInTheDocument();
     expect(opener).toHaveFocus();
+  });
+
+  it('does not combine volume across different price bases in the same five-minute chart', async () => {
+    const data = allDay([bar('pre', '04:00', '04:05', 101), bar('regular', '09:30', '09:35', 102)]);
+    sessionClient.mockResolvedValue({ ...data, mixedPriceBasis: true,
+      segments: data.segments?.map((segment) => segment.marketSession === 'pre' ? { ...segment, priceBasis: 'provider_adjusted' } : segment) });
+    openExample();
+    selectInterval('5分钟');
+    expect(await screen.findByText(/不同时段使用不同价格口径/)).toBeVisible();
+    expect(screen.getByTestId('stock-technical-chart').querySelectorAll('[data-candle-timestamp]')).toHaveLength(2);
+    expect(screen.queryByTestId('stock-technical-price-volume')).not.toBeInTheDocument();
   });
 
   it('drops unfinished and out-of-phase candles instead of leaking a late interval response', async () => {
@@ -149,6 +164,7 @@ describe('WatchlistSessionChart', () => {
     const plot = await screen.findByTestId('stock-technical-chart');
     expect([...plot.querySelectorAll('[data-candle-timestamp]')].map((e) => e.getAttribute('data-candle-timestamp')))
       .toEqual([at('04:00'), at('16:00')]);
+    expect(screen.getByTestId('stock-technical-price-volume')).toHaveAttribute('data-total-volume', '24690');
     await act(async () => resolveDaily(regular('1d')));
     expect(plot).toHaveAttribute('data-chart-interval', '5m');
     expect(screen.getByRole('button', { name: '5分钟' })).toHaveAttribute('aria-pressed', 'true');

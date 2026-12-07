@@ -100,4 +100,39 @@ describe('StockTechnicalChart intraday scale', () => {
     expect(svg).toHaveTextContent('13:05');
     expect(svg).not.toHaveTextContent('17:00');
   });
+
+  it('shows a price-aligned volume strip without taking over candle hit testing', () => {
+    const inspect = vi.fn();
+    const pin = vi.fn();
+    const bars = [candle('09:30', 103, 'regular'), { ...candle('09:35', 104, 'regular'), volume: null }];
+    render(chart(bars, { inspect, pin, volumeProfile: { language: 'en', formatPrice: (price) => price.toFixed(2) } }));
+
+    const toggle = screen.getByRole('checkbox', { name: 'Volume by price (estimated)' });
+    const svg = screen.getByTestId('stock-technical-chart');
+    const profile = screen.getByTestId('stock-technical-price-volume');
+    const bucket = profile.querySelector('[data-price-volume-bucket="0"]')!;
+    expect(toggle).toBeChecked();
+    expect(profile).toHaveAttribute('data-valid-bar-count', '1');
+    expect(profile).toHaveAttribute('data-total-bar-count', '2');
+    expect(profile).toHaveAttribute('data-total-volume', '200');
+    const yLow = Number(plot(svg)[0].querySelector('line')?.getAttribute('y2'));
+    const painted = bucket.querySelector('rect')!;
+    expect(Number(painted.getAttribute('y')) + Number(painted.getAttribute('height'))).toBeLessThan(yLow);
+    expect(Number(painted.getAttribute('x'))).toBeGreaterThan(center(plot(svg)[1]));
+
+    vi.spyOn(svg, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 600, 264));
+    pointer(svg, 'pointermove', center(plot(svg)[0]));
+    expect(inspect).toHaveBeenLastCalledWith(0);
+    fireEvent.pointerMove(bucket.querySelector('rect:last-child')!, { clientX: 530 });
+    expect(screen.getByTestId('stock-technical-price-volume-selection')).toHaveTextContent('95.00–95.75');
+    expect(pin).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByText('View profile details'));
+    expect(screen.getByRole('table', { name: 'Volume by price (estimated)' })).toHaveTextContent('95.00–95.75');
+
+    const compressed = center(plot(svg)[1]);
+    fireEvent.click(toggle);
+    expect(screen.queryByTestId('stock-technical-price-volume')).not.toBeInTheDocument();
+    expect(center(plot(svg)[1])).toBeGreaterThan(compressed);
+    expect(plot(svg)).toHaveLength(2);
+  });
 });
