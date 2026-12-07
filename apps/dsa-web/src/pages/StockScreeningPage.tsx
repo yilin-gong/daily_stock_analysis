@@ -1101,8 +1101,8 @@ const StockScreeningPage: React.FC = () => {
     try {
       const result = await screeningApi.getHistory({ limit: 10 });
       setHistoryRuns(result.runs || []);
-    } catch (err) {
-      setHistoryError((language) => formatScreeningApiError(language, err, SCREENING_TEXT[language].historyLoadFailed));
+    } catch {
+      setHistoryError((language) => SCREENING_TEXT[language].historyLoadFailed);
     } finally {
       setHistoryLoading(false);
     }
@@ -1618,7 +1618,11 @@ const StockScreeningPage: React.FC = () => {
     setMaxResults(nextMaxResults);
   };
 
+  const validMaxResults = Number.isInteger(maxResults) && maxResults >= 1 && maxResults <= 100;
+  const canSubmit = isScreeningEnabled && !loading && !loadingStrategies && Boolean(strategy.trim()) && validMaxResults;
+
   const handleSubmit = async () => {
+    if (!canSubmit) return;
     // 新任务提交即代表用户放弃当前历史/恢复上下文：
     // 递增请求代号作废飞行中的历史详情与自动恢复响应；
     // 解除自动恢复门闩，保证刚提交的任务轮询立即可启动。
@@ -1967,7 +1971,11 @@ const StockScreeningPage: React.FC = () => {
           </span>
         </div>
 
-        <div className="grid gap-4 lg:grid-cols-[1fr_1.2fr_180px_auto] lg:items-end">
+        <form
+          noValidate
+          className="grid gap-4 lg:grid-cols-[1fr_1.2fr_180px_auto] lg:items-start"
+          onSubmit={(event) => { event.preventDefault(); void handleSubmit(); }}
+        >
           <label className="space-y-2 text-xs font-medium text-secondary-text">
             {copy.market}<select
               className="h-11 w-full rounded-xl border border-border bg-surface px-3 text-sm text-foreground outline-none transition-colors focus:border-cyan"
@@ -2024,23 +2032,31 @@ const StockScreeningPage: React.FC = () => {
               type="number"
               min={1}
               max={100}
-              value={maxResults}
+              step={1}
+              value={Number.isNaN(maxResults) ? '' : maxResults}
+              aria-invalid={!validMaxResults || undefined}
+              aria-describedby={validMaxResults ? undefined : 'screening-limit-error'}
               disabled={loading}
-              onChange={(event) => handleMaxResultsChange(Number(event.target.value))}
+              onChange={(event) => handleMaxResultsChange(event.currentTarget.valueAsNumber)}
             />
+            {!validMaxResults ? (
+              <span id="screening-limit-error" className="block text-danger">
+                {language === 'en' ? 'Enter a whole number from 1 to 100.' : '请输入 1 到 100 之间的整数。'}
+              </span>
+            ) : null}
           </label>
 
           <Button
-            className="h-11 min-w-40"
+            type="submit"
+            className="h-11 min-w-40 lg:mt-[1.25rem]"
             isLoading={loading}
             loadingText={copy.screening}
-            disabled={!isScreeningEnabled || loading || loadingStrategies || !strategy.trim()}
-            onClick={() => void handleSubmit()}
+            disabled={!canSubmit}
           >
             <Play className="h-4 w-4" />
             {market === 'us' ? copy.runUs : copy.run}
           </Button>
-        </div>
+        </form>
 
         <div className="mt-3 rounded-xl border border-border/75 bg-surface/55 px-3 py-2 text-xs leading-5 text-secondary-text">
           {strategyLoadError
@@ -2449,29 +2465,33 @@ const StockScreeningPage: React.FC = () => {
             <Clock3 className="h-4 w-4 text-cyan" />
             {copy.history}
           </div>
-          <button
+          <Button
             type="button"
-            className="text-xs font-medium text-cyan transition-colors hover:text-foreground"
+            size="sm"
+            variant="ghost"
+            className="min-h-11 text-cyan"
             onClick={() => void loadHistory()}
             disabled={historyLoading}
           >
             {historyLoading ? copy.loading : copy.refresh}
-          </button>
+          </Button>
         </div>
         {historyError ? (
-          <p className="mb-3 text-xs text-danger">{historyError}</p>
+          <p role="alert" className="mb-3 text-xs text-danger">{historyError}</p>
         ) : null}
         {historyRuns.length === 0 ? (
-          <p className="py-3 text-center text-xs text-secondary-text">
-            {historyLoading ? copy.loadingHistory : copy.emptyHistory}
-          </p>
+          !historyError && (
+            <p role="status" className="py-3 text-center text-xs text-secondary-text">
+              {historyLoading ? copy.loadingHistory : copy.emptyHistory}
+            </p>
+          )
         ) : (
           <div className="divide-y divide-border/70">
             {historyRuns.map((run) => (
               <button
                 key={run.runId}
                 type="button"
-                className="flex w-full items-center justify-between gap-3 py-2.5 text-left transition-colors hover:bg-hover/50"
+                className="flex min-h-11 w-full items-center justify-between gap-3 py-2.5 text-left transition-colors hover:bg-hover/50 focus-visible:outline focus-visible:outline-cyan"
                 onClick={() => void handleHistoryRunSelect(run.runId)}
               >
                 <span className="min-w-0">

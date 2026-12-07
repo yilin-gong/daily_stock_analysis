@@ -1,4 +1,4 @@
-import { useEffect, useId, useState, type ReactNode } from 'react';
+import { useEffect, useId, useRef, useState, type KeyboardEvent } from 'react';
 import { createPortal } from 'react-dom';
 import { Calculator, ExternalLink } from 'lucide-react';
 import {
@@ -7,54 +7,23 @@ import {
 } from '../../api/stockValuation';
 import { useUiLanguage } from '../../contexts/UiLanguageContext';
 import type { ReportLanguage } from '../../types/analysis';
-import { hourTimestamp, NEW_YORK, sessionTimestamp } from '../../utils/stockTechnicalTime';
+import { hourTimestamp, sessionTimestamp } from '../../utils/stockTechnicalTime';
 import { Button, Drawer } from '../common';
 import { formatEarningsSurprisePercent } from '../earnings/quarterlyExpectationFormat';
 import { safeSource } from '../earnings/stockEarningsSources';
 import { getUsQuoteKey } from '../watchlist/watchlistRowState';
+import { OperatingBookValuation } from './OperatingBookValuation';
+import { OPERATING_BOOK_TEXT } from './operatingBookText';
+import { EvidenceTime, Readout, Value } from './ValuationReadouts';
 import {
-  defaultValuationSelection, displayAssumption, finite, matchingValuationModel, parseOverrides, VALUATION_FIELDS,
+  defaultValuationSelection, displayAssumption, finite, matchingValuationModel, parseOverrides, VALUATION_FIELDS, valueFormat,
   type ValuationDraft, type ValuationSelection,
 } from './stockValuationModel';
 import { STOCK_VALUATION_TEXT } from './stockValuationText';
 
 type Copy = (typeof STOCK_VALUATION_TEXT)[ReportLanguage];
 type Request = { overrides: ValuationOverrides };
-type Format = (value: number | null | undefined) => string | null;
 const SELECT_CLASS = 'input-surface input-focus-glow min-h-11 w-full min-w-0 rounded-lg border bg-card px-2.5 text-sm text-foreground';
-
-function valueFormat(copy: Copy, currency: string | null, compact = false): Format {
-  const money = currency && /^[A-Z]{3}$/.test(currency) ? new Intl.NumberFormat(copy.locale, {
-    style: 'currency', currency, maximumFractionDigits: 2, ...(compact ? { notation: 'compact' } : {}),
-  }) : null;
-  return (value) => finite(value) && money ? money.format(value) : null;
-}
-
-function EvidenceTime({ value, copy }: { value?: string | null; copy: Copy }) {
-  const dateOnly = sessionTimestamp(value);
-  const instant = hourTimestamp(value);
-  if (Number.isFinite(dateOnly)) return <time dateTime={value ?? undefined}>{new Intl.DateTimeFormat(copy.locale, {
-    dateStyle: 'medium', timeZone: 'UTC',
-  }).format(dateOnly)}</time>;
-  if (Number.isFinite(instant)) return <time dateTime={value ?? undefined}>{new Intl.DateTimeFormat(copy.locale, {
-    dateStyle: 'medium', timeStyle: 'short', timeZone: NEW_YORK,
-  }).format(instant)} {copy.et}</time>;
-  return null;
-}
-
-function Value({ value, copy }: { value: string | null; copy: Copy }) {
-  return value ?? <><span aria-hidden="true">—</span><span className="sr-only">{copy.noValue}</span></>;
-}
-
-function Readout({ label, value, note, emphasized, testId, copy, fullMobile }: {
-  label: string; value: string | null; note?: ReactNode; emphasized?: boolean; testId: string; copy: Copy; fullMobile?: boolean;
-}) {
-  return <div data-testid={testId} className={`min-w-0 rounded-xl border px-3 py-2.5 ${fullMobile ? 'col-span-2 sm:col-span-1' : ''} ${emphasized ? 'border-primary/40 bg-primary/8' : 'border-subtle'}`}>
-    <dt className="text-xs font-medium text-secondary-text">{label}</dt>
-    <dd className="mt-1 overflow-x-auto whitespace-nowrap text-base font-semibold tabular-nums text-foreground sm:text-lg"><Value value={value} copy={copy} /></dd>
-    {note ? <dd className="mt-1 text-xs leading-5 text-secondary-text">{note}</dd> : null}
-  </div>;
-}
 
 function Multiples({ data, copy }: { data: ValuationData; copy: Copy }) {
   const decimal = new Intl.NumberFormat(copy.locale, { maximumFractionDigits: 2 });
@@ -285,9 +254,48 @@ function ValuationContent({ symbol, copy }: { symbol: string; copy: Copy }) {
   </div>;
 }
 
+const VALUATION_TABS = ['dcf', 'book'] as const;
+type ValuationTab = typeof VALUATION_TABS[number];
+
+function ValuationModels({ stockCode, language }: { stockCode: string; language: ReportLanguage }) {
+  const copy = OPERATING_BOOK_TEXT[language];
+  const anchor = useId();
+  const buttons = useRef<Array<HTMLButtonElement | null>>([]);
+  const [selected, setSelected] = useState<ValuationTab>('dcf');
+  const [bookOpened, setBookOpened] = useState(false);
+
+  function focusTab(event: KeyboardEvent<HTMLButtonElement>, index: number) {
+    const next = event.key === 'Home' ? 0 : event.key === 'End' ? VALUATION_TABS.length - 1
+      : event.key === 'ArrowRight' ? (index + 1) % VALUATION_TABS.length
+        : event.key === 'ArrowLeft' ? (index + VALUATION_TABS.length - 1) % VALUATION_TABS.length : null;
+    if (next === null) return;
+    event.preventDefault();
+    buttons.current[next]?.focus();
+  }
+
+  return <div className="min-w-0 space-y-4">
+    <div role="tablist" aria-label={copy.models} className="flex flex-wrap gap-2 border-b border-subtle pb-3">
+      {VALUATION_TABS.map((tab, index) => <button key={tab} ref={(node) => { buttons.current[index] = node; }}
+        id={`${anchor}-${tab}-tab`} type="button" role="tab" aria-controls={`${anchor}-${tab}-panel`}
+        aria-selected={selected === tab} tabIndex={selected === tab ? 0 : -1} onKeyDown={(event) => focusTab(event, index)}
+        onClick={() => { setSelected(tab); if (tab === 'book') setBookOpened(true); }}
+        className="min-h-11 rounded-lg border border-subtle px-3 text-left text-sm font-medium text-secondary-text hover:bg-hover focus-visible:outline-2 focus-visible:outline-primary aria-selected:border-primary/60 aria-selected:bg-primary/10 aria-selected:text-foreground">
+        {copy[tab]}
+      </button>)}
+    </div>
+    <div id={`${anchor}-dcf-panel`} role="tabpanel" aria-labelledby={`${anchor}-dcf-tab`} hidden={selected !== 'dcf'} tabIndex={0}>
+      <ValuationContent symbol={stockCode} copy={STOCK_VALUATION_TEXT[language]} />
+    </div>
+    <div id={`${anchor}-book-panel`} role="tabpanel" aria-labelledby={`${anchor}-book-tab`} hidden={selected !== 'book'} tabIndex={0}>
+      {bookOpened ? <OperatingBookValuation symbol={stockCode} language={language} /> : null}
+    </div>
+  </div>;
+}
+
 export function StockValuationButton({ stockCode, stockName, language }: { stockCode: string; stockName?: string; language?: ReportLanguage }) {
   const { language: uiLanguage } = useUiLanguage();
-  const copy = STOCK_VALUATION_TEXT[language ?? uiLanguage];
+  const contentLanguage = language ?? uiLanguage;
+  const copy = STOCK_VALUATION_TEXT[contentLanguage];
   const [open, setOpen] = useState(false);
   const instrument = stockName?.trim() && stockName.trim().toUpperCase() !== stockCode.toUpperCase() ? `${stockName.trim()} (${stockCode})` : stockCode;
   return <>
@@ -296,7 +304,7 @@ export function StockValuationButton({ stockCode, stockName, language }: { stock
       <Calculator className="size-4" aria-hidden="true" />{copy.title}
     </Button>
     {open ? createPortal(<Drawer isOpen onClose={() => setOpen(false)} title={`${copy.title} · ${instrument}`} width="max-w-5xl" zIndex={100}>
-      <ValuationContent key={stockCode} symbol={stockCode} copy={copy} />
+      <ValuationModels key={stockCode} stockCode={stockCode} language={contentLanguage} />
     </Drawer>, document.body) : null}
   </>;
 }

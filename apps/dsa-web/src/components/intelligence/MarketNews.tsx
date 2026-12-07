@@ -131,7 +131,7 @@ function Headlines({ items, language, copy }: { items: MarketNewsHeadline[]; lan
   );
 }
 
-export function HomeMarketNews() {
+export function HomeMarketNews({ headingAs: Heading = 'h2' }: { headingAs?: 'h2' | 'h3' } = {}) {
   const { language, t } = useUiLanguage();
   const copy = TEXT[language];
   const heading = useId();
@@ -162,7 +162,7 @@ export function HomeMarketNews() {
   return (
     <section aria-labelledby={heading} className="min-w-0 rounded-2xl border border-border bg-surface px-4 pb-3 pt-2" data-testid="home-market-news">
       <header className="flex flex-wrap items-center justify-between gap-x-3">
-        <h2 id={heading} className="text-base font-semibold text-foreground">{copy.title}</h2>
+        <Heading id={heading} className="text-base font-semibold text-foreground">{copy.title}</Heading>
         <Link to={`/data#${MONITOR_ID}`} className={LINK_CLASS}>{copy.monitorLink}</Link>
       </header>
       <div role="group" aria-label={copy.channels} className="flex flex-wrap gap-2">

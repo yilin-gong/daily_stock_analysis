@@ -79,4 +79,17 @@ describe('home market clock', () => {
     expect(schedule.getByText('Time unavailable')).toBeVisible();
     expect(schedule.queryByText('Quotes')).not.toBeInTheDocument();
   });
+
+  it('uses the verified regular or extended session and clears it after a failed read', () => {
+    const clock = (schedule: WatchlistQuotesState) => <HomeMarketClock market="us" language="zh" active schedule={schedule} />;
+    const { rerender } = render(clock(state({ ...closed, extendedMarketPhase: 'premarket' })));
+    const phase = screen.getByTestId('home-market-state');
+    expect(phase).toHaveTextContent('盘前交易中');
+    rerender(clock(state({ ...closed, extendedMarketPhase: 'postmarket' })));
+    expect(phase).toHaveTextContent('盘后交易中');
+    rerender(clock(state(closed)));
+    expect(phase).toHaveTextContent('休市');
+    rerender(clock(state({ ...closed, extendedMarketPhase: 'postmarket' }, true)));
+    expect(phase).toHaveTextContent('交易状态待确认');
+  });
 });

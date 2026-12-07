@@ -55,7 +55,7 @@ export const SettingsCategoryNav: React.FC<SettingsCategoryNavProps> = ({
               key={category.category}
               type="button"
               className={cn(
-                'flex min-w-[9rem] items-center gap-2 rounded-md border px-3 py-2.5 text-left transition-[background-color,border-color,box-shadow] duration-200 lg:min-w-0 lg:w-full lg:items-start lg:gap-3 lg:px-3 lg:py-3',
+                'flex min-h-11 min-w-[9rem] items-center gap-2 rounded-md border px-3 py-2.5 text-left transition-[background-color,border-color,box-shadow] duration-200 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary lg:min-w-0 lg:w-full lg:items-start lg:gap-3 lg:px-3 lg:py-3',
                 isActive
                   ? 'settings-nav-item-active'
                   : 'border-transparent bg-transparent hover:border-[var(--settings-border)] hover:bg-[var(--settings-surface-hover)]',
@@ -68,7 +68,7 @@ export const SettingsCategoryNav: React.FC<SettingsCategoryNavProps> = ({
                 aria-hidden="true"
               />
               <span className="min-w-0 flex-1">
-                <span className={cn('block truncate text-sm font-medium', isActive ? 'text-foreground' : 'text-secondary-text')}>
+                <span className={cn('block text-sm font-medium', isActive ? 'text-foreground' : 'text-secondary-text')}>
                   {title}
                 </span>
                 {description ? (

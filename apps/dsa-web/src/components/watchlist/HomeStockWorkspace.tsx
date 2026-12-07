@@ -621,14 +621,8 @@ export const HomeStockWorkspace: React.FC<HomeStockWorkspaceProps> = ({
   const nextQuoteRefreshTime = !quotesState.isError
     ? formatEasternTime(quotesState.snapshot?.nextRefreshAt, language === 'zh' ? 'zh-CN' : 'en-US')
     : null;
-  const quoteMarketLabel: Record<'open' | 'closed' | 'unknown', UiTextKey> = {
-    open: 'watchlist.quotesMarketOpen',
-    closed: 'watchlist.quotesMarketClosed',
-    unknown: 'watchlist.quotesMarketUnknown',
-  };
-  const quoteMarketState = quotesState.isError
-    ? t('watchlist.quotesLoadError')
-    : t(quotesState.snapshot ? quoteMarketLabel[quotesState.snapshot.marketState] : 'watchlist.quotesLoading');
+  const quoteStatus = quotesState.isError ? t('watchlist.quotesLoadError')
+    : !quotesState.snapshot ? t('watchlist.quotesLoading') : null;
   const quoteCoverage = quoteKeys.filter((key) => hasQuotePrice(quotesByCode.get(key))).length;
   const breadth = getWatchlistBreadth(quoteKeys, quotesByCode);
   // PR #2312: the notice carries the *triggering row's own* identity
@@ -750,7 +744,7 @@ export const HomeStockWorkspace: React.FC<HomeStockWorkspaceProps> = ({
       data-testid="home-stock-workspace"
       className={`${activeTab === 'watchlist' ? styles.workspace : 'glass-card home-stock-scroll-shell'} flex min-h-0 flex-1 flex-col ${className}`}
     >
-      <div className={`space-y-2.5 ${activeTab === 'watchlist' ? styles.toolbar : 'border-b border-subtle px-3 py-3 sm:px-4'}`}>
+      <div className={activeTab === 'watchlist' ? styles.toolbar : 'space-y-2.5 border-b border-subtle px-3 py-3 sm:px-4'}>
         {activeTab !== 'watchlist' ? renderTabs : null}
 
         {activeTab === 'watchlist' ? (
@@ -758,10 +752,11 @@ export const HomeStockWorkspace: React.FC<HomeStockWorkspaceProps> = ({
             <DashboardPanelHeader
               className="mb-0 flex-wrap gap-y-0"
               headingClassName="shrink-0 whitespace-nowrap"
+              headingAs="h2"
               title={t('watchlist.title')}
               titleClassName="text-xl font-semibold leading-tight sm:text-2xl"
               actions={(
-                <div className="flex flex-wrap items-center justify-end">
+                <div className={`${styles.headerActions} flex flex-wrap items-center justify-end`}>
                   <button
                     type="button"
                     className="min-h-11 rounded-md px-2 text-xs font-medium text-secondary-text hover:bg-hover hover:text-foreground"
@@ -801,10 +796,7 @@ export const HomeStockWorkspace: React.FC<HomeStockWorkspaceProps> = ({
               <>
                 <div className={styles.marketSummary} role="status">
                   <div className={styles.coverage}>
-                    <span className={styles.marketState}>
-                      <StatusDot tone={!quotesState.isError && quotesState.snapshot?.marketState === 'open' ? 'success' : 'neutral'} className="h-1.5 w-1.5" />
-                      <span>{t('watchlist.quotesTitle')} · <span>{session === 'regular' ? quoteMarketState : ledgerText.sessions[session]}</span></span>
-                    </span>
+                    {quoteStatus ? <span>{quoteStatus}</span> : null}
                     {quoteUpdatedTime ? <span>{t('watchlist.quotesUpdated', { time: quoteUpdatedTime })}</span> : null}
                     {quotesState.snapshot ? <span>{ledgerText.coverage} {quoteCoverage}/{quoteKeys.length}</span> : null}
                   </div>
@@ -813,7 +805,7 @@ export const HomeStockWorkspace: React.FC<HomeStockWorkspaceProps> = ({
               </>
             ) : null}
             {watchlistLoaded && !watchlistLoading && watchlistRows.length > 0 ? (
-              <div role="group" aria-label={t('watchlist.batchActions')} className="grid grid-cols-2 gap-2 sm:flex sm:flex-wrap">
+              <div role="group" aria-label={t('watchlist.batchActions')} className={`${styles.batchControls} grid grid-cols-2 gap-2 sm:flex sm:flex-wrap`}>
                 <Button
                   type="button"
                   size="sm"
@@ -890,6 +882,7 @@ export const HomeStockWorkspace: React.FC<HomeStockWorkspaceProps> = ({
           <>
             <DashboardPanelHeader
               className="mb-0"
+              headingAs="h2"
               title={t('watchlist.todayTitle')}
               titleClassName="text-sm font-medium"
               leading={<CalendarDays className="h-4 w-4 text-cyan" aria-hidden="true" />}

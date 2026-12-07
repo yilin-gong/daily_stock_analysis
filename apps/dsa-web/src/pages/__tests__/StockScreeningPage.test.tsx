@@ -1096,6 +1096,37 @@ describe('StockScreeningPage', () => {
     });
   });
 
+  it('explains invalid result limits and submits a corrected whole number', async () => {
+    getScreeningStatus.mockResolvedValue({ enabled: true, available: true });
+    screenStocks.mockResolvedValue({ enabled: true, candidates: [], candidateCount: 0 });
+    render(<StockScreeningPage />);
+
+    const button = screen.getByRole('button', { name: /运行选股/ });
+    await waitFor(() => expect(button).toBeEnabled());
+    const limit = screen.getByRole('spinbutton', { name: /返回数量/ });
+    for (const value of ['', '0', '101', '1.5']) {
+      fireEvent.change(limit, { target: { value } });
+      expect(limit).toHaveAttribute('aria-invalid', 'true');
+      expect(button).toBeDisabled();
+    }
+    expect(screenStocks).not.toHaveBeenCalled();
+    expect(screen.getByText('请输入 1 到 100 之间的整数。')).toBeInTheDocument();
+    fireEvent.change(limit, { target: { value: '10' } });
+    fireEvent.click(button);
+    await waitFor(() => expect(screenStocks).toHaveBeenCalledWith(expect.objectContaining({ maxResults: 10 })));
+  });
+
+  it('shows a retryable history failure without an empty-history claim', async () => {
+    getScreeningStatus.mockResolvedValue({ enabled: true, available: true });
+    getHistory.mockRejectedValueOnce(new Error('History unavailable'));
+    render(<StockScreeningPage />);
+
+    expect(await screen.findByText(/History unavailable|历史记录加载失败/)).toHaveAttribute('role', 'alert');
+    expect(screen.queryByText('暂无历史选股记录')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '刷新' }));
+    expect(await screen.findByText('暂无历史选股记录')).toBeInTheDocument();
+  });
+
   it('defaults to the advertised U.S. strategy and switches to A-share strategies when selected', async () => {
     getScreeningStatus.mockResolvedValueOnce({ enabled: true, available: true });
     getStrategies.mockResolvedValueOnce({

@@ -15,7 +15,7 @@
 }
 
 .heading { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: .35rem .65rem; padding: .9rem 1rem 0; }
-.heading h2 { font-size: 1.05rem; font-weight: 650; line-height: 1.2; color: hsl(var(--foreground)); }
+.heading :is(h2, h3) { font-size: 1.05rem; font-weight: 650; line-height: 1.2; color: hsl(var(--foreground)); }
 .heading time, .coverage { font-size: .73rem; line-height: 1.4; }
 .coverage { margin: .25rem 1rem .5rem; }
 
@@ -56,7 +56,7 @@
 .sectors { margin: 0 1rem .35rem; }
 .sector { border-top: 1px solid var(--border-subtle); padding-block: .7rem; overflow-wrap: anywhere; }
 .sectorHeading { display: flex; align-items: baseline; justify-content: space-between; gap: .6rem; font-size: .83rem; }
-.sectorHeading h3 { font-weight: 600; color: hsl(var(--foreground)); }
+.sectorHeading :is(h3, h4) { font-weight: 600; color: hsl(var(--foreground)); }
 .sectorHeading strong { flex-shrink: 0; font-size: .8rem; }
 .sources, .articleMeta { display: flex; flex-wrap: wrap; align-items: baseline; gap: .2rem .6rem; font-size: .72rem; color: hsl(var(--secondary-text)); }
 .sources { margin: .2rem 0 .4rem; }

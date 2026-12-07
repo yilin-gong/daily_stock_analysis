@@ -1,5 +1,5 @@
 import type React from 'react';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { AlertTriangle, FileChartColumn, Layers3, ShieldCheck } from 'lucide-react';
 import { decisionSignalsApi } from '../api/decisionSignals';
 import { portfolioApi } from '../api/portfolio';
@@ -117,10 +117,9 @@ const PORTFOLIO_LIMITATION_LABELS: Record<string, Record<PortfolioPageLanguage, 
   },
 };
 
-type PendingDelete =
-  | { eventType: 'trade'; id: number; message: string }
-  | { eventType: 'cash'; id: number; message: string }
-  | { eventType: 'corporate'; id: number; message: string };
+type PendingDelete = { eventType: EventType; id: number; accountId: number; message: string };
+
+type EventListView = { key: string; status: 'loading' | 'ready' } | { key: string; status: 'error'; error: ParsedApiError };
 
 type PendingAccountDelete = {
   accountId: number;
@@ -853,6 +852,9 @@ const PortfolioPage: React.FC = () => {
   }, [text.documentTitle]);
 
   const [accounts, setAccounts] = useState<PortfolioAccountItem[]>([]);
+  const [accountsLoading, setAccountsLoading] = useState(true);
+  const [accountsError, setAccountsError] = useState<ParsedApiError | null>(null);
+  const accountsRequestRef = useRef(0);
   const [selectedAccount, setSelectedAccount] = useState<AccountOption>('all');
   const [showCreateAccount, setShowCreateAccount] = useState(false);
   const [accountCreating, setAccountCreating] = useState(false);
@@ -906,7 +908,8 @@ const PortfolioPage: React.FC = () => {
   const [eventActionType, setEventActionType] = useState<'' | PortfolioCorporateActionType>('');
   const [eventPage, setEventPage] = useState(1);
   const [eventTotal, setEventTotal] = useState(0);
-  const [eventLoading, setEventLoading] = useState(false);
+  const [eventListView, setEventListView] = useState<EventListView>();
+  const eventRequestRef = useRef(0);
   const [tradeEvents, setTradeEvents] = useState<PortfolioTradeListItem[]>([]);
   const [cashEvents, setCashEvents] = useState<PortfolioCashLedgerListItem[]>([]);
   const [corporateEvents, setCorporateEvents] = useState<PortfolioCorporateActionListItem[]>([]);
@@ -956,6 +959,14 @@ const PortfolioPage: React.FC = () => {
   const writableAccount = selectedAccount === 'all' ? undefined : accounts.find((item) => item.id === selectedAccount);
   const writableAccountId = writableAccount?.id;
   const writeBlocked = !writableAccountId;
+  const eventScopeKey = JSON.stringify([queryAccountId, eventType, eventDateFrom, eventDateTo,
+    eventSymbol, eventSide, eventDirection, eventActionType]);
+  const eventScopeRef = useRef(eventScopeKey);
+  const eventViewKey = `${eventScopeKey}:${eventPage}`;
+  const activeEventView = eventListView?.key === eventViewKey ? eventListView : undefined;
+  const eventLoading = !activeEventView || activeEventView.status === 'loading';
+  const eventReady = activeEventView?.status === 'ready';
+  const activePendingDelete = pendingDelete?.accountId === writableAccountId ? pendingDelete : null;
   const canDeleteSelectedAccount = Boolean(writableAccountId) && !isLoading && !fxRefreshing && !accountDeleteLoading;
   const totalEventPages = Math.max(1, Math.ceil(eventTotal / DEFAULT_PAGE_SIZE));
   const currentEventCount = eventType === 'trade'
@@ -972,8 +983,12 @@ const PortfolioPage: React.FC = () => {
   }, []);
 
   const loadAccounts = useCallback(async () => {
+    const requestId = ++accountsRequestRef.current;
+    setAccountsLoading(true);
+    setAccountsError(null);
     try {
       const response = await portfolioApi.getAccounts(false);
+      if (requestId !== accountsRequestRef.current) return;
       const items = response.accounts || [];
       setAccounts(items);
       setSelectedAccount((prev) => {
@@ -983,7 +998,9 @@ const PortfolioPage: React.FC = () => {
       });
       if (items.length === 0) setShowCreateAccount(true);
     } catch (err) {
-      setError(getParsedApiError(err));
+      if (requestId === accountsRequestRef.current) setAccountsError(getParsedApiError(err));
+    } finally {
+      if (requestId === accountsRequestRef.current) setAccountsLoading(false);
     }
   }, []);
 
@@ -1065,7 +1082,11 @@ const PortfolioPage: React.FC = () => {
   }, [queryAccountId, costMethod, refreshViewKey, reloadSnapshotAndRiskForScope, isActiveRefreshContext]);
 
   const loadEventsPage = useCallback(async (page: number) => {
-    setEventLoading(true);
+    if (eventScopeRef.current !== eventScopeKey) return;
+    const requestId = ++eventRequestRef.current;
+    const key = `${eventScopeKey}:${page}`;
+    const isCurrent = () => requestId === eventRequestRef.current && eventScopeRef.current === eventScopeKey;
+    setEventListView({ key, status: 'loading' });
     try {
       if (eventType === 'trade') {
         const response = await portfolioApi.listTrades({
@@ -1077,6 +1098,7 @@ const PortfolioPage: React.FC = () => {
           page,
           pageSize: DEFAULT_PAGE_SIZE,
         });
+        if (!isCurrent()) return;
         setTradeEvents(response.items || []);
         setEventTotal(response.total || 0);
       } else if (eventType === 'cash') {
@@ -1088,6 +1110,7 @@ const PortfolioPage: React.FC = () => {
           page,
           pageSize: DEFAULT_PAGE_SIZE,
         });
+        if (!isCurrent()) return;
         setCashEvents(response.items || []);
         setEventTotal(response.total || 0);
       } else {
@@ -1100,13 +1123,13 @@ const PortfolioPage: React.FC = () => {
           page,
           pageSize: DEFAULT_PAGE_SIZE,
         });
+        if (!isCurrent()) return;
         setCorporateEvents(response.items || []);
         setEventTotal(response.total || 0);
       }
+      setEventListView({ key, status: 'ready' });
     } catch (err) {
-      setError(getParsedApiError(err));
-    } finally {
-      setEventLoading(false);
+      if (isCurrent()) setEventListView({ key, status: 'error', error: getParsedApiError(err) });
     }
   }, [
     eventActionType,
@@ -1114,6 +1137,7 @@ const PortfolioPage: React.FC = () => {
     eventDateTo,
     eventDirection,
     eventSide,
+    eventScopeKey,
     eventSymbol,
     eventType,
     queryAccountId,
@@ -1175,6 +1199,11 @@ const PortfolioPage: React.FC = () => {
     void loadEvents();
   }, [loadEvents]);
 
+  useLayoutEffect(() => {
+    eventScopeRef.current = eventScopeKey;
+    return () => { eventScopeRef.current = ''; };
+  }, [eventScopeKey]);
+
   useEffect(() => {
     setFxRefreshFeedback(null);
   }, [refreshViewKey]);
@@ -1182,6 +1211,10 @@ const PortfolioPage: React.FC = () => {
   useEffect(() => {
     setEventPage(1);
   }, [eventType, queryAccountId, eventDateFrom, eventDateTo, eventSymbol, eventSide, eventDirection, eventActionType]);
+
+  useEffect(() => {
+    setPendingDelete(null);
+  }, [queryAccountId]);
 
   useEffect(() => {
     if (!writeBlocked) {
@@ -1536,7 +1569,7 @@ const PortfolioPage: React.FC = () => {
   };
 
   const openDeleteDialog = (item: PendingDelete) => {
-    if (!writableAccountId) {
+    if (!eventReady || !writableAccountId || item.accountId !== writableAccountId) {
       setWriteWarning('请先在右上角选择具体账户，再进行删除修正。');
       return;
     }
@@ -1575,25 +1608,21 @@ const PortfolioPage: React.FC = () => {
   };
 
   const handleConfirmDelete = async () => {
-    if (!pendingDelete || deleteLoading) return;
-    if (!writableAccountId) {
-      setWriteWarning('请先在右上角选择具体账户，再进行删除修正。');
-      setPendingDelete(null);
-      return;
-    }
+    if (!activePendingDelete || deleteLoading) return;
 
     const nextPage = currentEventCount === 1 && eventPage > 1 ? eventPage - 1 : eventPage;
     try {
       setDeleteLoading(true);
       setWriteWarning(null);
-      if (pendingDelete.eventType === 'trade') {
-        await portfolioApi.deleteTrade(pendingDelete.id);
-      } else if (pendingDelete.eventType === 'cash') {
-        await portfolioApi.deleteCashLedger(pendingDelete.id);
+      if (activePendingDelete.eventType === 'trade') {
+        await portfolioApi.deleteTrade(activePendingDelete.id);
+      } else if (activePendingDelete.eventType === 'cash') {
+        await portfolioApi.deleteCashLedger(activePendingDelete.id);
       } else {
-        await portfolioApi.deleteCorporateAction(pendingDelete.id);
+        await portfolioApi.deleteCorporateAction(activePendingDelete.id);
       }
       setPendingDelete(null);
+      if (eventScopeRef.current !== eventScopeKey) return;
       if (nextPage !== eventPage) {
         setEventPage(nextPage);
       }
@@ -1778,15 +1807,18 @@ const PortfolioPage: React.FC = () => {
               </div>
             </div>
           </div>
-        ) : (
+        ) : accountsLoading ? (
+          <p role="status" className="text-sm text-secondary">{text.refreshing}</p>
+        ) : !accountsError ? (
           <InlineAlert
             variant="warning"
             className="inline-block rounded-lg px-3 py-2 text-xs shadow-none"
             message={text.noAccounts}
           />
-        )}
+        ) : null}
       </section>
 
+      {accountsError ? <ApiErrorAlert error={accountsError} actionLabel={t('common.retry')} onAction={() => void loadAccounts()} /> : null}
       {error ? <ApiErrorAlert error={error} onDismiss={() => setError(null)} /> : null}
       {riskWarning && !isLoading && !fxRefreshing ? (
         <InlineAlert
@@ -1810,7 +1842,7 @@ const PortfolioPage: React.FC = () => {
         />
       ) : null}
 
-      {(showCreateAccount || !hasAccounts) ? (
+      {(showCreateAccount || (!hasAccounts && !accountsLoading && !accountsError)) ? (
         <Card padding="md">
           <div className="flex items-center justify-between gap-2">
             <h2 className="text-sm font-semibold text-foreground">{language === 'en' ? 'New account' : '新建账户'}</h2>
@@ -2025,9 +2057,11 @@ const PortfolioPage: React.FC = () => {
               className="mb-3 rounded-xl px-3 py-2 text-xs shadow-none"
             />
           ) : null}
-          {snapshot === null ? (
+          {snapshot === null && snapshotFailureViewKey !== refreshViewKey ? (
+            <p role="status" className="px-4 py-8 text-center text-sm text-secondary">{text.refreshing}</p>
+          ) : snapshot === null ? (
             <EmptyState
-              title={isLoading ? text.refreshing : riskDashboardText.snapshotUnavailable}
+              title={riskDashboardText.snapshotUnavailable}
               description={riskDashboardText.snapshotUnavailableDescription}
               className="border-none bg-transparent px-4 py-8 shadow-none"
             />
@@ -2404,16 +2438,17 @@ const PortfolioPage: React.FC = () => {
               />
             ) : null}
             <div className="grid grid-cols-2 gap-2">
-              <select className={PORTFOLIO_SELECT_CLASS} value={selectedBroker} onChange={(e) => setSelectedBroker(e.target.value)}>
+              <select className={PORTFOLIO_SELECT_CLASS} value={selectedBroker}
+                aria-label={language === 'en' ? 'CSV broker' : 'CSV 券商'} onChange={(e) => setSelectedBroker(e.target.value)}>
                 {brokers.length > 0 ? (
                   brokers.map((item) => <option key={item.broker} value={item.broker}>{formatBrokerLabel(item.broker, item.displayName)}</option>)
                 ) : (
                   <option value="huatai">huatai（华泰）</option>
                 )}
               </select>
-              <label className={PORTFOLIO_FILE_PICKER_CLASS}>
-                选择 CSV
-                <input type="file" accept=".csv" className="hidden"
+              <label className={`${PORTFOLIO_FILE_PICKER_CLASS} focus-within:outline-2 focus-within:outline-cyan`}>
+                {language === 'en' ? 'Choose CSV file' : '选择 CSV'}
+                <input type="file" accept=".csv" className="sr-only"
                   onChange={(e) => setCsvFile(e.target.files && e.target.files[0] ? e.target.files[0] : null)} />
               </label>
             </div>
@@ -2440,9 +2475,9 @@ const PortfolioPage: React.FC = () => {
             ) : null}
             {csvCommitResult ? (
               <InlineAlert
-                variant={getCsvCommitVariant(csvCommitResult, csvDryRun)}
-                title={csvDryRun ? 'CSV 预演结果' : 'CSV 提交结果'}
-                message={`${csvDryRun ? '预演检查' : '实际写入'}：写入 ${csvCommitResult.insertedCount} 条，重复 ${csvCommitResult.duplicateCount} 条，失败 ${csvCommitResult.failedCount} 条。`}
+                variant={getCsvCommitVariant(csvCommitResult, csvCommitResult.dryRun)}
+                title={csvCommitResult.dryRun ? 'CSV 预演结果' : 'CSV 提交结果'}
+                message={`${csvCommitResult.dryRun ? '预演检查' : '实际写入'}：写入 ${csvCommitResult.insertedCount} 条，重复 ${csvCommitResult.duplicateCount} 条，失败 ${csvCommitResult.failedCount} 条。`}
                 className="rounded-lg px-3 py-2 text-xs shadow-none"
               />
             ) : null}
@@ -2453,7 +2488,7 @@ const PortfolioPage: React.FC = () => {
           <h3 className="text-sm font-semibold text-foreground mb-3">事件记录</h3>
           <div className="space-y-2">
             <div className="grid grid-cols-2 gap-2">
-              <select className={PORTFOLIO_SELECT_CLASS} value={eventType} onChange={(e) => setEventType(e.target.value as EventType)}>
+              <select className={PORTFOLIO_SELECT_CLASS} value={eventType} aria-label={language === 'en' ? 'Event type' : '流水类型'} onChange={(e) => setEventType(e.target.value as EventType)}>
                 <option value="trade">交易流水</option>
                 <option value="cash">资金流水</option>
                 <option value="corporate">公司行为</option>
@@ -2463,15 +2498,17 @@ const PortfolioPage: React.FC = () => {
               </button>
             </div>
             <div className="grid grid-cols-2 gap-2">
-              <input className={PORTFOLIO_INPUT_CLASS} type="date" value={eventDateFrom} onChange={(e) => setEventDateFrom(e.target.value)} />
-              <input className={PORTFOLIO_INPUT_CLASS} type="date" value={eventDateTo} onChange={(e) => setEventDateTo(e.target.value)} />
+              <input className={PORTFOLIO_INPUT_CLASS} type="date" aria-label={language === 'en' ? 'From date' : '起始日期'} value={eventDateFrom} onChange={(e) => setEventDateFrom(e.target.value)} />
+              <input className={PORTFOLIO_INPUT_CLASS} type="date" aria-label={language === 'en' ? 'To date' : '截止日期'} value={eventDateTo} onChange={(e) => setEventDateTo(e.target.value)} />
             </div>
             {(eventType === 'trade' || eventType === 'corporate') ? (
               <input className={PORTFOLIO_INPUT_CLASS} placeholder="按股票代码筛选" value={eventSymbol}
+                aria-label={language === 'en' ? 'Filter events by symbol' : '按股票代码筛选流水'}
                 onChange={(e) => setEventSymbol(e.target.value)} />
             ) : null}
             {eventType === 'trade' ? (
-              <select className={PORTFOLIO_SELECT_CLASS} value={eventSide} onChange={(e) => setEventSide(e.target.value as '' | PortfolioSide)}>
+              <select className={PORTFOLIO_SELECT_CLASS} value={eventSide} aria-label={language === 'en' ? 'Buy or sell' : '买卖方向'}
+                onChange={(e) => setEventSide(e.target.value as '' | PortfolioSide)}>
                 <option value="">全部买卖方向</option>
                 <option value="buy">买入</option>
                 <option value="sell">卖出</option>
@@ -2479,6 +2516,7 @@ const PortfolioPage: React.FC = () => {
             ) : null}
             {eventType === 'cash' ? (
               <select className={PORTFOLIO_SELECT_CLASS} value={eventDirection}
+                aria-label={language === 'en' ? 'Cash event direction' : '资金流水方向'}
                 onChange={(e) => setEventDirection(e.target.value as '' | PortfolioCashDirection)}>
                 <option value="">全部资金方向</option>
                 <option value="in">流入</option>
@@ -2487,6 +2525,7 @@ const PortfolioPage: React.FC = () => {
             ) : null}
             {eventType === 'corporate' ? (
               <select className={PORTFOLIO_SELECT_CLASS} value={eventActionType}
+                aria-label={language === 'en' ? 'Corporate action filter' : '公司行为筛选'}
                 onChange={(e) => setEventActionType(e.target.value as '' | PortfolioCorporateActionType)}>
                 <option value="">全部公司行为</option>
                 <option value="cash_dividend">现金分红</option>
@@ -2496,19 +2535,25 @@ const PortfolioPage: React.FC = () => {
             <div className="text-[11px] text-secondary">
               {writeBlocked ? '删除修正仅在单账户视图可用。请先选择具体账户后再删除错误流水。' : '如有错误流水，可直接删除后重新录入。'}
             </div>
-            <div className="max-h-64 overflow-auto rounded-lg border border-white/10 p-2">
-              {eventType === 'trade' && tradeEvents.map((item) => (
+            <div tabIndex={0} role="region" aria-label={language === 'en' ? 'Event records' : '事件记录'} aria-busy={eventLoading}
+              className="max-h-64 overflow-auto rounded-lg border border-white/10 p-2 focus-visible:outline-2 focus-visible:outline-cyan">
+              {eventLoading ? <p role="status" className="p-2 text-sm text-secondary">{text.refreshing}</p> : null}
+              {activeEventView?.status === 'error' ? (
+                <ApiErrorAlert error={activeEventView.error} actionLabel={t('common.retry')} onAction={() => void loadEvents()} />
+              ) : null}
+              {eventReady && eventType === 'trade' && tradeEvents.map((item) => (
                 <div key={`t-${item.id}`} className="flex items-start justify-between gap-3 border-b border-white/5 py-2 text-xs text-secondary">
                   <div className="min-w-0">
                     {item.tradeDate} {formatSideLabel(item.side)} {item.symbol} 数量={item.quantity} 价格={item.price}
                   </div>
-                  {!writeBlocked ? (
+                  {item.accountId === writableAccountId ? (
                     <button
                       type="button"
                       className="btn-secondary shrink-0 !px-3 !py-1 !text-[11px]"
                       onClick={() => openDeleteDialog({
                         eventType: 'trade',
                         id: item.id,
+                        accountId: item.accountId,
                         message: `确认删除 ${item.tradeDate} 的${formatSideLabel(item.side)}流水 ${item.symbol}（数量 ${item.quantity}，价格 ${item.price}）吗？`,
                       })}
                     >
@@ -2517,18 +2562,19 @@ const PortfolioPage: React.FC = () => {
                   ) : null}
                 </div>
               ))}
-              {eventType === 'cash' && cashEvents.map((item) => (
+              {eventReady && eventType === 'cash' && cashEvents.map((item) => (
                 <div key={`c-${item.id}`} className="flex items-start justify-between gap-3 border-b border-white/5 py-2 text-xs text-secondary">
                   <div className="min-w-0">
                     {item.eventDate} {formatCashDirectionLabel(item.direction)} {item.amount} {item.currency}
                   </div>
-                  {!writeBlocked ? (
+                  {item.accountId === writableAccountId ? (
                     <button
                       type="button"
                       className="btn-secondary shrink-0 !px-3 !py-1 !text-[11px]"
                       onClick={() => openDeleteDialog({
                         eventType: 'cash',
                         id: item.id,
+                        accountId: item.accountId,
                         message: `确认删除 ${item.eventDate} 的资金流水（${formatCashDirectionLabel(item.direction)} ${item.amount} ${item.currency}）吗？`,
                       })}
                     >
@@ -2537,18 +2583,19 @@ const PortfolioPage: React.FC = () => {
                   ) : null}
                 </div>
               ))}
-              {eventType === 'corporate' && corporateEvents.map((item) => (
+              {eventReady && eventType === 'corporate' && corporateEvents.map((item) => (
                 <div key={`ca-${item.id}`} className="flex items-start justify-between gap-3 border-b border-white/5 py-2 text-xs text-secondary">
                   <div className="min-w-0">
                     {item.effectiveDate} {formatCorporateActionLabel(item.actionType)} {item.symbol}
                   </div>
-                  {!writeBlocked ? (
+                  {item.accountId === writableAccountId ? (
                     <button
                       type="button"
                       className="btn-secondary shrink-0 !px-3 !py-1 !text-[11px]"
                       onClick={() => openDeleteDialog({
                         eventType: 'corporate',
                         id: item.id,
+                        accountId: item.accountId,
                         message: `确认删除 ${item.effectiveDate} 的公司行为 ${formatCorporateActionLabel(item.actionType)}（${item.symbol}）吗？`,
                       })}
                     >
@@ -2557,10 +2604,7 @@ const PortfolioPage: React.FC = () => {
                   ) : null}
                 </div>
               ))}
-              {!eventLoading
-                && ((eventType === 'trade' && tradeEvents.length === 0)
-                  || (eventType === 'cash' && cashEvents.length === 0)
-                  || (eventType === 'corporate' && corporateEvents.length === 0)) ? (
+              {eventReady && currentEventCount === 0 ? (
                     <EmptyState
                       title="暂无流水"
                       description="调整筛选条件或先录入一笔交易、资金流水或公司行为。"
@@ -2568,7 +2612,7 @@ const PortfolioPage: React.FC = () => {
                     />
                   ) : null}
             </div>
-            <div className="flex items-center justify-between text-xs text-secondary">
+            {eventReady && eventTotal > 0 ? <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-secondary">
               <span>第 {eventPage} / {totalEventPages} 页</span>
               <div className="flex gap-2">
                 <button type="button" className="btn-secondary text-xs px-3 py-1" disabled={eventPage <= 1}
@@ -2580,14 +2624,14 @@ const PortfolioPage: React.FC = () => {
                   下一页
                 </button>
               </div>
-            </div>
+            </div> : null}
           </div>
         </Card>
       </section>
       <ConfirmDialog
-        isOpen={Boolean(pendingDelete)}
+        isOpen={Boolean(activePendingDelete)}
         title="删除错误流水"
-        message={pendingDelete?.message || '确认删除这条流水吗？'}
+        message={activePendingDelete?.message || '确认删除这条流水吗？'}
         confirmText={deleteLoading ? '删除中...' : '确认删除'}
         cancelText="取消"
         isDanger

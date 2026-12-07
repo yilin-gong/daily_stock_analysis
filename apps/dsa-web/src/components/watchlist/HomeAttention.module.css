@@ -1,9 +1,12 @@
 .module { min-width: 0; border: 1px solid var(--border-subtle); border-radius: .78rem; background: hsl(var(--card)); }
+.module[data-focus-card] { border-block-start: 2px solid var(--research-accent); }
+.module[data-focus-card] .header h2 { font-size: 1rem; }
+.module[data-focus-card] .section { padding-block: .75rem; }
 .sections { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .section { min-width: 0; padding: .65rem .85rem; }
 .section + .section { border-inline-start: 1px solid var(--border-subtle); }
 .header { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: .2rem .85rem; margin-bottom: .15rem; }
-.header h2 { margin: 0; color: hsl(var(--foreground)); font-size: .9rem; font-weight: 650; }
+.header :is(h2, h3) { margin: 0; color: hsl(var(--foreground)); font-size: .9rem; font-weight: 650; }
 .weekRange { display: flex; flex-wrap: wrap; gap: .25rem .4rem; color: hsl(var(--secondary-text)); font-size: .72rem; }
 .date { white-space: nowrap; font-variant-numeric: tabular-nums; }
 .events li + li { border-top: 1px solid var(--border-subtle); }
@@ -47,7 +50,7 @@
 .keyDateLists { display: grid; grid-template-columns: minmax(0, 1fr); gap: .65rem; margin-top: .45rem; }
 .keyDateRange { min-width: 0; }
 .keyDateRange + .keyDateRange { border-top: 1px solid var(--border-subtle); padding-block-start: .65rem; }
-.keyDateRange h3 { color: hsl(var(--foreground)); font-size: .78rem; font-weight: 650; }
+.keyDateRange :is(h3, h4) { color: hsl(var(--foreground)); font-size: .78rem; font-weight: 650; }
 .keyDateRange > .header { gap: .2rem .55rem; }
 .keyDateRow {
   display: grid;

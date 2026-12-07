@@ -26,7 +26,7 @@ async function login(page: Page) {
   await page.waitForLoadState('domcontentloaded');
 
   const passwordInput = page.locator('#password');
-  const submitButton = page.getByRole('button', { name: /授权进入工作台|完成设置并登录/ });
+  const submitButton = page.getByRole('button', { name: /^(登录|完成设置并登录)$/ });
   const homeLink = page.getByRole('link', { name: '首页' });
 
   const isAlreadyAuthenticated =
@@ -70,7 +70,7 @@ test.describe('web smoke', () => {
     await expect(page.locator('#password')).toBeVisible();
 
     // Check for submit button
-    await expect(page.getByRole('button', { name: /授权进入工作台|完成设置并登录/ })).toBeVisible();
+    await expect(page.getByRole('button', { name: /^(登录|完成设置并登录)$/ })).toBeVisible();
 
     await captureSmokeScreenshot(page, testInfo, 'smoke-login-page-zh');
   });

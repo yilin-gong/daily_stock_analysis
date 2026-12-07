@@ -320,7 +320,7 @@ describe('HomePage', () => {
     });
   });
 
-  it('places the key dates below US sectors and uses one shared snapshot with the main dashboard', async () => {
+  it('leads with the watchlist and separates current alerts from the market and calendar sections', async () => {
     vi.stubEnv('VITE_DSA_DEFAULT_MARKET', 'us');
     try {
       vi.mocked(historyApi.getList).mockResolvedValue({ total: 0, page: 1, limit: 20, items: [] });
@@ -344,13 +344,20 @@ describe('HomePage', () => {
       const panel = screen.getByRole('region', { name: '美股板块' });
       const keyDates = screen.getByRole('region', { name: '关键日期' });
       const watchlist = screen.getByRole('region', { name: '自选股与报告' });
+      const attention = screen.getByRole('region', { name: '现在需要看' });
+      const context = screen.getByRole('region', { name: '市场与日历' });
+      const weekly = within(context).getByRole('region', { name: '本周持仓事件' });
       expect(await within(panel).findByText('暂无板块行情')).toBeVisible();
       expect(await within(keyDates).findByRole('link', { name: '美国劳工统计局' })).toHaveAttribute('href', 'https://www.bls.gov/schedule/');
-      expect(keyDates.closest('aside')).toBe(panel.closest('aside'));
+      expect(context).toContainElement(panel);
+      expect(context).toContainElement(keyDates);
+      expect(context).not.toContainElement(attention);
       expect(screen.getAllByRole('region', { name: '关键日期' })).toHaveLength(1);
-      expect(panel.compareDocumentPosition(keyDates) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-      expect(watchlist.compareDocumentPosition(panel) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-      expect(await within(screen.getByRole('region', { name: '现在需要看' })).findByText('已取得的数据中暂无新变化。')).toBeVisible();
+      expect(watchlist.compareDocumentPosition(attention) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      expect(attention.compareDocumentPosition(weekly) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      expect(await within(attention).findByText('已取得的数据中暂无新变化。')).toBeVisible();
+      expect(within(watchlist).getByRole('heading', { name: '自选股', level: 2 })).toBeVisible();
+      expect(within(context).getByRole('heading', { name: '关键日期', level: 3 })).toBeVisible();
       expect(homeAttentionApi.getSnapshot).toHaveBeenCalledOnce();
       expect(screen.queryByRole('region', { name: '最近报告' })).not.toBeInTheDocument();
       expect(screen.queryByRole('region', { name: '分析报告' })).not.toBeInTheDocument();
@@ -380,6 +387,7 @@ describe('HomePage', () => {
 
       const schedule = within(screen.getByTestId('home-update-schedule'));
       expect(await schedule.findByText('行情、自选分析')).toBeVisible();
+      expect(screen.getByTestId('home-market-state')).toHaveTextContent('常规交易中');
       expect(screen.getByTestId('home-update-schedule').querySelector('time')).toHaveAttribute('datetime', next);
       const row = within(await screen.findByTestId('watchlist-row-AAPL'));
       expect(await row.findByText('US$154.32')).toBeVisible();
@@ -415,8 +423,11 @@ describe('HomePage', () => {
       const section = screen.getByRole('region', { name: '现在需要看' });
       const search = screen.getByRole('combobox', { name: '股票代码或名称' });
       const ledger = screen.getByRole('region', { name: '自选股与报告' });
-      expect(search.compareDocumentPosition(section) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-      expect(section.compareDocumentPosition(ledger) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      expect(search.compareDocumentPosition(ledger) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      expect(ledger.compareDocumentPosition(section) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      fireEvent.click(screen.getByRole('link', { name: '看提醒' }));
+      expect(screen.getByRole('region', { name: '近期提醒' })).toHaveFocus();
+      expect(navigateMock).not.toHaveBeenCalled();
       const trigger = await within(section).findByRole('button', { name: /AAPL.*持有 → 减仓/ });
       trigger.focus();
       fireEvent.click(trigger);

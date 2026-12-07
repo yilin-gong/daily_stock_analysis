@@ -8,11 +8,13 @@ import styles from './HomeMarketClock.module.css';
 const COPY = {
   zh: {
     us: '纽约时间', cn: '上海时间', eastern: '美东', schedule: '下次自动更新', loading: '正在读取计划…',
+    market: { open: '常规交易中', premarket: '盘前交易中', postmarket: '盘后交易中', closed: '休市', unknown: '交易状态待确认' },
     unavailable: '暂时无法确认时间', disabled: '自动更新已关闭', expired: '已到计划时间，等待读取新计划',
     job: { quotes: '行情', extended: '盘前盘后行情', analysis: '自选分析', review: '收盘复盘' }, join: '、',
   },
   en: {
     us: 'New York time', cn: 'Shanghai time', eastern: 'ET', schedule: 'Next automatic update', loading: 'Loading schedule…',
+    market: { open: 'Regular session open', premarket: 'Premarket', postmarket: 'After hours', closed: 'Market closed', unknown: 'Market status unconfirmed' },
     unavailable: 'Time unavailable', disabled: 'Automatic updates are off', expired: 'Scheduled time reached. Waiting for the updated schedule.',
     job: { quotes: 'Quotes', extended: 'Extended-hours quotes', analysis: 'Watchlist analysis', review: 'Closing review' }, join: ', ',
   },
@@ -57,15 +59,23 @@ export function HomeMarketClock({ market, language, active, schedule }: {
     && snapshot.afterCloseReviewDelayMinutes === null;
   const status = failed ? copy.unavailable : !snapshot ? copy.loading
     : disabled ? copy.disabled : updates.length ? copy.expired : copy.unavailable;
+  const phase = !failed && snapshot
+    ? snapshot.marketState === 'open' ? 'open' : snapshot.extendedMarketPhase ?? snapshot.marketState
+    : 'unknown';
 
   return (
     <div className={styles.block}>
-      <div className={styles.clock}>
-        <Clock3 size={16} aria-hidden="true" />
-        <time dateTime={new Date(now).toISOString()} data-testid="home-live-clock">
-          <span>{date.format(now)}</span><strong>{clock.format(now)}</strong>
-        </time>
-        <span>{copy[market]}</span>
+      <div className={styles.topline}>
+        {schedule ? <span className={styles.marketState} data-phase={phase} role="status" data-testid="home-market-state">
+          <span aria-hidden="true" />{copy.market[phase]}
+        </span> : null}
+        <div className={styles.clock}>
+          <Clock3 size={14} aria-hidden="true" />
+          <time dateTime={new Date(now).toISOString()} data-testid="home-live-clock">
+            <span>{date.format(now)}</span><strong>{clock.format(now)}</strong>
+          </time>
+          <span>{copy[market]}</span>
+        </div>
       </div>
       {schedule ? <div className={styles.schedule} aria-live="polite" data-testid="home-update-schedule">
         <span>{copy.schedule}</span>

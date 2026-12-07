@@ -44,6 +44,8 @@ describe('LoginPage', () => {
 
     expect(await screen.findByText('两次输入的密码不一致')).toBeInTheDocument();
     expect(login).not.toHaveBeenCalled();
+    expect(screen.getByLabelText('确认密码')).toHaveFocus();
+    expect(screen.getByLabelText('确认密码')).toHaveAttribute('aria-invalid', 'true');
     expect(screen.getByLabelText('管理员密码')).toHaveAttribute('data-appearance', 'login');
     expect(screen.getByLabelText('确认密码')).toHaveAttribute('data-appearance', 'login');
   });
@@ -58,10 +60,23 @@ describe('LoginPage', () => {
     render(<LoginPage />);
 
     fireEvent.change(screen.getByLabelText('登录密码'), { target: { value: 'passwd6' } });
-    fireEvent.click(screen.getByRole('button', { name: '授权进入工作台' }));
+    fireEvent.click(screen.getByRole('button', { name: /^登录$/ }));
 
     await waitFor(() => expect(navigate).toHaveBeenCalledWith('/settings', { replace: true }));
     expect(screen.getByLabelText('登录密码')).toHaveAttribute('data-appearance', 'login');
+  });
+
+  it('focuses the server failure and preserves the password for correction', async () => {
+    useAuthMock.mockReturnValue({
+      login: vi.fn().mockResolvedValue({ success: false, error: '密码错误' }), passwordSet: true, setupState: 'enabled',
+    });
+    render(<LoginPage />);
+    const password = screen.getByLabelText('登录密码');
+    fireEvent.change(password, { target: { value: 'incorrect-test-password' } });
+    fireEvent.click(screen.getByRole('button', { name: /^登录$/ }));
+    const message = await screen.findByText('密码错误');
+    await waitFor(() => expect(document.activeElement).toContainElement(message));
+    expect(password).toHaveValue('incorrect-test-password');
   });
 
   it('does not override login theme tokens inline so light mode can take effect', () => {

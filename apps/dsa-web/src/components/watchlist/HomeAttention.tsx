@@ -196,7 +196,7 @@ function WeekRange({ week, checkedAt, formatter, copy }: {
   return <span className={styles.weekRange}>{next ? <span>{copy.nextWeek}</span> : null}<EventDate start={week.weekStart} end={week.weekEnd} formatter={formatter} /><span>{copy.easternTime}</span></span>;
 }
 
-function AttentionSection({ section, skipIds, title, type, hasError, footer, copy, actions, formatter, onReport, onEarningsRecheck, language }: {
+function AttentionSection({ section, skipIds, title, type, hasError, footer, copy, actions, formatter, onReport, onEarningsRecheck, language, headingAs: Heading = 'h2' }: {
   section?: HomeEventSection;
   skipIds?: ReadonlySet<string>;
   title: string;
@@ -209,6 +209,7 @@ function AttentionSection({ section, skipIds, title, type, hasError, footer, cop
   onReport: (id: number) => void;
   onEarningsRecheck?: () => Promise<void>;
   language: UiLanguage;
+  headingAs?: 'h2' | 'h3';
 }) {
   const heading = useId();
   const listId = useId();
@@ -269,7 +270,7 @@ function AttentionSection({ section, skipIds, title, type, hasError, footer, cop
 
   return (
     <section className={styles.section} aria-labelledby={heading} aria-busy={loading} data-testid={type === 'attention' ? 'home-attention' : 'home-weekly-events'}>
-      <header className={styles.header}><h2 id={heading}>{title}</h2>{footer}</header>
+      <header className={styles.header}><Heading id={heading}>{title}</Heading>{footer}</header>
       {message ? <p className={styles.status} role="status">{message}</p> : null}
       {rows.length ? (
         <ul id={listId} className={styles.events}>{rows.map((event) => <li key={event.id}>
@@ -297,7 +298,11 @@ function AttentionSection({ section, skipIds, title, type, hasError, footer, cop
   );
 }
 
-export function HomeAttention({ state, onReport }: { state: HomeAttentionState; onReport: (id: number) => void }) {
+export function HomeAttention({ state, onReport, view = 'all' }: {
+  state: HomeAttentionState;
+  onReport: (id: number) => void;
+  view?: 'all' | 'attention' | 'weekly';
+}) {
   const { language, t } = useUiLanguage();
   const copy = COPY[language];
   const { snapshot, hasError, canRecheckPending, refresh } = state;
@@ -307,18 +312,19 @@ export function HomeAttention({ state, onReport }: { state: HomeAttentionState; 
   const unavailable = snapshot?.attention.status === 'unavailable' || snapshot?.weeklyEvents.status === 'unavailable';
 
   return (
-    <div className={styles.module}>
-      <div className={styles.sections}>
-        <AttentionSection section={snapshot?.attention} skipIds={weeklyIds} title={copy.attention} type="attention" hasError={hasError}
-          copy={copy} actions={actions} formatter={formatter} onReport={onReport} language={language} />
-        <AttentionSection section={snapshot?.weeklyEvents} title={copy.weekly} type="weekly" hasError={hasError}
+    <div className={styles.module} data-focus-card={view === 'attention' || undefined}>
+      <div className={view === 'all' ? styles.sections : undefined}>
+        {view !== 'weekly' ? <AttentionSection section={snapshot?.attention} skipIds={weeklyIds} title={copy.attention} type="attention" hasError={hasError}
+          copy={copy} actions={actions} formatter={formatter} onReport={onReport} language={language} /> : null}
+        {view !== 'attention' ? <AttentionSection section={snapshot?.weeklyEvents} title={copy.weekly} type="weekly" hasError={hasError}
+          headingAs={view === 'weekly' ? 'h3' : 'h2'}
           footer={snapshot ? <WeekRange week={snapshot.weeklyEvents} checkedAt={snapshot.checkedAt} formatter={formatter} copy={copy} /> : undefined}
           copy={copy} actions={actions} formatter={formatter} onReport={onReport} language={language}
-          onEarningsRecheck={canRecheckPending && !hasError ? () => refresh(true) : undefined} />
+          onEarningsRecheck={canRecheckPending && !hasError ? () => refresh(true) : undefined} /> : null}
       </div>
-      {snapshot ? <HomeAttentionCoverage snapshot={snapshot} language={language}
+      {view !== 'weekly' && snapshot ? <HomeAttentionCoverage snapshot={snapshot} language={language}
         onRecheck={canRecheckPending && !hasError && !unavailable ? () => refresh(true) : undefined} /> : null}
-      {hasError || unavailable ? (
+      {view !== 'weekly' && (hasError || unavailable) ? (
         <div className={styles.recover}>
           {hasError && snapshot ? <p role="status">{copy.lastCheck}</p> : null}
           <button type="button" onClick={() => void refresh(true)}>{copy.retry}</button>

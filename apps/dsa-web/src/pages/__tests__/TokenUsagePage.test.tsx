@@ -108,6 +108,9 @@ describe('TokenUsagePage', () => {
         missing_receipt_calls: 1,
         unknown_receipt_calls: 1,
         integrity_retry_calls: 1,
+        by_call_type: [{
+          ...dashboardResponse.by_call_type[0], missing_receipt_calls: 2, total_tokens: 0,
+        }],
         recent_calls: [{
           ...dashboardResponse.recent_calls[0], prompt_tokens: 0, completion_tokens: 0, total_tokens: 0,
           receipt_status: 'missing', attempt_kind: 'integrity_retry', backend: 'codex_cli',
@@ -119,6 +122,8 @@ describe('TokenUsagePage', () => {
     expect(await screen.findByText(/缺少用量回执 1 次 · 旧记录回执不明 1 次 · 完整性重试 1 次/)).toBeInTheDocument();
     const row = screen.getByRole('row', { name: /Codex CLI · 完整性重试 · 缺少用量回执/ });
     expect(within(row).getAllByText('—')).toHaveLength(3);
+    expect(screen.getByText('用量未记录')).toBeVisible();
+    expect(screen.getByRole('columnheader', { name: '合计' })).toHaveAttribute('scope', 'col');
     expect(screen.getByText(/统计时区 America\/New_York/)).toBeInTheDocument();
   });
 

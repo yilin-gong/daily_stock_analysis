@@ -28,6 +28,13 @@ export function finite(value: unknown): value is number {
   return typeof value === 'number' && Number.isFinite(value);
 }
 
+export function valueFormat(copy: { locale: string }, currency: string | null, compact = false) {
+  const money = currency && /^[A-Z]{3}$/.test(currency) ? new Intl.NumberFormat(copy.locale, {
+    style: 'currency', currency, maximumFractionDigits: 2, ...(compact ? { notation: 'compact' } : {}),
+  }) : null;
+  return (value: number | null | undefined) => finite(value) && money ? money.format(value) : null;
+}
+
 function scale(field: Field) {
   return field.unit === '%' ? 100 : 1;
 }

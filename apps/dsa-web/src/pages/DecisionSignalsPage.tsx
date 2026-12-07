@@ -520,6 +520,7 @@ const DecisionSignalsPage: React.FC = () => {
     const requestId = requestIdRef.current + 1;
     requestIdRef.current = requestId;
     setLoading(true);
+    setError(null);
     try {
       const response = await decisionSignalsApi.list(toListParams(appliedFilters, nextPage));
       if (requestIdRef.current !== requestId) return;
@@ -1353,12 +1354,11 @@ const DecisionSignalsPage: React.FC = () => {
           />
         ) : null}
 
-        <div className="flex items-center justify-between gap-3">
-          <p className="text-sm text-secondary-text">{t('decisionSignals.total', { total })}</p>
-          {loading ? <span className="text-xs text-secondary-text">{t('common.loading')}...</span> : null}
-        </div>
+        {!error ? <p className="text-sm text-secondary-text" role="status">
+          {loading ? `${t('common.loading')}…` : t('decisionSignals.total', { total })}
+        </p> : null}
 
-        {!loading && items.length === 0 ? (
+        {!loading && !error && (items.length === 0 ? (
           <EmptyState
             title={t('decisionSignals.emptyTitle')}
             description={t('decisionSignals.emptyDescription')}
@@ -1375,9 +1375,9 @@ const DecisionSignalsPage: React.FC = () => {
               />
             ))}
           </div>
-        )}
+        ))}
 
-        <Pagination currentPage={page} totalPages={totalPages} onPageChange={setPage} />
+        {!error ? <Pagination currentPage={page} totalPages={totalPages} onPageChange={setPage} /> : null}
 
         {!selected && appliedSourceReportId ? (
           <Card padding="md">

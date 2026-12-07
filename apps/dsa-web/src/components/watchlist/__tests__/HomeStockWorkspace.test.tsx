@@ -267,7 +267,7 @@ describe('HomeStockWorkspace', () => {
       watchlistRows: ['AAPL.US', 'MSFT', 'NVDA', '600519'].map((code) => ({ code, analyzedToday: false })),
     });
 
-    expect(await screen.findByText('Market open')).toBeVisible();
+    expect(await screen.findByText('Quote coverage 2/3')).toBeVisible();
     expect(screen.getByText(/Cache updated .*10:31 ET/)).toBeVisible();
     const appleRow = within(screen.getByTestId('watchlist-row-AAPL.US'));
     expect(appleRow.getByText('$189.25')).toBeVisible();

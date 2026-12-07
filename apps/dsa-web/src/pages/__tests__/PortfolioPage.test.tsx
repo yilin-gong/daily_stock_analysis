@@ -391,6 +391,52 @@ describe('PortfolioPage FX refresh', () => {
     expect(getRisk).toHaveBeenCalledWith({ accountId: undefined, costMethod: 'fifo', includeRealtime: true });
   });
 
+  it('does not expose ledger rows or deletion actions from a late account response', async () => {
+    const response = (accountId: number, symbol: string) => ({
+      items: [{ id: accountId, accountId, symbol, market: 'us', currency: 'USD', tradeDate: '2026-03-18',
+        side: 'buy', quantity: 1, price: 12, fee: 0, tax: 0 }], total: 1, page: 1, pageSize: 20,
+    });
+    const older = deferredPromise<ReturnType<typeof response>>();
+    getAccounts.mockResolvedValue(makeAccounts([{ id: 1, name: 'First account' }, { id: 2, name: 'Second account' }]));
+    listTrades.mockImplementation(({ accountId }) => accountId === 1 ? older.promise
+      : Promise.resolve(accountId === 2 ? response(2, 'SECOND') : { items: [], total: 0 }));
+    render(<PortfolioPage />);
+    await waitForInitialLoad();
+    const account = screen.getByRole('combobox', { name: '账户视图' });
+    fireEvent.change(account, { target: { value: '1' } });
+    await waitFor(() => expect(listTrades).toHaveBeenLastCalledWith(expect.objectContaining({ accountId: 1 })));
+    fireEvent.change(account, { target: { value: '2' } });
+    const ledger = screen.getByRole('region', { name: '事件记录' });
+    expect(await within(ledger).findByText(/SECOND/)).toBeInTheDocument();
+    await act(async () => older.resolve(response(1, 'FIRST')));
+    expect(within(ledger).queryByText(/FIRST/)).not.toBeInTheDocument();
+    fireEvent.click(within(ledger).getByRole('button', { name: /^删除$/ }));
+    expect(screen.getByRole('alertdialog')).toHaveTextContent('SECOND');
+    fireEvent.change(account, { target: { value: '1' } });
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());
+    expect(deleteTrade).not.toHaveBeenCalled();
+  });
+
+  it('shows a retryable ledger read error before the genuine empty response', async () => {
+    listTrades.mockRejectedValueOnce(new Error('Ledger unavailable'));
+    render(<PortfolioPage />);
+    const ledger = screen.getByRole('region', { name: '事件记录' });
+    expect(await within(ledger).findByRole('alert')).toHaveTextContent('Ledger unavailable');
+    expect(within(ledger).queryByText('暂无流水')).not.toBeInTheDocument();
+    fireEvent.click(within(ledger).getByRole('button', { name: '重试' }));
+    expect(await within(ledger).findByText('暂无流水')).toBeInTheDocument();
+  });
+
+  it('offers account-list recovery before indicating there are no accounts', async () => {
+    getAccounts.mockRejectedValueOnce(new Error('Account list unavailable'));
+    render(<PortfolioPage />);
+    const accountError = await screen.findByRole('alert');
+    expect(accountError).toHaveTextContent('Account list unavailable');
+    expect(screen.queryByRole('heading', { name: '新建账户' })).not.toBeInTheDocument();
+    fireEvent.click(within(accountError).getByRole('button', { name: '重试' }));
+    expect(await screen.findByRole('combobox', { name: '账户视图' })).toBeInTheDocument();
+  });
+
   it('queries earnings only for the selected account’s US holdings', async () => {
     getAccounts.mockResolvedValue(makeAccounts([{ id: 1, name: 'First account' }, { id: 2, name: 'Second account' }]));
     const first = makeSnapshot({ accountId: 1, positions: [makePosition({ symbol: 'AAPL', market: 'us' })] });

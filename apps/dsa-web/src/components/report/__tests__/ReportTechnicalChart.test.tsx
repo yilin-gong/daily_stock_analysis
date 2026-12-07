@@ -105,6 +105,19 @@ describe('ReportTechnicalChart', () => {
     expect(getTechnicalChart).toHaveBeenCalledTimes(1);
   });
 
+  it('restores focus to the chart trigger after an activation that did not move focus', async () => {
+    getTechnicalChart.mockResolvedValueOnce(chartWithFullWindow());
+    render(<><button type="button">Previous action</button><ReportTechnicalChart meta={meta} /></>);
+    screen.getByRole('button', { name: 'Previous action' }).focus();
+    const opener = screen.getByRole('button', { name: 'K线图' });
+
+    expect(await openChart().findByText('71 us 100')).toBeInTheDocument();
+    closeChart();
+
+    expect(opener).toHaveFocus();
+    expect(opener).toHaveAttribute('aria-expanded', 'false');
+  });
+
   it.each([
     ['mismatched identity', chartWithFullWindow({ reportId: 72 }), 'error'],
     ['awaiting provider', { ...data, status: 'unavailable', reason: 'provider_pending', bars: [] }, '71 us undefined'],

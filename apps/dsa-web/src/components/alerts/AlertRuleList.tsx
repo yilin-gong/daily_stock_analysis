@@ -1,5 +1,5 @@
 import type React from 'react';
-import { useState } from 'react';
+import { useId, useState } from 'react';
 import { Bell, Trash2 } from 'lucide-react';
 import { ApiErrorAlert, Badge, Button, Card, ConfirmDialog, EmptyState, Loading, Pagination, Select } from '../common';
 import type { ParsedApiError } from '../../api/error';
@@ -18,6 +18,7 @@ import {
 } from '../../locales/featureText';
 import type { AlertRuleItem, AlertType, MarketRegion } from '../../types/alerts';
 import { formatDateTime } from '../../utils/format';
+import styles from './AlertRuleList.module.css';
 
 export type AlertRuleEnabledFilter = 'all' | 'enabled' | 'disabled';
 export type AlertTypeFilter = 'all' | AlertType;
@@ -64,9 +65,9 @@ function formatParameters(rule: AlertRuleItem, language: UiLanguage): string {
   if (rule.alertType === 'portfolio_stop_loss') {
     return rule.parameters.mode === 'breach' ? directionLabels.stopLossBreach : directionLabels.stopLossNear;
   }
-  if (rule.alertType === 'portfolio_concentration') return 'top_weight_pct';
-  if (rule.alertType === 'portfolio_drawdown') return 'max_drawdown_pct';
-  if (rule.alertType === 'portfolio_price_stale') return 'price_stale / price_available';
+  if (rule.alertType === 'portfolio_concentration') return language === 'en' ? 'Largest position weight' : '最大单一持仓占比';
+  if (rule.alertType === 'portfolio_drawdown') return language === 'en' ? 'Maximum portfolio drawdown' : '组合最大回撤';
+  if (rule.alertType === 'portfolio_price_stale') return language === 'en' ? 'Stale or unavailable quotes' : '报价过时或不可用';
   return `CCI${rule.parameters.period ?? '--'} ${rule.parameters.direction === 'below' ? directionLabels.belowThreshold : directionLabels.aboveThreshold} ${rule.parameters.threshold ?? '--'}`;
 }
 
@@ -76,7 +77,7 @@ function isCoolingDown(rule: AlertRuleItem): boolean {
 
 function formatTarget(rule: AlertRuleItem, language: UiLanguage): string {
   if (rule.targetScope === 'market') return ALERT_MARKET_REGION_LABELS[language][rule.target as MarketRegion] ?? rule.target;
-  if (rule.targetScope === 'watchlist') return 'default';
+  if (rule.targetScope === 'watchlist') return language === 'en' ? 'Default list' : '默认列表';
   if (rule.targetScope === 'portfolio_account' || rule.targetScope === 'portfolio_holdings') {
     const text = ALERT_LIST_TEXT[language];
     return rule.target === 'all'
@@ -131,6 +132,8 @@ export const AlertRuleList: React.FC<AlertRuleListProps> = ({
 }) => {
   const { language, t } = useUiLanguage();
   const text = ALERT_LIST_TEXT[language];
+  const rulesId = useId();
+  const isFiltered = enabledFilter !== 'all' || alertTypeFilter !== 'all';
   const [pendingDelete, setPendingDelete] = useState<AlertRuleItem | null>(null);
   const totalPages = Math.max(1, Math.ceil(total / pageSize));
   const isRuleActionBusy = (rule: AlertRuleItem, action: AlertRuleBusyAction) => (
@@ -172,37 +175,36 @@ export const AlertRuleList: React.FC<AlertRuleListProps> = ({
         <div className="flex min-h-[220px] flex-1 items-center justify-center">
           <EmptyState
             icon={<Bell className="h-6 w-6" />}
-            title={text.emptyTitle}
-            description={text.emptyDescription}
+            title={isFiltered ? (language === 'en' ? 'No matching alert rules' : '没有符合筛选条件的告警规则') : text.emptyTitle}
+            description={isFiltered ? (language === 'en' ? 'Change the status or rule type to see more rules.' : '调整启停状态或规则类型以查看更多规则。') : text.emptyDescription}
           />
         </div>
       ) : (
-        <div tabIndex={0} role="region" aria-label={text.title} className="min-h-0 flex-1 overflow-x-auto focus-visible:outline focus-visible:outline-cyan">
-          <table className="w-full min-w-[960px] text-left text-sm">
+        <div className={`${styles.rules} min-h-0 min-w-0 flex-1`}>
+          <table role="table" aria-label={text.title} className="w-full text-left text-sm">
             <thead className="border-b border-border/60 text-xs uppercase text-muted-text">
               <tr>
-                <th className="px-3 py-2 font-medium">{text.rule}</th>
-                <th className="px-3 py-2 font-medium">{text.target}</th>
-                <th className="px-3 py-2 font-medium">{text.type}</th>
-                <th className="px-3 py-2 font-medium">{text.parameters}</th>
-                <th className="px-3 py-2 font-medium">{text.status}</th>
-                <th className="px-3 py-2 font-medium">{text.cooldown}</th>
-                <th className="px-3 py-2 font-medium">{text.updatedAt}</th>
-                <th className="px-3 py-2 text-right font-medium">{text.action}</th>
+                {[text.rule, text.target, text.type, text.parameters, text.status, text.cooldown, text.updatedAt, text.action].map((label) => (
+                  <th key={label} scope="col" className="px-3 py-2 font-medium last:text-right">{label}</th>
+                ))}
               </tr>
             </thead>
-            <tbody className="divide-y divide-border/40">
-              {rules.map((rule) => (
-                <tr key={rule.id} className="align-top">
-                  <td className="px-3 py-3">
+            <tbody role="rowgroup" className="divide-y divide-border/40">
+              {rules.map((rule) => {
+                const nameId = `${rulesId}-${rule.id}`;
+                return (
+                <tr key={rule.id} role="row" className="align-top">
+                  <th id={nameId} scope="row" className="px-3 py-3 font-normal">
                     <div className="font-medium text-foreground">{rule.name}</div>
                     <div className="mt-1 text-xs text-muted-text">{formatUiText(text.source, { source: rule.source })}</div>
-                  </td>
-                  <td className="px-3 py-3 text-secondary-text">
+                  </th>
+                  <td role="cell" className="px-3 py-3 text-secondary-text">
+                    <span aria-hidden="true" className={styles.cellLabel}>{text.target}</span>
                     <div className="font-mono">{formatTarget(rule, language)}</div>
                     <div className="mt-1 text-xs">{ALERT_SCOPE_LABELS[language][rule.targetScope] ?? rule.targetScope}</div>
                   </td>
-                  <td className="px-3 py-3">
+                  <td role="cell" className="px-3 py-3">
+                    <span aria-hidden="true" className={styles.cellLabel}>{text.type}</span>
                     <div className="flex flex-col items-start gap-1">
                       <Badge variant="info">{ALERT_TYPE_LABELS[language][rule.alertType]}</Badge>
                       <Badge variant={rule.severity === 'critical' ? 'danger' : rule.severity === 'warning' ? 'warning' : 'default'}>
@@ -210,22 +212,30 @@ export const AlertRuleList: React.FC<AlertRuleListProps> = ({
                       </Badge>
                     </div>
                   </td>
-                  <td className="px-3 py-3 text-secondary-text">{formatParameters(rule, language)}</td>
-                  <td className="px-3 py-3">
+                  <td role="cell" className="px-3 py-3 text-secondary-text">
+                    <span aria-hidden="true" className={styles.cellLabel}>{text.parameters}</span>
+                    {formatParameters(rule, language)}
+                  </td>
+                  <td role="cell" className="px-3 py-3">
+                    <span aria-hidden="true" className={styles.cellLabel}>{text.status}</span>
                     <Badge variant={rule.enabled ? 'success' : 'default'}>
                       {rule.enabled ? text.enabled : text.disabled}
                     </Badge>
                   </td>
-                  <td className="px-3 py-3 text-xs text-secondary-text">
+                  <td role="cell" className="px-3 py-3 text-xs text-secondary-text">
+                    <span aria-hidden="true" className={styles.cellLabel}>{text.cooldown}</span>
                     <div>{isCoolingDown(rule) ? text.coolingDown : text.notCoolingDown}</div>
                     <div className="mt-1">{formatDateTime(rule.cooldownUntil)}</div>
                     {hasChildTargetCooldown(rule) ? (
                       <div className="mt-1 text-muted-text">{text.childTargetCooldown}</div>
                     ) : null}
                   </td>
-                  <td className="px-3 py-3 text-xs text-secondary-text">{formatDateTime(rule.updatedAt ?? rule.createdAt)}</td>
-                  <td className="px-3 py-3">
-                    <div className="flex justify-end gap-2">
+                  <td role="cell" className="px-3 py-3 text-xs text-secondary-text">
+                    <span aria-hidden="true" className={styles.cellLabel}>{text.updatedAt}</span>
+                    {formatDateTime(rule.updatedAt ?? rule.createdAt)}
+                  </td>
+                  <td role="cell" className="px-3 py-3">
+                    <div className={`${styles.actions} flex flex-wrap justify-end gap-2`}>
                       <Button
                         size="xsm"
                         variant="outline"
@@ -233,6 +243,7 @@ export const AlertRuleList: React.FC<AlertRuleListProps> = ({
                         isLoading={isRuleActionBusy(rule, 'test')}
                         loadingText={text.testing}
                         disabled={busyRule !== null}
+                        aria-describedby={nameId}
                       >
                         {text.test}
                       </Button>
@@ -243,6 +254,7 @@ export const AlertRuleList: React.FC<AlertRuleListProps> = ({
                         isLoading={isRuleActionBusy(rule, 'toggle')}
                         loadingText={rule.enabled ? text.disabling : text.enabling}
                         disabled={busyRule !== null}
+                        aria-describedby={nameId}
                       >
                         {rule.enabled ? text.disable : text.enable}
                       </Button>
@@ -253,13 +265,14 @@ export const AlertRuleList: React.FC<AlertRuleListProps> = ({
                         onClick={() => setPendingDelete(rule)}
                         disabled={busyRule !== null}
                       >
-                        <Trash2 className="h-3.5 w-3.5" />
+                        <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
                         {text.delete}
                       </Button>
                     </div>
                   </td>
                 </tr>
-              ))}
+                );
+              })}
             </tbody>
           </table>
         </div>

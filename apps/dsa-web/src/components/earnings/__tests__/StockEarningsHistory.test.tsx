@@ -61,7 +61,6 @@ const callClient = vi.mocked(stockEarningsApi.getCall);
 function open(language: 'zh' | 'en' = 'zh') {
   render(<StockEarningsHistoryReportButton scope={{ stockCode: 'NVDA' }} stockName="NVIDIA" language={language} />);
   const opener = screen.getByRole('button', { name: language === 'zh' ? '历史财报' : 'Earnings history' });
-  opener.focus();
   fireEvent.click(opener);
   return opener;
 }

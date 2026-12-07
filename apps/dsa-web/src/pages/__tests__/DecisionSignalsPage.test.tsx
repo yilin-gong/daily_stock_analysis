@@ -1610,6 +1610,11 @@ describe('DecisionSignalsPage', () => {
     fireEvent.click(screen.getByRole('button', { name: '刷新' }));
 
     expect(await screen.findByRole('alert')).toHaveTextContent('boom');
+    expect(screen.queryByText('暂无决策信号')).not.toBeInTheDocument();
+    expect(screen.queryByText('共 0 条信号')).not.toBeInTheDocument();
+    vi.mocked(decisionSignalsApi.list).mockResolvedValueOnce(listResponse([], 0));
+    fireEvent.click(within(screen.getByRole('alert')).getByRole('button', { name: '重试' }));
+    expect(await screen.findByText('暂无决策信号')).toBeInTheDocument();
   });
 
   it('clears stale list data and closes a list drawer when refresh fails', async () => {
@@ -1627,7 +1632,7 @@ describe('DecisionSignalsPage', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent('filter failed');
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
     expect(screen.queryByRole('button', { name: '查看 贵州茅台 AI 建议详情' })).not.toBeInTheDocument();
-    expect(screen.getByText('共 0 条信号')).toBeInTheDocument();
+    expect(screen.queryByText('共 0 条信号')).not.toBeInTheDocument();
   });
 
   it('opens details and confirms terminal status updates', async () => {

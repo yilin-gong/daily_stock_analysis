@@ -1,19 +1,21 @@
 import type React from 'react';
+import { useUiLanguage } from '../../contexts/UiLanguageContext';
 import { cn } from '../../utils/cn';
 
 interface PageButtonProps {
   page: number | string;
   isActive?: boolean;
   disabled?: boolean;
+  label?: string;
   onClick?: () => void;
   children?: React.ReactNode;
 }
 
-const PageButton: React.FC<PageButtonProps> = ({ page, isActive, disabled, onClick, children }) => {
+const PageButton: React.FC<PageButtonProps> = ({ page, isActive, disabled, label, onClick, children }) => {
   const isEllipsis = page === '...';
 
   if (isEllipsis) {
-    return <span className="px-3 py-2 text-muted-text">...</span>;
+    return <span className="px-2 py-2 text-muted-text" aria-hidden="true">…</span>;
   }
 
   return (
@@ -21,8 +23,10 @@ const PageButton: React.FC<PageButtonProps> = ({ page, isActive, disabled, onCli
       type="button"
       onClick={onClick}
       disabled={disabled}
+      aria-label={label}
+      aria-current={isActive ? 'page' : undefined}
       className={cn(
-        'inline-flex h-10 min-w-[2.5rem] items-center justify-center rounded-xl border px-3 text-sm font-medium transition-all duration-200',
+        'inline-flex h-11 min-w-[2.75rem] items-center justify-center rounded-xl border px-3 text-sm font-medium transition-all duration-200 focus-visible:outline-2 focus-visible:outline-cyan',
         isActive
           ? 'border-cyan/30 bg-cyan text-slate-950 shadow-lg shadow-cyan/20'
           : 'border-border/60 bg-elevated text-secondary-text hover:bg-hover hover:text-foreground',
@@ -50,6 +54,9 @@ export const Pagination: React.FC<PaginationProps> = ({
   onPageChange,
   className = '',
 }) => {
+  const { language } = useUiLanguage();
+  const copy = language === 'en' ? { nav: 'Pagination', prev: 'Previous page', next: 'Next page' }
+    : { nav: '分页', prev: '上一页', next: '下一页' };
   if (totalPages <= 1) return null;
 
   // Build the page list with ellipsis placeholders.
@@ -73,14 +80,15 @@ export const Pagination: React.FC<PaginationProps> = ({
   };
 
   return (
-    <div className={cn('flex items-center justify-center gap-2', className)}>
+    <nav aria-label={copy.nav} className={cn('flex flex-wrap items-center justify-center gap-2', className)}>
       {/* Previous page */}
       <PageButton
         page="prev"
+        label={copy.prev}
         disabled={currentPage === 1}
         onClick={() => onPageChange(currentPage - 1)}
       >
-        <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+        <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
           <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 19l-7-7 7-7" />
         </svg>
       </PageButton>
@@ -98,13 +106,14 @@ export const Pagination: React.FC<PaginationProps> = ({
       {/* Next page */}
       <PageButton
         page="next"
+        label={copy.next}
         disabled={currentPage === totalPages}
         onClick={() => onPageChange(currentPage + 1)}
       >
-        <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+        <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
           <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5l7 7-7 7" />
         </svg>
       </PageButton>
-    </div>
+    </nav>
   );
 };

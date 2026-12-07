@@ -351,6 +351,7 @@ const HomePage: React.FC = () => {
   const taskPanelPreferenceSettledRef = useRef(readTaskPanelCollapsedPreference() !== null);
   const dashboardScrollRef = useRef<HTMLElement | null>(null);
   const overviewHeading = useRef<HTMLHeadingElement>(null);
+  const nowFocusRef = useRef<HTMLElement>(null);
   const originalTrigger = useRef<HTMLElement | null>(null);
   const previousDetail = useRef(false);
   const routeParams = useMemo(() => new URLSearchParams(location.search), [location.search]);
@@ -1586,7 +1587,14 @@ const HomePage: React.FC = () => {
     <div className="research-home" data-testid="home-dashboard">
       <div hidden={readingReport}>
         <header className="research-masthead">
-          <h1 ref={overviewHeading} tabIndex={-1}>{t('home.workspaceTitle')}</h1>
+          <div className="research-title">
+            <h1 ref={overviewHeading} tabIndex={-1}>{t('home.workspaceTitle')}</h1>
+            {usEdition ? <a href="#home-now-focus" className="research-jump" onClick={(event) => {
+              event.preventDefault();
+              nowFocusRef.current?.scrollIntoView?.({ block: 'start' });
+              nowFocusRef.current?.focus({ preventScroll: true });
+            }}>{t('home.jumpToAttention')}<ArrowRight size={14} aria-hidden="true" /></a> : null}
+          </div>
           <HomeMarketClock market={usEdition ? 'us' : 'cn'} language={uiLanguage} active={!readingReport}
             schedule={usEdition ? watchlistQuotes : undefined} />
         </header>
@@ -1752,7 +1760,6 @@ const HomePage: React.FC = () => {
             ) : null}
 
             {error ? <ApiErrorAlert error={error} onDismiss={clearError} /> : null}
-            {usEdition && <HomeAttention state={homeAttentionState} onReport={handleHistoryItemClick} />}
             <section ref={workspaceRef} tabIndex={-1} aria-label={t('home.stockPanelTitle')} className="research-workspace">
               <HomeStockWorkspace
                 activeTab={activeWorkspaceTab}
@@ -1788,16 +1795,17 @@ const HomePage: React.FC = () => {
               />
             </section>
           </div>
-          <aside className="research-rail" aria-label={t(usEdition ? 'home.marketAndCalendar' : 'home.reportsAndTools')}>
-            {usEdition && <HomeUsSectors active={!readingReport} />}
-            {usEdition && !readingReport && <HomeMarketNews />}
+          <aside className="research-rail" aria-label={t('home.reportsAndTools')}>
+            {usEdition ? <section ref={nowFocusRef} id="home-now-focus" tabIndex={-1}
+              className="research-now" aria-label={t('home.attentionRegion')}>
+              <HomeAttention view="attention" state={homeAttentionState} onReport={handleHistoryItemClick} />
+            </section> : null}
             <TaskPanel
               tasks={activeTasks}
               onOpenRunFlow={openTaskRunFlow}
               collapsed={isTaskPanelCollapsed}
               onCollapsedChange={handleTaskPanelCollapsedChange}
             />
-            {usEdition && <HomeKeyDates state={homeAttentionState} language={uiLanguage} />}
             <details className="research-tools">
               <summary><BarChart3 size={17} aria-hidden="true" />{t('home.marketReview')}<ChevronDown size={16} aria-hidden="true" /></summary>
               <div
@@ -1836,6 +1844,19 @@ const HomePage: React.FC = () => {
             </details>
           </aside>
         </div>
+        {usEdition ? <section className="research-secondary" aria-labelledby="home-market-context">
+          <h2 id="home-market-context">{t('home.marketAndCalendar')}</h2>
+          <div className="research-secondary__grid">
+            <div className="research-secondary__column">
+              <HomeAttention view="weekly" state={homeAttentionState} onReport={handleHistoryItemClick} />
+              <HomeKeyDates state={homeAttentionState} language={uiLanguage} headingAs="h3" />
+            </div>
+            <div className="research-secondary__column">
+              <HomeUsSectors active={!readingReport} headingAs="h3" />
+              {!readingReport && <HomeMarketNews headingAs="h3" />}
+            </div>
+          </div>
+        </section> : null}
       </div>
 
       {readingReport ? (
