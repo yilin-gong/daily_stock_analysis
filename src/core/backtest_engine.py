@@ -442,10 +442,7 @@ class BacktestEngine:
 
         advice_breakdown = cls._compute_advice_breakdown(completed)
         diagnostics = cls._compute_diagnostics(results_list)
-        diagnostics["sample_risk"] = summarize_sample_risk(
-            (getattr(row, "analysis_date", None), getattr(row, "analysis_history_id", None), row.simulated_return_pct)
-            for row in verified_simulations
-        )
+        diagnostics["sample_risk"] = cls.compute_sample_risk(results_list)
         diagnostics["active_long_cohort"] = cls.compute_active_long_cohort(results_list)
 
         return {
@@ -473,6 +470,15 @@ class BacktestEngine:
             "advice_breakdown": advice_breakdown,
             "diagnostics": diagnostics,
         }
+
+    @classmethod
+    def compute_sample_risk(cls, results: Iterable[BacktestResultLike]) -> dict:
+        """Derive per-report risk without recalculating the archived performance metrics."""
+        return summarize_sample_risk(
+            (getattr(row, "analysis_date", None), getattr(row, "analysis_history_id", None), row.simulated_return_pct)
+            for row in results
+            if cls.has_completed_price_result(row) and not cls.has_invalid_saved_target_prices(row)
+        )
 
     @classmethod
     def compute_active_long_cohort(cls, results: Iterable[BacktestResultLike]) -> dict:

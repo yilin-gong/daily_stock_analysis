@@ -16,7 +16,6 @@ from sqlalchemy.orm import Session
 from data_provider.base import canonical_stock_code, normalize_stock_code
 from src.config import get_config
 from src.core.backtest_engine import DEFAULT_BACKTEST_ENGINE_VERSION, OVERALL_SENTINEL_CODE, BacktestEngine, EvaluationConfig
-from src.core.backtest_sample_risk import summarize_sample_risk
 from src.core.trading_calendar import get_market_now, get_trading_session_close
 from src.market_phase_summary import (
     extract_market_phase_summary,
@@ -886,30 +885,24 @@ class BacktestService:
             return None
         result = self._summary_to_dict(summary)
         diagnostics = result["diagnostics"]
-        if "sample_risk" not in diagnostics:
+        needs_sample = "sample_risk" not in diagnostics
+        needs_cohort = "active_long_cohort" not in diagnostics
+        if needs_sample or needs_cohort:
+            # A saved summary can contain metrics that its older detail rows no longer support.
+            # Derive only missing diagnostics from the matching engine/window and identity.
             rows = self.repo.list_results(
                 code=code if scope == "stock" else None, eval_window_days=summary.eval_window_days,
-                engine_version=summary.engine_version, **identity_kwargs,
+                engine_version=summary.engine_version, limit=None if needs_sample else self.MAX_DYNAMIC_SUMMARY_ROWS + 1,
+                **identity_kwargs,
             )
-            if rows:
-                return self._build_dynamic_summary(
-                    rows=rows, scope=scope, code=lookup_code,
-                    eval_window_days=summary.eval_window_days, engine_version=summary.engine_version,
+            if needs_sample:
+                diagnostics["sample_risk"] = BacktestEngine.compute_sample_risk(rows)
+            if needs_cohort:
+                diagnostics["active_long_cohort"] = (
+                    BacktestEngine.compute_active_long_cohort(rows)
+                    if len(rows) <= self.MAX_DYNAMIC_SUMMARY_ROWS
+                    else {"status": "unavailable", "reason": "narrower_range_required"}
                 )
-            diagnostics["sample_risk"] = summarize_sample_risk([])
-            diagnostics["active_long_cohort"] = BacktestEngine.compute_active_long_cohort([])
-        elif "active_long_cohort" not in diagnostics:
-            # Older cached summaries already contain per-report risk. Keep their metrics
-            # intact while deriving the new comparison from the same saved engine/window.
-            rows = self.repo.list_results(
-                code=code if scope == "stock" else None, eval_window_days=summary.eval_window_days,
-                engine_version=summary.engine_version, limit=self.MAX_DYNAMIC_SUMMARY_ROWS + 1, **identity_kwargs,
-            )
-            diagnostics["active_long_cohort"] = (
-                BacktestEngine.compute_active_long_cohort(rows)
-                if len(rows) <= self.MAX_DYNAMIC_SUMMARY_ROWS
-                else {"status": "unavailable", "reason": "narrower_range_required"}
-            )
         return result
 
     def get_global_summary(self, *, eval_window_days: Optional[int] = None) -> Optional[Dict[str, Any]]:
