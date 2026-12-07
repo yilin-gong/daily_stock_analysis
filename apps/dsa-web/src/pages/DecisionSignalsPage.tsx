@@ -1358,13 +1358,13 @@ const DecisionSignalsPage: React.FC = () => {
           {loading ? `${t('common.loading')}…` : t('decisionSignals.total', { total })}
         </p> : null}
 
-        {!loading && !error && (items.length === 0 ? (
+        {!error && (items.length === 0 ? (!loading && (
           <EmptyState
             title={t('decisionSignals.emptyTitle')}
             description={t('decisionSignals.emptyDescription')}
             icon={<Activity className="h-7 w-7" />}
           />
-        ) : (
+        )) : (
           <div className="grid gap-3 xl:grid-cols-2">
             {items.map((item) => (
               <DecisionSignalCard

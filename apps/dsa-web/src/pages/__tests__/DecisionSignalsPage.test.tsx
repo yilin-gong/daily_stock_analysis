@@ -378,10 +378,12 @@ function renderPage() {
 
 function deferredPromise<T>() {
   let resolve!: (value: T) => void;
-  const promise = new Promise<T>((res) => {
+  let reject!: (reason: Error) => void;
+  const promise = new Promise<T>((res, rej) => {
     resolve = res;
+    reject = rej;
   });
-  return { promise, resolve };
+  return { promise, resolve, reject };
 }
 
 function submitCurrentStock(value: string) {
@@ -1618,9 +1620,10 @@ describe('DecisionSignalsPage', () => {
   });
 
   it('clears stale list data and closes a list drawer when refresh fails', async () => {
+    const pending = deferredPromise<DecisionSignalListResponse>();
     vi.mocked(decisionSignalsApi.list)
       .mockResolvedValueOnce(listResponse())
-      .mockRejectedValueOnce(new Error('filter failed'));
+      .mockReturnValueOnce(pending.promise);
     renderPage();
 
     fireEvent.click(await screen.findByRole('button', { name: '查看 贵州茅台 AI 建议详情' }));
@@ -1628,6 +1631,9 @@ describe('DecisionSignalsPage', () => {
 
     fireEvent.change(screen.getByLabelText('股票代码'), { target: { value: 'AAPL' } });
     fireEvent.click(screen.getByRole('button', { name: '筛选' }));
+
+    expect(screen.getByRole('button', { name: '查看 贵州茅台 AI 建议详情' })).toBeInTheDocument();
+    await act(async () => { pending.reject(new Error('filter failed')); });
 
     expect(await screen.findByRole('alert')).toHaveTextContent('filter failed');
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
