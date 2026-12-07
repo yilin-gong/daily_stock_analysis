@@ -50,6 +50,7 @@ import type { RunFlowSnapshotSource } from '../types/runFlow';
 import { getTodayInShanghai } from '../utils/format';
 import { useStockIndex } from '../hooks/useStockIndex';
 import { resolveRegisteredIndexCanonical, toAssetAwareCodeKey, type AssetAwareAssetType } from '../utils/stockCode';
+import { stockReportLookupCode } from '../utils/stockReportLookup';
 
 type MarketReviewNotice = {
   variant: 'success' | 'warning' | 'danger';
@@ -352,11 +353,17 @@ const HomePage: React.FC = () => {
   const overviewHeading = useRef<HTMLHeadingElement>(null);
   const originalTrigger = useRef<HTMLElement | null>(null);
   const previousDetail = useRef(false);
-  const target = new URLSearchParams(location.search).get('report');
+  const routeParams = useMemo(() => new URLSearchParams(location.search), [location.search]);
+  const target = routeParams.get('report');
   const recordId = target && /^\d+$/.test(target) && Number.isSafeInteger(Number(target)) && Number(target) > 0
     ? Number(target) : null;
   const liveReviewOpen = location.state?.homeMarketReview === true;
   const readingReport = recordId !== null || liveReviewOpen;
+  const stockLookupRequested = !routeParams.has('report') && !liveReviewOpen && routeParams.has('stock');
+  const lookupCode = stockLookupRequested ? stockReportLookupCode(routeParams.get('stock')) : null;
+  const [lookupResult, setLookupResult] = useState<{ locationKey: string; status: 'missing' | 'error' } | null>(null);
+  const [lookupRetry, setLookupRetry] = useState(0);
+  const lookupStatus = lookupResult?.locationKey === location.key ? lookupResult.status : 'loading';
   const usEdition = import.meta.env.VITE_DSA_DEFAULT_MARKET === 'us';
   const homeAttentionState = useHomeAttention(usEdition && !readingReport, todayAnalysisRefreshVersion);
   const strategyMenuRef = useRef<HTMLDivElement | null>(null);
@@ -389,6 +396,7 @@ const HomePage: React.FC = () => {
     if (!readingReport) originalTrigger.current = document.activeElement as HTMLElement | null;
     const search = new URLSearchParams(location.search);
     search.delete('report');
+    search.delete('stock');
     navigate({ pathname: location.pathname, search: search.toString(), hash: location.hash }, {
       replace: readingReport,
       state: { ...location.state, homeMarketReview: true, homeFromOverview: !readingReport || location.state?.homeFromOverview === true },
@@ -446,6 +454,34 @@ const HomePage: React.FC = () => {
     loadStockBar,
     refreshStockBar,
   } = useHomeDashboardState();
+
+  useEffect(() => {
+    if (!lookupCode) return;
+    const controller = new AbortController();
+    setLookupResult(null);
+    setQuery(lookupCode);
+    void historyApi.getList({ stockCode: lookupCode, limit: 1 }, { signal: controller.signal }).then(({ items }) => {
+      if (controller.signal.aborted) return;
+      const id = items[0]?.id;
+      if (id === undefined) {
+        setLookupResult({ locationKey: location.key, status: 'missing' });
+        return;
+      }
+      if (!Number.isSafeInteger(id) || id <= 0) {
+        setLookupResult({ locationKey: location.key, status: 'error' });
+        return;
+      }
+      const search = new URLSearchParams(location.search);
+      search.delete('stock');
+      search.set('report', String(id));
+      navigate({ pathname: '/', search: search.toString(), hash: location.hash }, {
+        replace: true, state: { homeFromOverview: location.state?.homeFromOverview === true },
+      });
+    }).catch(() => {
+      if (!controller.signal.aborted) setLookupResult({ locationKey: location.key, status: 'error' });
+    });
+    return () => controller.abort();
+  }, [location.hash, location.key, location.search, location.state, lookupCode, lookupRetry, navigate, setQuery]);
 
   const clearDuplicateBannerTimer = useCallback(() => {
     if (duplicateBannerTimer.current !== null) {
@@ -899,6 +935,7 @@ const HomePage: React.FC = () => {
   const handleHistoryItemClick = useCallback((id: number) => {
     if (!readingReport) originalTrigger.current = document.activeElement as HTMLElement | null;
     const search = new URLSearchParams(location.search);
+    search.delete('stock');
     search.set('report', String(id));
     navigate({ pathname: location.pathname, search: search.toString(), hash: location.hash }, {
       replace: readingReport,
@@ -926,6 +963,7 @@ const HomePage: React.FC = () => {
     } else {
       const search = new URLSearchParams(location.search);
       search.delete('report');
+      search.delete('stock');
       navigate({ pathname: location.pathname, search: search.toString(), hash: location.hash }, {
         replace: true, state: null,
       });
@@ -1645,6 +1683,18 @@ const HomePage: React.FC = () => {
                 ) : <>{t('home.analyze')}<ArrowRight size={15} aria-hidden="true" /></>}
               </button>
             </div>
+            {stockLookupRequested ? (
+              <div className="research-alert flex flex-wrap items-center gap-x-3 text-sm text-secondary-text">
+                <p role="status" className="py-1">
+                  {t(!lookupCode ? 'stockLookup.invalid' : lookupStatus === 'missing' ? 'stockLookup.noReport'
+                    : lookupStatus === 'error' ? 'stockLookup.loadError' : 'stockLookup.loadingReport', { code: lookupCode ?? '' })}
+                </p>
+                {lookupStatus === 'error' ? (
+                  <button type="button" className="min-h-11 rounded-lg px-2 text-primary hover:underline focus-visible:outline-2 focus-visible:outline-primary"
+                    onClick={() => setLookupRetry((current) => current + 1)}>{t('common.retry')}</button>
+                ) : null}
+              </div>
+            ) : null}
             {inputError || (duplicateError && duplicateBannerVisible) ? (
               <div className="research-alert">
                 {inputError ? (

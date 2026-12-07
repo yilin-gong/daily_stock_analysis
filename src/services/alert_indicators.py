@@ -211,7 +211,7 @@ def evaluate_indicator_alert(
         columns = ("high", "low", "close")
 
     try:
-        normalized = normalize_ohlcv(df, required_columns=columns, now=now)
+        normalized = normalize_ohlcv(df, required_columns=columns, stock_code=stock_code, now=now)
     except ValueError as exc:
         return IndicatorEvaluation(
             status="degraded",
@@ -262,6 +262,7 @@ def normalize_ohlcv(
     df: Any,
     *,
     required_columns: tuple[str, ...],
+    stock_code: Optional[str] = None,
     now: Optional[datetime] = None,
 ) -> pd.DataFrame:
     if df is None or getattr(df, "empty", True):
@@ -286,7 +287,7 @@ def normalize_ohlcv(
     output = output.dropna(subset=list(required_columns)).copy()
     if output.empty:
         return output
-    output = _drop_partial_today(output, now=now)
+    output = _drop_partial_today(output, stock_code=stock_code, now=now)
     if output.empty:
         return output.reset_index(drop=True)
     output = output.sort_values(by="date", kind="stable", na_position="first").reset_index(drop=True)
@@ -583,9 +584,43 @@ def _naive_candle_timestamp(value: Any) -> pd.Timestamp:
     return stamp.tz_localize(None) if stamp.tzinfo is not None else stamp
 
 
-def _drop_partial_today(df: pd.DataFrame, *, now: Optional[datetime] = None) -> pd.DataFrame:
-    current = now or datetime.now()
-    if df.empty or current.time() >= time(16, 0):
+def _closed_session_rows(df: pd.DataFrame, market: str, current: datetime) -> pd.DataFrame:
+    # Daily labels are trading dates, even when the provider includes an offset.
+    days = df["date"].dt.normalize()
+    today = pd.Timestamp(current.date())
+    observed = days[days <= today]
+    if observed.empty:
+        return df.iloc[:0].copy()
+
+    last = observed.max().date()
+    # The daily fetcher requests up to twice the configured number of calendar days.
+    start = max(observed.min().date(), last - timedelta(days=MAX_REQUESTED_DAYS * 2))
+    sessions = get_trading_dates(market, start, last)
+    if sessions is not None:
+        if len(sessions) and sessions[-1] == today:
+            close = get_trading_session_close(market, today.date())
+            if close is None or current < close:
+                sessions = sessions[:-1]
+        return df.loc[days.isin(sessions)].copy()
+
+    # Without a calendar, keep the existing cutoff in the exchange's timezone.
+    return df.loc[days < today if current.time() < time(16, 0) else days <= today].copy()
+
+
+def _drop_partial_today(
+    df: pd.DataFrame, *, stock_code: Optional[str] = None, now: Optional[datetime] = None,
+) -> pd.DataFrame:
+    if df.empty:
+        return df
+    market = None
+    if stock_code:
+        from data_provider.base import normalize_stock_code
+
+        market = get_market_for_stock(normalize_stock_code(stock_code))
+    current = get_market_now(market, current_time=now)
+    if market:
+        return _closed_session_rows(df, market, current)
+    if current.time() >= time(16, 0):
         return df
     if pd.isna(df["date"].iloc[-1]):
         df = df.iloc[:-1]

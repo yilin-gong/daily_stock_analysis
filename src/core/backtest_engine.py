@@ -13,7 +13,7 @@ import math
 import re
 from typing import Any, Dict, Iterable, List, Optional, Protocol, Sequence
 
-from src.core.backtest_sample_risk import summarize_sample_risk
+from src.core.backtest_sample_risk import summarize_active_long_cohorts, summarize_sample_risk
 
 
 OVERALL_SENTINEL_CODE = "__overall__"
@@ -442,10 +442,8 @@ class BacktestEngine:
 
         advice_breakdown = cls._compute_advice_breakdown(completed)
         diagnostics = cls._compute_diagnostics(results_list)
-        diagnostics["sample_risk"] = summarize_sample_risk(
-            (getattr(row, "analysis_date", None), getattr(row, "analysis_history_id", None), row.simulated_return_pct)
-            for row in verified_simulations
-        )
+        diagnostics["sample_risk"] = cls.compute_sample_risk(results_list)
+        diagnostics["active_long_cohort"] = cls.compute_active_long_cohort(results_list)
 
         return {
             "scope": scope,
@@ -472,6 +470,49 @@ class BacktestEngine:
             "advice_breakdown": advice_breakdown,
             "diagnostics": diagnostics,
         }
+
+    @classmethod
+    def compute_sample_risk(cls, results: Iterable[BacktestResultLike]) -> dict:
+        """Derive per-report risk without recalculating the archived performance metrics."""
+        return summarize_sample_risk(
+            (getattr(row, "analysis_date", None), getattr(row, "analysis_history_id", None), row.simulated_return_pct)
+            for row in results
+            if cls.has_completed_price_result(row) and not cls.has_invalid_saved_target_prices(row)
+        )
+
+    @classmethod
+    def compute_active_long_cohort(cls, results: Iterable[BacktestResultLike]) -> dict:
+        """Build the separate buy/add cohort comparison from saved outcomes."""
+        return summarize_active_long_cohorts(cls._active_long_samples(results))
+
+    @classmethod
+    def _active_long_samples(cls, results: Iterable[BacktestResultLike]):
+        from data_provider.base import normalize_stock_code
+        from src.services.stock_code_utils import _build_market_code_variants, _normalize_code_and_exchange
+
+        for row in results:
+            day = getattr(row, "analysis_date", None)
+            code = getattr(row, "code", None)
+            history_id = getattr(row, "analysis_history_id", None)
+            if type(day) is not date or type(history_id) is not int or history_id < 1 or not isinstance(code, str):
+                continue
+            symbol = normalize_stock_code(code).upper()
+            if not symbol:
+                continue
+            if len(symbol) == 6 and symbol.isdigit():
+                _, exchange = _normalize_code_and_exchange(code)
+                # A Shanghai index can have the same digits as a Shenzhen stock.
+                symbol = _build_market_code_variants(code, symbol, exchange)[0]
+            # Incomplete archived rows may only have the saved advice text.
+            advice = getattr(row, "operation_advice", None)
+            position = getattr(row, "position_recommendation", None) or cls.infer_position_recommendation(advice)
+            direction = getattr(row, "direction_expected", None) or cls.infer_direction_expected(advice)
+            if position != "long" or direction != "up":
+                continue
+            if cls.has_completed_price_result(row) and not cls.has_invalid_saved_target_prices(row):
+                yield day, history_id, symbol, cls._finite_optional_float(row.simulated_return_pct), cls._finite_optional_float(row.stock_return_pct)
+            else:
+                yield day, history_id, symbol, None, None
 
     @staticmethod
     def _normalize_text(value: Optional[str]) -> str:

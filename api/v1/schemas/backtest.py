@@ -4,9 +4,10 @@
 from __future__ import annotations
 
 from datetime import date
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Literal, Optional
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
+from typing_extensions import TypedDict
 
 from api.v1.schemas.market_phase import MarketPhaseSummary
 from src.schemas.decision_action import DecisionAction
@@ -87,6 +88,38 @@ class BacktestResultsResponse(BaseModel):
     items: List[BacktestResultItem] = Field(default_factory=list)
 
 
+class ActiveLongCohortPoint(BaseModel):
+    analysis_date: date
+    member_count: int
+    strategy_return_pct: float
+    hold_return_pct: float
+    strategy_index: Optional[float]
+    hold_index: Optional[float]
+
+
+class ActiveLongCohortComparison(BaseModel):
+    status: Literal["available", "empty"]
+    cohort_count: int
+    member_count: int
+    skipped_cohort_count: int
+    strategy_return_pct: Optional[float]
+    hold_return_pct: Optional[float]
+    max_drawdown_pct: Optional[float]
+    sharpe_per_cohort: Optional[float]
+    points: List[ActiveLongCohortPoint]
+
+
+class ActiveLongCohortUnavailable(BaseModel):
+    status: Literal["unavailable"]
+    reason: Literal["narrower_range_required"]
+
+
+class PerformanceDiagnostics(TypedDict, total=False):
+    __pydantic_config__ = ConfigDict(extra="allow")
+
+    active_long_cohort: ActiveLongCohortComparison | ActiveLongCohortUnavailable
+
+
 class PerformanceMetrics(BaseModel):
     scope: str
     code: Optional[str] = None
@@ -115,4 +148,4 @@ class PerformanceMetrics(BaseModel):
     avg_days_to_first_hit: Optional[float] = None
 
     advice_breakdown: Dict[str, Any] = Field(default_factory=dict)
-    diagnostics: Dict[str, Any] = Field(default_factory=dict)
+    diagnostics: PerformanceDiagnostics = Field(default_factory=dict)

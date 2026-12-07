@@ -10,21 +10,21 @@ from datetime import date, datetime, timedelta
 from math import isclose
 from typing import Any, Dict, Iterator, List, Optional, Tuple
 
-from sqlalchemy import and_, select
+from sqlalchemy import and_, case, or_, select
 from sqlalchemy.orm import Session
 
 from data_provider.base import canonical_stock_code, normalize_stock_code
 from src.config import get_config
 from src.core.backtest_engine import DEFAULT_BACKTEST_ENGINE_VERSION, OVERALL_SENTINEL_CODE, BacktestEngine, EvaluationConfig
-from src.core.backtest_sample_risk import summarize_sample_risk
 from src.core.trading_calendar import get_market_now, get_trading_session_close
 from src.market_phase_summary import (
     extract_market_phase_summary,
     normalize_analysis_phase_bucket,
 )
-from src.repositories.backtest_repo import BacktestRepository
+from src.repositories.backtest_repo import MARKET_REVIEW_REPORT_TYPE, BacktestRepository
 from src.repositories.stock_repo import StockRepository
 from src.schemas.decision_action import build_action_fields
+from src.services.backtest_outcome_scope import BacktestOutcomeScope, ClosedOutcomeWindows
 from src.services.decision_signal_us_prices import UsSignalOutcomePrices
 from src.services.stock_code_utils import (
     normalize_code as normalize_backtest_code,
@@ -48,6 +48,7 @@ _PHASE_RESULTS_LIMIT_MESSAGE = (
     "Phase-filtered results match too many rows; "
     "narrow the analysis date range, stock code, or evaluation window."
 )
+_BACKTEST_OUTCOME_LIMIT = 100
 
 
 def _selected_version(config, requested: Optional[str] = None) -> str:
@@ -331,6 +332,9 @@ class BacktestService:
                 engine_version=str(engine_version),
             )
 
+        newly_completed = tuple(
+            row.analysis_history_id for row in results_to_save if row.eval_status == "completed"
+        )[:_BACKTEST_OUTCOME_LIMIT]
         saved = self.repo.save_results_batch(results_to_save, replace_existing=force, after_save=update_summaries)
 
         has_matching_analysis = False
@@ -379,6 +383,13 @@ class BacktestService:
             aligned_existing_result_dates=aligned_existing_result_dates,
         )
 
+        self._advance_completed_outcomes(
+            code=query_code, as_of=request_time, min_age_days=min_age_days, include_recent_us=default_age,
+            engine_version=str(engine_version), eval_window_days=eval_window_days, limit=min(limit_int, _BACKTEST_OUTCOME_LIMIT),
+            analysis_date_from=analysis_date_from, analysis_date_to=analysis_date_to,
+            newly_completed=newly_completed,
+        )
+
         return {
             "processed": processed,
             "saved": saved,
@@ -391,6 +402,101 @@ class BacktestService:
             "message": diagnostics.get("message"),
             "diagnostics": diagnostics,
         }
+
+    def _advance_completed_outcomes(
+        self, *, code: Optional[str], as_of: datetime, min_age_days: int, include_recent_us: bool,
+        engine_version: str, eval_window_days: int, limit: int,
+        analysis_date_from: Optional[date], analysis_date_to: Optional[date],
+        newly_completed: tuple[int, ...],
+    ) -> None:
+        if limit <= 0:
+            return
+        try:
+            scopes = self._completed_outcome_scopes(
+                code=code, as_of=as_of, min_age_days=min_age_days, include_recent_us=include_recent_us,
+                engine_version=engine_version, eval_window_days=eval_window_days,
+                analysis_date_from=analysis_date_from, analysis_date_to=analysis_date_to,
+                newly_completed=newly_completed,
+            )
+        except Exception:
+            logger.warning("Could not select completed backtest reports for outcome evaluation", exc_info=True)
+            return
+        if not scopes:
+            return
+
+        # The main replay may have filled verified local history before committing.
+        # Freeze its post-commit visibility separately from the request's report cutoff.
+        windows = ClosedOutcomeWindows(self.stock_repo, as_of=datetime.now().astimezone())
+        try:
+            from src.services.decision_signal_outcome_service import DecisionSignalOutcomeService
+
+            completed, skipped = DecisionSignalOutcomeService(db_manager=self.db).run_backtest_outcomes(
+                scopes, windows, limit=limit,
+            )
+            logger.info("Backtest decision outcomes: reports=%s completed=%s skipped=%s", len(scopes), completed, skipped)
+        except Exception:
+            logger.warning("Decision outcome evaluation deferred after backtest", exc_info=True)
+        try:
+            from src.services.skill_opinion_outcome_service import SkillOpinionOutcomeService
+
+            stats = SkillOpinionOutcomeService(db_manager=self.db).run_outcomes(
+                backtest_scopes=scopes, backtest_windows=windows, limit=limit,
+            )
+            logger.info("Backtest skill outcomes: reports=%s created=%s updated=%s skipped=%s failed=%s",
+                        len(scopes), stats["created"], stats["updated"], stats["skipped"], stats["failed"])
+        except Exception:
+            logger.warning("Skill outcome evaluation deferred after backtest", exc_info=True)
+
+    def _completed_outcome_scopes(
+        self, *, code: Optional[str], as_of: datetime, min_age_days: int, include_recent_us: bool,
+        engine_version: str, eval_window_days: int, analysis_date_from: Optional[date], analysis_date_to: Optional[date],
+        newly_completed: tuple[int, ...] = (),
+    ) -> dict[int, BacktestOutcomeScope]:
+        from src.services.decision_signal_outcome_service import has_pending_backtest_signal_outcomes
+        from src.services.skill_opinion_outcome_service import has_pending_backtest_skill_outcomes
+
+        cutoff = as_of - timedelta(days=min_age_days)
+        requested = resolve_daily_stock_identity(code) if code else None
+        if code and requested is None:
+            return {}
+        accept_recent_us = include_recent_us and (requested is None or requested.market == "us")
+        conditions = [
+            AnalysisHistory.created_at <= (as_of if accept_recent_us else cutoff),
+            or_(AnalysisHistory.report_type.is_(None), AnalysisHistory.report_type != MARKET_REVIEW_REPORT_TYPE),
+            BacktestResult.eval_status == "completed",
+            BacktestResult.engine_version == engine_version,
+            BacktestResult.eval_window_days == eval_window_days,
+            or_(has_pending_backtest_signal_outcomes(), has_pending_backtest_skill_outcomes()),
+        ]
+        if requested is not None:
+            conditions.extend(self.repo._build_code_conditions(AnalysisHistory.code, requested.normalized_code))
+        if analysis_date_from is not None:
+            conditions.append(BacktestResult.analysis_date >= analysis_date_from)
+        if analysis_date_to is not None:
+            conditions.append(BacktestResult.analysis_date <= analysis_date_to)
+        priority = case((AnalysisHistory.id.in_(newly_completed), 0), else_=1)
+        query = select(AnalysisHistory.id, AnalysisHistory.code, AnalysisHistory.created_at, AnalysisHistory.context_snapshot).join(
+            BacktestResult, BacktestResult.analysis_history_id == AnalysisHistory.id,
+        ).where(*conditions).order_by(priority, BacktestResult.analysis_date, AnalysisHistory.id).limit(_BACKTEST_OUTCOME_LIMIT)
+        with self.db.get_session() as session:
+            rows = session.execute(query).all()
+
+        result = {}
+        for row in rows:
+            day = self._resolve_analysis_date(row)
+            if (day is None or (analysis_date_from is not None and day < analysis_date_from)
+                    or (analysis_date_to is not None and day > analysis_date_to)):
+                continue
+            scope = resolve_stock_daily_start(stock_code=row.code, context_snapshot=row.context_snapshot, analysis_date=day)
+            identity, anchor = scope.identity, scope.expected_start_date
+            if identity is None or anchor is None or (row.created_at > cutoff and identity.market != "us"):
+                continue
+            if requested is not None and (identity.market, identity.normalized_code) != (
+                requested.market, requested.normalized_code,
+            ):
+                continue
+            result[row.id] = BacktestOutcomeScope(identity, day, anchor)
+        return result
 
     def _iter_run_candidates(
         self,
@@ -778,17 +884,25 @@ class BacktestService:
         if summary is None:
             return None
         result = self._summary_to_dict(summary)
-        if "sample_risk" not in result["diagnostics"]:
+        diagnostics = result["diagnostics"]
+        needs_sample = "sample_risk" not in diagnostics
+        needs_cohort = "active_long_cohort" not in diagnostics
+        if needs_sample or needs_cohort:
+            # A saved summary can contain metrics that its older detail rows no longer support.
+            # Derive only missing diagnostics from the matching engine/window and identity.
             rows = self.repo.list_results(
                 code=code if scope == "stock" else None, eval_window_days=summary.eval_window_days,
-                engine_version=summary.engine_version, **identity_kwargs,
+                engine_version=summary.engine_version, limit=None if needs_sample else self.MAX_DYNAMIC_SUMMARY_ROWS + 1,
+                **identity_kwargs,
             )
-            if rows:
-                return self._build_dynamic_summary(
-                    rows=rows, scope=scope, code=lookup_code,
-                    eval_window_days=summary.eval_window_days, engine_version=summary.engine_version,
+            if needs_sample:
+                diagnostics["sample_risk"] = BacktestEngine.compute_sample_risk(rows)
+            if needs_cohort:
+                diagnostics["active_long_cohort"] = (
+                    BacktestEngine.compute_active_long_cohort(rows)
+                    if len(rows) <= self.MAX_DYNAMIC_SUMMARY_ROWS
+                    else {"status": "unavailable", "reason": "narrower_range_required"}
                 )
-            result["diagnostics"]["sample_risk"] = summarize_sample_risk([])
         return result
 
     def get_global_summary(self, *, eval_window_days: Optional[int] = None) -> Optional[Dict[str, Any]]:

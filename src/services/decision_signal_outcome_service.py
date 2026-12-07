@@ -12,6 +12,8 @@ import os
 import re
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
+from sqlalchemy import case, func, or_, select
+
 from src.core.backtest_engine import BacktestEngine, EvaluationConfig
 from src.core.trading_calendar import get_trading_dates
 from src.repositories.decision_signal_outcome_repo import (
@@ -21,6 +23,7 @@ from src.repositories.decision_signal_outcome_repo import (
 from src.repositories.decision_signal_repo import DecisionSignalRepository
 from src.repositories.stock_repo import StockRepository
 from src.schemas.decision_profile import VALID_DECISION_PROFILES
+from src.services.backtest_outcome_scope import BacktestOutcomeScope, ClosedOutcomeWindows
 from src.services.decision_signal_data_quality import normalize_decision_signal_data_quality
 from src.services.decision_signal_service import (
     HORIZONS,
@@ -31,8 +34,9 @@ from src.services.decision_signal_service import (
 )
 from src.services.decision_signal_us_prices import UsSignalOutcomePrices
 from src.services.stock_code_utils import normalize_code
-from src.services.stock_daily_window_resolver import us_daily_price_window_reason
+from src.services.stock_daily_window_resolver import StockDailyWindow, us_daily_price_window_reason
 from src.storage import (
+    AnalysisHistory,
     DatabaseManager,
     DecisionSignalFeedbackRecord,
     DecisionSignalOutcomeRecord,
@@ -95,6 +99,26 @@ PROFILE_CALIBRATION_BREAKDOWN_DIMENSIONS = (
     ),
     ("profile_source", ("profile_source",)),
 )
+
+
+def has_pending_backtest_signal_outcomes():
+    """SQL predicate for completed reports that still have an eligible signal horizon."""
+    signal, outcome = DecisionSignalRecord, DecisionSignalOutcomeRecord
+    horizon = func.nullif(func.trim(signal.horizon), "")
+    terminal = select(func.count(outcome.id)).where(
+        outcome.signal_id == signal.id, outcome.engine_version == DECISION_SIGNAL_OUTCOME_ENGINE_VERSION,
+        outcome.horizon.in_(tuple(SUPPORTED_OUTCOME_HORIZONS)), or_(horizon.is_(None), outcome.horizon == horizon),
+        or_(outcome.eval_status == "completed", (
+            (outcome.eval_status == "unable") & or_(outcome.unable_reason.is_(None),
+                                                   outcome.unable_reason.not_in(RETRYABLE_UNABLE_REASONS))
+        )),
+    ).correlate(signal).scalar_subquery()
+    return select(signal.id).where(
+        signal.source_report_id == AnalysisHistory.id, signal.status.in_(DEFAULT_STATS_STATUSES),
+        signal.action.in_(("buy", "add", "hold", "reduce", "sell", "avoid")),
+        or_(horizon.is_(None), horizon.in_(tuple(SUPPORTED_OUTCOME_HORIZONS))),
+        terminal < case((horizon.is_(None), len(SUPPORTED_OUTCOME_HORIZONS)), else_=1),
+    ).correlate(AnalysisHistory).exists()
 
 
 class DecisionSignalOutcomeService:
@@ -183,7 +207,7 @@ class DecisionSignalOutcomeService:
                     continue
 
                 fields = self._evaluate_signal_horizon(signal, horizon, us_prices=us_prices)
-                row, created = self.repo.upsert_outcome(fields)
+                row, created = self.repo.upsert_outcome(fields, force=force)
                 if created:
                     created_count += 1
                 else:
@@ -198,6 +222,47 @@ class DecisionSignalOutcomeService:
             "skipped": skipped_count,
             "engine_version": DECISION_SIGNAL_OUTCOME_ENGINE_VERSION,
         }
+
+    def run_backtest_outcomes(
+        self, scopes: dict[int, BacktestOutcomeScope], windows: ClosedOutcomeWindows, *, limit: int,
+    ) -> tuple[int, int]:
+        """Complete due decision outcomes linked to the committed report cohort."""
+        signals = self.repo.list_candidate_signals(
+            source_report_ids=tuple(scopes), statuses=list(DEFAULT_STATS_STATUSES), limit=500,
+        )
+        existing = {
+            (row.signal_id, row.horizon): row for row in self.repo.list_outcomes_for_signals(
+                signal_ids=[signal.id for signal in signals], engine_version=DECISION_SIGNAL_OUTCOME_ENGINE_VERSION,
+            )
+        }
+        completed = skipped = 0
+        for signal in signals:
+            scope = scopes.get(signal.source_report_id)
+            anchor = self._anchor_date(signal)
+            if (scope is None or not scope.matches(signal.stock_code, signal.market)
+                    or anchor not in (scope.analysis_date, scope.anchor_date) or anchor is None
+                    or self._direction_for_action(signal.action) is None):
+                skipped += 1
+                continue
+            for horizon in self._horizons_for_signal(signal, None):
+                if completed >= limit:
+                    return completed, skipped
+                row = existing.get((signal.id, horizon))
+                days = SUPPORTED_OUTCOME_HORIZONS.get(horizon)
+                if days is None or (row is not None and not self._should_recompute_outcome(row)):
+                    skipped += 1
+                    continue
+                window = windows.get(scope.identity, anchor, days)
+                if window is None:
+                    skipped += 1
+                    continue
+                fields = self._evaluate_signal_horizon(signal, horizon, local_window=window)
+                if fields["eval_status"] != "completed":
+                    skipped += 1
+                    continue
+                self.repo.upsert_outcome(fields, force=False)
+                completed += 1
+        return completed, skipped
 
     def _list_actionable_candidate_signals(
         self,
@@ -570,6 +635,7 @@ class DecisionSignalOutcomeService:
 
     def _evaluate_signal_horizon(
         self, signal: DecisionSignalRecord, horizon: str, *, us_prices: Optional[UsSignalOutcomePrices] = None,
+        local_window: Optional[StockDailyWindow] = None,
     ) -> Dict[str, Any]:
         base = self._snapshot_fields(signal, horizon)
         direction = self._direction_for_action(signal.action)
@@ -596,7 +662,10 @@ class DecisionSignalOutcomeService:
                     eval_window_days=eval_days,
                 )
 
-        if us_prices is not None and expected_dates:
+        if local_window is not None:
+            start_price = local_window.start_bar.close
+            forward_bars = local_window.forward_bars
+        elif us_prices is not None and expected_dates:
             local_bars = self.stock_repo.get_daily_on_dates(code=signal.stock_code, dates=expected_dates)
             start_bar = local_bars.get(anchor_date)
             start_price = getattr(start_bar, "close", None)

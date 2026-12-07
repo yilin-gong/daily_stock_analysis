@@ -1729,9 +1729,14 @@ FastAPI 提供 RESTful API 服务，支持配置管理和触发分析。
 - 💬 **问股主讨论对象** - 服务端接受明确代码或索引中唯一名称后保存对象；普通追问、刷新、重开和切回会话从服务端恢复。明确切股才更新主对象，比较只扩大本轮范围，首次比较不任选一只；报告跳转只是提示，不自行建立已确认状态。模型失败或停止不撤销已接受的对象。
 - 🧠 **会话级 Skill 选择** - 问股会话会持久化当前 Skill 选择；刷新或切换会话时恢复各自选择，新会话继续使用服务器默认 Skill
 - 📈 **回测验证** - 评估历史分析准确率，查询方向胜率与模拟收益
+- **快捷查股** - 按 `Ctrl+K` 或 `⌘K` 按股票代码或名称查找，并打开该标的最近一份已保存的报告。
 - 🔗 **API 文档** - 访问 `/docs` 查看 Swagger UI
 
 美股回测使用已保存的个股分析报告。选择一个标的并运行次日验证，会按该报告的起始交易日和后续一个已收盘交易日评估，保留已有的已完成结果。常规回测也可以指定交易日数。窗口尚未收盘、日线不足和交易日依据缺失会分别显示，阶段筛选用于查看结果。
+
+回测完成后，服务会用已保存的收盘日线，在本次标的、日期、引擎和评估窗口范围内补评关联报告的决策信号和策略观点。每批评估有上限，未得到完整日线的窗口可在后续回测中补评。独立信号可在信号页面手动复盘。
+
+回测页的「同日多头等权回测」根据当前标的、阶段和日期筛选读取同一引擎与评估窗口的历史结果。每个分析日只取同一标的首条已保存的买入或加仓建议，各标的等权。只有模拟退出与持有至窗口结束的收益均齐全时才纳入该组，观望、持有建议和现金样本不进入等权组。两条样本指数从 100 起算，前向窗口可能重叠，因此指数独立于账户的每日净值。每组夏普使用零基准且不年化。此比较由表现接口的 `diagnostics.active_long_cohort` 提供，原有单报告指标和历史记录仍可查阅。
 
 持仓集中度按持仓市值计算。行业分类不全时，可查看分类覆盖数和个股排名。个股和行业条形图均以整个组合为 100%，可在同一尺度上比较前六项权重。估值不完整时，页面会标出缺价、历史报价或汇率等已知原因。
 
@@ -2009,7 +2014,7 @@ AGENT_EVENT_ALERT_RULES_JSON=[{"stock_code":"600519","alert_type":"price_cross",
 
 worker 会把 `triggered`、`skipped`、`degraded`、`failed` 写入 `alert_triggers` 作为评估历史；正常未触发不写历史。DB 持久化规则的 `triggered` 历史按 `rule_id + target + data_source + data_timestamp` 对同一数据点做 best-effort 去重，重复命中会复用最早一条触发记录，`data_timestamp` 缺失时不去重。真实触发后会把每个通知渠道的 attempt 写入 `alert_notifications`，并为 Alert API 创建的持久化规则写入 `alert_cooldowns` 业务冷却状态；若读取持久化冷却失败，worker 会临时使用进程内 fingerprint 防止 DB 异常期间重复推送。legacy `AGENT_EVENT_ALERT_RULES_JSON` 规则继续使用进程内 fingerprint 抑制，不写持久化冷却；通知基础设施的 `notification_noise.py` 降噪仍独立生效。Web 规则列表使用后端返回的 `cooldown_active` 判断冷却状态，避免浏览器本地时区解析影响展示。
 
-技术指标规则只使用日线 close 的边缘触发，partial bar 处理是服务器本地时区 + 16:00 的启发式，不做市场日历精确判定。`watchlist` 每轮刷新 `STOCK_LIST` 后展开，`portfolio_holdings` 从持仓快照的非零持仓按 symbol 去重展开，`portfolio_account` 复用持仓风险服务做账户级聚合评估。`market` 规则的 target 仅支持 `cn|hk|us|jp|kr`，使用结构化 `MarketLightSnapshot`；`trade_date` 来自当次 market overview，`data_quality=unavailable` 会跳过触发，非交易日会被交易日 gate 跳过，`market_light_score_drop` 只比较跨交易日 score。WebUI 的“告警”页面可以管理持久化规则、执行一次性 dry-run 测试，并查看触发历史、通知尝试结果和只读冷却状态；批量规则的列表冷却状态是父规则摘要，子目标冷却以触发历史为准。详细边界见 [实时告警中心](alerts.md)。
+技术指标规则使用已收盘日线的收盘价判断是否穿越阈值。美股按纽约交易日历确认收盘，涵盖提前收市和节假日。`watchlist` 每轮刷新 `STOCK_LIST` 后展开，`portfolio_holdings` 从持仓快照的非零持仓按 symbol 去重展开，`portfolio_account` 复用持仓风险服务做账户级聚合评估。`market` 规则的 target 仅支持 `cn|hk|us|jp|kr`，使用结构化 `MarketLightSnapshot`；`trade_date` 来自当次 market overview，`data_quality=unavailable` 会跳过触发，非交易日会被交易日 gate 跳过，`market_light_score_drop` 只比较跨交易日 score。WebUI 的“告警”页面可以管理持久化规则、执行一次性 dry-run 测试，并查看触发历史、通知尝试结果和只读冷却状态；批量规则的列表冷却状态是父规则摘要，子目标冷却以触发历史为准。详细边界见 [实时告警中心](alerts.md)。
 
 ## 持仓管理说明
 

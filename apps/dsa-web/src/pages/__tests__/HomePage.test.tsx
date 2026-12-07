@@ -1,5 +1,5 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { MemoryRouter, useLocation, type NavigateOptions, type To } from 'react-router-dom';
+import { Link, MemoryRouter, useLocation, type NavigateOptions, type To } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { analysisApi, DuplicateTaskError } from '../../api/analysis';
 import { agentApi } from '../../api/agent';
@@ -554,6 +554,55 @@ describe('HomePage', () => {
     expect(heading).toHaveFocus();
     expect(screen.getByTestId('home-test-location')).toBeEmptyDOMElement();
     expect(screen.queryByRole('region', { name: '分析报告' })).not.toBeInTheDocument();
+  });
+
+  it('resolves a stock URL to the latest saved report independently of dashboard date filters', async () => {
+    vi.mocked(historyApi.getList).mockImplementation(async (parameters) => ({
+      total: parameters?.stockCode === 'NVDA' ? 1 : 0, page: 1, limit: 1,
+      items: parameters?.stockCode === 'NVDA' ? [{ ...historyItem, id: 81, stockCode: 'NVDA' }] : [],
+    }));
+    vi.mocked(historyApi.getDetail).mockResolvedValue({ ...historyReport, meta: { ...historyReport.meta, id: 81, stockCode: 'NVDA', stockName: 'NVIDIA' } });
+    render(<MemoryRouter initialEntries={['/?stock=nvda&source=kept']}><HomePage /><HomeLocation /></MemoryRouter>);
+
+    const report = await screen.findByRole('region', { name: '分析报告' }, { timeout: 3_000 });
+    expect(await within(report).findByText('趋势维持强势', {}, { timeout: 3_000 })).toBeVisible();
+    expect(historyApi.getList).toHaveBeenCalledWith({ stockCode: 'NVDA', limit: 1 }, { signal: expect.any(AbortSignal) });
+    expect(historyApi.getDetail).toHaveBeenCalledWith(81);
+    expect(screen.getByTestId('home-test-location')).toHaveTextContent('?source=kept&report=81');
+    fireEvent.click(within(report).getByRole('button', { name: '返回看板' }));
+    expect(screen.getByTestId('home-test-location')).toHaveTextContent('?source=kept');
+    expect(analysisApi.analyzeAsync).not.toHaveBeenCalled();
+  });
+
+  it('keeps an explicit report ID authoritative over a stock URL', async () => {
+    vi.mocked(historyApi.getList).mockResolvedValue({ total: 0, page: 1, limit: 20, items: [] });
+    vi.mocked(historyApi.getDetail).mockResolvedValue(historyReport);
+    render(<MemoryRouter initialEntries={['/?stock=NVDA&report=1']}><HomePage /><HomeLocation /></MemoryRouter>);
+
+    const report = await screen.findByRole('region', { name: '分析报告' }, { timeout: 3_000 });
+    expect(await within(report).findByText('趋势维持强势', {}, { timeout: 3_000 })).toBeVisible();
+    expect(historyApi.getDetail).toHaveBeenCalledWith(1);
+    expect(vi.mocked(historyApi.getList).mock.calls.some(([parameters]) => parameters?.stockCode === 'NVDA')).toBe(false);
+    fireEvent.click(within(report).getByRole('button', { name: '返回看板' }));
+    expect(screen.getByTestId('home-test-location')).toBeEmptyDOMElement();
+  });
+
+  it('cancels an obsolete stock lookup and keeps an empty result read-only', async () => {
+    let resolveFirst: (value: Awaited<ReturnType<typeof historyApi.getList>>) => void = () => {};
+    const empty = { total: 0, page: 1, limit: 1, items: [] };
+    vi.mocked(historyApi.getList).mockImplementation(async (parameters) => parameters?.stockCode === 'NVDA'
+      ? new Promise((resolve) => { resolveFirst = resolve; }) : empty);
+    render(<MemoryRouter initialEntries={['/?stock=NVDA']}><HomePage /><Link to="/?stock=MSFT">查找 MSFT</Link></MemoryRouter>);
+
+    await screen.findByText(/正在查找 NVDA 的已保存报告/, {}, { timeout: 3_000 });
+    const firstSignal = vi.mocked(historyApi.getList).mock.calls.find(([parameters]) => parameters?.stockCode === 'NVDA')?.[1]?.signal;
+    fireEvent.click(screen.getByRole('link', { name: '查找 MSFT' }));
+    expect(await screen.findByText(/MSFT 暂无已保存报告/, {}, { timeout: 3_000 })).toBeVisible();
+    expect(firstSignal?.aborted).toBe(true);
+    await act(async () => resolveFirst({ ...empty, total: 1, items: [{ ...historyItem, id: 81, stockCode: 'NVDA' }] }));
+    expect(screen.getByRole('combobox', { name: '股票代码或名称' })).toHaveValue('MSFT');
+    expect(historyApi.getDetail).not.toHaveBeenCalled();
+    expect(analysisApi.analyzeAsync).not.toHaveBeenCalled();
   });
 
   it('returns to the overview after selecting an older report from the history trend', async () => {
@@ -1386,7 +1435,7 @@ describe('HomePage', () => {
       </MemoryRouter>,
     );
 
-    expect(await screen.findByRole('button', { name: '打开 AAPL 最新分析详情' })).toBeInTheDocument();
+    expect(await screen.findByRole('button', { name: '打开 AAPL 最新分析详情' }, { timeout: 3_000 })).toBeInTheDocument();
 
     const taskStreamOptions = vi.mocked(useTaskStream).mock.calls.at(-1)?.[0];
     act(() => {
@@ -1949,14 +1998,14 @@ describe('HomePage', () => {
       </MemoryRouter>,
     );
 
-    expect(await screen.findByRole('button', { name: 'AAPL 的最新分析详情暂时无法确认，请稍后重试' })).toBeInTheDocument();
+    expect(await screen.findByRole('button', { name: 'AAPL 的最新分析详情暂时无法确认，请稍后重试' }, { timeout: 3_000 })).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: '刷新自选股列表' }));
 
-    await waitFor(() => expect(aaplLookupCount).toBe(2));
+    await waitFor(() => expect(aaplLookupCount).toBe(2), { timeout: 3_000 });
     expect(await screen.findByRole('button', {
       name: 'AAPL 的最新分析详情暂时无法确认，请稍后重试',
-    })).toBeInTheDocument();
+    }, { timeout: 3_000 })).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: '打开 AAPL 最新分析详情' })).not.toBeInTheDocument();
   });
 

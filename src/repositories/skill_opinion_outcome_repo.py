@@ -60,6 +60,7 @@ class SkillOpinionOutcomeRepository:
         limit: int,
         sample_id: Optional[int] = None,
         analysis_history_id: Optional[int] = None,
+        analysis_history_ids: Optional[Tuple[int, ...]] = None,
         skill_id: Optional[str] = None,
         stock_code: Optional[str] = None,
     ) -> List[SkillOpinionOutcomeCandidate]:
@@ -86,6 +87,8 @@ class SkillOpinionOutcomeRepository:
                     conditions.append(
                         SkillOpinionSampleRecord.analysis_history_id == analysis_history_id
                     )
+                if analysis_history_ids is not None:
+                    conditions.append(SkillOpinionSampleRecord.analysis_history_id.in_(analysis_history_ids))
                 if skill_id is not None:
                     conditions.append(SkillOpinionSampleRecord.skill_id == skill_id)
                 if stock_code is not None:

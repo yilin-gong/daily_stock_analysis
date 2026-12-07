@@ -2858,18 +2858,50 @@ class BacktestServiceTestCase(unittest.TestCase):
         self.assertEqual(summary["scope"], "overall")
         self.assertEqual(summary["win_count"], 1)
 
-    def test_legacy_summary_returns_same_sample_risk_without_rerunning_reports(self) -> None:
+    def test_legacy_summary_hydrates_diagnostics_without_replacing_saved_metrics(self) -> None:
         service = BacktestService(self.db)
         service.run_backtest(code="600519", force=False, eval_window_days=3, min_age_days=0, limit=10)
         original = service.get_summary(scope="stock", code="600519", eval_window_days=3)
         risk = original["diagnostics"]["sample_risk"]
         self.assertEqual(risk["sample_count"], 1)
         with self.db.get_session() as session:
-            session.query(BacktestSummary).update({"diagnostics_json": "{}"})
+            session.query(BacktestSummary).filter_by(scope="stock", code="600519").update({
+                "diagnostics_json": '{"stored_note":"historical"}', "win_rate_pct": 11,
+            })
             session.commit()
         legacy = service.get_summary(scope="stock", code="600519", eval_window_days=3)
         self.assertEqual(legacy["diagnostics"]["sample_risk"], risk)
-        self.assertEqual(legacy["win_count"], original["win_count"])
+        self.assertEqual(legacy["diagnostics"]["active_long_cohort"], original["diagnostics"]["active_long_cohort"])
+        self.assertEqual(legacy["diagnostics"]["stored_note"], "historical")
+        self.assertEqual(legacy["win_rate_pct"], 11)
+        self.assertEqual(legacy["computed_at"], original["computed_at"])
+        with self.db.get_session() as session:
+            stock = session.query(BacktestSummary).filter_by(scope="stock", code="600519").one()
+            self.assertEqual(json.loads(stock.diagnostics_json), {"stored_note": "historical"})
+
+    def test_cohort_comparison_hydrates_a_v3_summary_without_changing_saved_metrics(self) -> None:
+        from api.v1.schemas.backtest import PerformanceMetrics
+
+        service = BacktestService(self.db)
+        service.run_backtest(code="600519", eval_window_days=3, min_age_days=0)
+        params = dict(scope="stock", code="600519", eval_window_days=3, engine_version=DEFAULT_BACKTEST_ENGINE_VERSION)
+        original = service.get_summary(**params)
+        cohort = original["diagnostics"]["active_long_cohort"]
+        self.assertEqual(cohort["cohort_count"], 1)
+        old_diagnostics = {"sample_risk": original["diagnostics"]["sample_risk"], "existing": "preserved"}
+        with self.db.get_session() as session:
+            session.query(BacktestSummary).filter_by(scope="stock", code="600519").update({
+                "diagnostics_json": json.dumps(old_diagnostics), "win_count": 0,
+            })
+            session.commit()
+        result = service.get_summary(**params)
+        self.assertEqual(result["win_count"], 0)
+        self.assertEqual(result["computed_at"], original["computed_at"])
+        serialized = PerformanceMetrics.model_validate(result).model_dump(mode="json")["diagnostics"]
+        self.assertEqual(serialized, {**old_diagnostics, "active_long_cohort": cohort})
+        with self.db.get_session() as session:
+            stock = session.query(BacktestSummary).filter_by(scope="stock", code="600519").one()
+            self.assertEqual(json.loads(stock.diagnostics_json), old_diagnostics)
 
     def test_agent_learning_summary_helpers_keep_skill_rollups_neutral_until_supported(self) -> None:
         service = BacktestService(self.db)

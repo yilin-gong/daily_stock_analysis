@@ -93,6 +93,27 @@ export interface BacktestResultsResponse {
 
 // ============ Performance Metrics ============
 
+export interface ActiveLongCohortPoint {
+  analysisDate: string;
+  memberCount: number;
+  strategyReturnPct: number;
+  holdReturnPct: number;
+  strategyIndex: number | null;
+  holdIndex: number | null;
+}
+
+export type ActiveLongCohort = {
+  status: 'available' | 'empty';
+  cohortCount: number;
+  memberCount: number;
+  skippedCohortCount: number;
+  strategyReturnPct: number | null;
+  holdReturnPct: number | null;
+  maxDrawdownPct: number | null;
+  sharpePerCohort: number | null;
+  points: ActiveLongCohortPoint[];
+} | { status: 'unavailable'; reason: 'narrower_range_required' };
+
 export interface PerformanceMetrics {
   scope: string;
   code?: string;
@@ -123,5 +144,6 @@ export interface PerformanceMetrics {
   adviceBreakdown: Record<string, unknown>;
   diagnostics: Record<string, unknown> & {
     sampleRisk?: { sampleCount: number; maxDrawdownPct: number | null; sharpePerSample: number | null };
+    activeLongCohort?: ActiveLongCohort;
   };
 }

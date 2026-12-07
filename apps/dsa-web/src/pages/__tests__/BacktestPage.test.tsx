@@ -160,6 +160,41 @@ describe('BacktestPage', () => {
     expect(screen.getByText(/信号持有期可能重叠/)).toBeVisible();
   });
 
+  it('compares paired sample indexes and keeps the selected symbol scope', async () => {
+    const comparison = {
+      status: 'available', cohortCount: 2, memberCount: 3, skippedCohortCount: 1,
+      strategyReturnPct: -7.3, holdReturnPct: 0.7, maxDrawdownPct: 10, sharpePerCohort: -0.38,
+      points: [
+        { analysisDate: '2026-11-25', memberCount: 2, strategyReturnPct: 3, holdReturnPct: 6, strategyIndex: 103, holdIndex: 106 },
+        { analysisDate: '2026-11-27', memberCount: 1, strategyReturnPct: -10, holdReturnPct: -5, strategyIndex: 92.7, holdIndex: 100.7 },
+      ],
+    };
+    mockGetOverallPerformance.mockResolvedValue({ ...basePerformance, diagnostics: { activeLongCohort: comparison } });
+    mockGetStockPerformance.mockResolvedValue({
+      ...basePerformance, code: 'NVDA', scope: 'stock', diagnostics: { activeLongCohort: { ...comparison, status: 'empty', points: [] } },
+    });
+    render(<BacktestPage />);
+
+    const card = within(await screen.findByRole('region', { name: '同日多头等权回测' }));
+    expect(card.getByRole('img')).toBeVisible();
+    expect(card.getByText('-7.30%')).toBeVisible();
+    expect(card.getByText('+0.70%')).toBeVisible();
+    expect(card.getByText(/前向评估窗口可能重叠/)).toBeVisible();
+    expect(card.getByText(/另有 1 个分析日/)).toBeVisible();
+    const dates = card.getByRole('combobox', { name: '查看分析日' });
+    expect(dates).toHaveValue('2026-11-27');
+    fireEvent.change(dates, { target: { value: '2026-11-25' } });
+    expect(card.getByText('模拟退出 +3.00% · 指数 103')).toBeVisible();
+    expect(card.getByText('持有至窗口结束 +6.00% · 指数 106')).toBeVisible();
+
+    fireEvent.change(screen.getByRole('textbox', { name: '股票' }), { target: { value: 'NVDA' } });
+    fireEvent.click(screen.getByRole('button', { name: '应用筛选' }));
+    expect(await screen.findByText('暂无收益配对齐全的买入或加仓样本。')).toBeVisible();
+    const filteredCard = within(screen.getByRole('region', { name: '同日多头等权回测' }));
+    expect(filteredCard.getByText(/NVDA/)).toBeVisible();
+    expect(filteredCard.queryByRole('img')).not.toBeInTheDocument();
+  });
+
   it('loads existing results and retries the summary when the performance endpoint fails', async () => {
     mockGetOverallPerformance.mockRejectedValueOnce(new Error('Summary unavailable'));
 

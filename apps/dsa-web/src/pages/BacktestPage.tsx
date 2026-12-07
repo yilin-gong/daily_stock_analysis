@@ -5,6 +5,7 @@ import { backtestApi } from '../api/backtest';
 import type { ParsedApiError } from '../api/error';
 import { getParsedApiError } from '../api/error';
 import { ApiErrorAlert, Card, Badge, EmptyState, Pagination, StatusDot, Tooltip } from '../components/common';
+import { BacktestCohortComparison } from '../components/backtest/BacktestCohortComparison';
 import { useUiLanguage } from '../contexts/UiLanguageContext';
 import { formatUiText, type UiLanguage } from '../i18n/uiText';
 import {
@@ -342,6 +343,7 @@ const BacktestPage: React.FC = () => {
   ].filter(Boolean).join(' · ');
   const hasAppliedFilters = Object.values(appliedFilters).some(Boolean);
   const invalidDates = inputIssue === 'invalidDate' || inputIssue === 'invalidDateRange';
+  const cohortMetrics = appliedFilters.code ? stockPerf : overallPerf;
 
   const fetchResults = useCallback(async (filters: BacktestFilters, page = 1) => {
     const requestId = ++resultsRequestRef.current;
@@ -670,6 +672,7 @@ const BacktestPage: React.FC = () => {
 
         {/* Right content - Results table */}
         <section className="min-h-0 min-w-0 flex-1 overflow-y-auto">
+          {!isLoadingPerf && cohortMetrics ? <BacktestCohortComparison metrics={cohortMetrics} language={language} /> : null}
           {isLoadingResults ? (
             <div className="flex flex-col items-center justify-center h-64" role="status">
               <div className="backtest-spinner md" />
