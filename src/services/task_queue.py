@@ -136,6 +136,7 @@ class TaskInfo:
     # parser 来源的可选资产类型（``index``/``stock``/``None``）；SSE 与任务列表
     # 从这里透传，不得在消费端重新猜测。
     asset_type: Optional[str] = None
+    market_review_stage: Optional[str] = None
     
     def to_dict(self) -> Dict[str, Any]:
         """Convert task info into an API-friendly dictionary."""
@@ -161,6 +162,8 @@ class TaskInfo:
             payload["region"] = self.region
         if self.asset_type is not None:
             payload["asset_type"] = self.asset_type
+        if self.market_review_stage is not None and self.status == TaskStatus.PROCESSING:
+            payload["market_review_stage"] = self.market_review_stage
         return payload
     
     def copy(self) -> 'TaskInfo':
@@ -191,6 +194,7 @@ class TaskInfo:
             dedupe_key=self.dedupe_key,
             analysis_target=self.analysis_target,
             asset_type=self.asset_type,
+            market_review_stage=self.market_review_stage,
         )
 
 
@@ -724,6 +728,7 @@ class AnalysisTaskQueue:
         message: Optional[str] = None,
         *,
         event_type: str = "task_progress",
+        market_review_stage: Optional[str] = None,
     ) -> Optional[TaskInfo]:
         """
         Update in-flight task progress and broadcast an SSE event.
@@ -743,6 +748,9 @@ class AnalysisTaskQueue:
                 changed = True
             if message is not None and message != task.message:
                 task.message = message
+                changed = True
+            if market_review_stage is not None and market_review_stage != task.market_review_stage:
+                task.market_review_stage = market_review_stage
                 changed = True
 
             if not changed:

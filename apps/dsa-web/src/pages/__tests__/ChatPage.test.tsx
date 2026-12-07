@@ -329,6 +329,56 @@ describe('ChatPage', () => {
     }), expect.any(Object));
   });
 
+  it('uses U.S. stock prompts and a U.S. composer example with LiteLLM in the U.S. deployment', async () => {
+    vi.stubEnv('VITE_DSA_DEFAULT_MARKET', 'us');
+    try {
+      render(<MemoryRouter initialEntries={['/chat']}><ChatPage /></MemoryRouter>);
+
+      const shortcut = await screen.findByRole('button', { name: '苹果（AAPL）有哪些最新消息？' });
+      expect(screen.getByText('输入美股代码或公司名称，例如「分析 AAPL」。')).toBeInTheDocument();
+      expect(screen.getByRole('textbox', { name: '输入股票问题' })).toHaveAttribute('placeholder', expect.stringContaining('AAPL'));
+      expect(screen.queryByRole('button', { name: '用缠论分析茅台' })).not.toBeInTheDocument();
+
+      fireEvent.click(shortcut);
+      expect(mockStartStream).toHaveBeenCalledWith(expect.objectContaining({
+        context: { stock_code: 'AAPL', stock_name: 'Apple' },
+      }), expect.any(Object));
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it('labels only a confirmed Codex invocation count and leaves saved history without it', async () => {
+    mockStoreState.messages = [
+      { id: 'current', role: 'assistant', content: '本轮回答', backend: 'codex_cli', cliInvocationCount: 1 },
+      { id: 'historical', role: 'assistant', content: '历史回答', backend: 'codex_cli' },
+      { id: 'default', role: 'assistant', content: '默认模型回答', backend: 'litellm' },
+    ];
+    render(<MemoryRouter initialEntries={['/chat']}><ChatPage /></MemoryRouter>);
+
+    expect(await screen.findByText('本轮回答')).toBeInTheDocument();
+    expect(screen.getAllByText('1 次 CLI 调用')).toHaveLength(1);
+  });
+
+  it('labels measured LiteLLM stages, model requests, tool use and server time separately', async () => {
+    mockStoreState.messages = [
+      {
+        id: 'current', role: 'assistant', content: '本轮多阶段回答', backend: 'litellm',
+        metrics: { stage_count: 3, model_call_count: 5, tool_call_count: 0, wall_time_ms: 2100 },
+        thinkingSteps: [{ type: 'thinking', message: '正在思考' }],
+      },
+      { id: 'historical', role: 'assistant', content: '历史 LiteLLM 回答', backend: 'litellm' },
+    ];
+    render(<MemoryRouter initialEntries={['/chat']}><ChatPage /></MemoryRouter>);
+
+    expect(await screen.findByText('本轮多阶段回答')).toBeInTheDocument();
+    expect(screen.getAllByText('3 个编排阶段')).toHaveLength(1);
+    expect(screen.getAllByText('5 次模型请求')).toHaveLength(1);
+    expect(screen.getAllByText('0 次工具调用')).toHaveLength(1);
+    expect(screen.getByText('服务端耗时 2.1 秒')).toBeInTheDocument();
+    expect(screen.queryByText(/CLI 调用|0 个工具调用/)).not.toBeInTheDocument();
+  });
+
   it('keeps the existing waiting state for LiteLLM without offering a false stop', async () => {
     mockStoreState.loading = true;
 
@@ -1770,6 +1820,30 @@ describe('ChatPage', () => {
     );
 
     expect(await screen.findByDisplayValue('请深入分析 sh000016')).toBeInTheDocument();
+  });
+
+  it.each(['用户已输入的自定义问题', ''])('preserves a manually edited draft (%s) when the registry settles', async (draft) => {
+    mockStockIndexState.index = [];
+    mockStockIndexState.loading = true;
+    mockStockIndexState.loaded = false;
+    const view = () => (
+      <MemoryRouter initialEntries={['/chat?stock=AAPL&name=Apple&recordId=1']}>
+        <ChatPage />
+      </MemoryRouter>
+    );
+    const { rerender } = render(view());
+    const composer = screen.getByRole('textbox', { name: '输入股票问题' });
+    await waitFor(() => expect(composer).not.toBeDisabled());
+    fireEvent.change(composer, { target: { value: '用户已输入的自定义问题' } });
+    fireEvent.change(composer, { target: { value: draft } });
+
+    mockStockIndexState.index = mockStockIndex;
+    mockStockIndexState.loading = false;
+    mockStockIndexState.loaded = true;
+    rerender(view());
+
+    await waitFor(() => expect(historyApi.getDetail).toHaveBeenCalledWith(1));
+    expect(composer).toHaveValue(draft);
   });
 
   type RegistrySettleRow = [

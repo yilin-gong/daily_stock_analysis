@@ -46,6 +46,7 @@ def _record_to_signal(
         report_language=resolved_report_language,
         sentiment_score=getattr(record, "sentiment_score", None),
         guardrail_reason=extract_decision_guardrail_reason(raw_result),
+        decision_action_source=raw_result.get("decision_action_source"),
     )
 
     try:

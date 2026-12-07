@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { UiLanguageProvider } from '../../contexts/UiLanguageContext';
 import TokenUsagePage from '../TokenUsagePage';
@@ -100,6 +100,28 @@ beforeEach(() => {
 });
 
 describe('TokenUsagePage', () => {
+  it('distinguishes missing receipts and integrity retries without claiming zero token usage', async () => {
+    get.mockResolvedValueOnce({
+      data: {
+        ...dashboardResponse,
+        time_zone: 'America/New_York',
+        missing_receipt_calls: 1,
+        unknown_receipt_calls: 1,
+        integrity_retry_calls: 1,
+        recent_calls: [{
+          ...dashboardResponse.recent_calls[0], prompt_tokens: 0, completion_tokens: 0, total_tokens: 0,
+          receipt_status: 'missing', attempt_kind: 'integrity_retry', backend: 'codex_cli',
+        }],
+      },
+    });
+    renderPage();
+
+    expect(await screen.findByText(/缺少用量回执 1 次 · 旧记录回执不明 1 次 · 完整性重试 1 次/)).toBeInTheDocument();
+    const row = screen.getByRole('row', { name: /Codex CLI · 完整性重试 · 缺少用量回执/ });
+    expect(within(row).getAllByText('—')).toHaveLength(3);
+    expect(screen.getByText(/统计时区 America\/New_York/)).toBeInTheDocument();
+  });
+
   it('renders token summary, model breakdowns, and recent calls from the dashboard API shape', async () => {
     renderPage();
 

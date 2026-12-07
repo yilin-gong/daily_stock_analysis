@@ -19,15 +19,28 @@ export interface BacktestRunRequest {
   limit?: number;
 }
 
+export type BacktestRunEmptyReason =
+  | 'no_new_results'
+  | 'no_matching_analysis'
+  | 'waiting_for_trading_days'
+  | 'insufficient_daily_data'
+  | 'unusable_anchor_or_calendar'
+  | 'evaluation_error';
+
 export interface BacktestRunResponse {
   processed: number;
   saved: number;
   completed: number;
   insufficient: number;
+  waitingForTradingDays?: number;
+  unusableAnchorOrCalendar?: number;
   errors: number;
   appliedEvalWindowDays?: number;
   message?: string | null;
-  diagnostics?: Record<string, unknown>;
+  diagnostics?: {
+    emptyReason?: BacktestRunEmptyReason;
+    reasonCounts?: Record<string, number>;
+  } & Record<string, unknown>;
 }
 
 // ============ Result Item ============
@@ -108,5 +121,7 @@ export interface PerformanceMetrics {
   avgDaysToFirstHit?: number;
 
   adviceBreakdown: Record<string, unknown>;
-  diagnostics: Record<string, unknown>;
+  diagnostics: Record<string, unknown> & {
+    sampleRisk?: { sampleCount: number; maxDrawdownPct: number | null; sharpePerSample: number | null };
+  };
 }

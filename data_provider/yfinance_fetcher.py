@@ -16,8 +16,9 @@ YfinanceFetcher - 兜底数据源 (Priority 4)
 
 import csv
 import logging
-from datetime import datetime
+from datetime import date, datetime, timedelta
 from io import StringIO
+from math import isfinite
 from typing import Optional, List, Dict, Any
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
@@ -35,6 +36,7 @@ from .base import BaseFetcher, DataFetchError, STANDARD_COLUMNS, _is_hk_market, 
 from .realtime_types import UnifiedRealtimeQuote, RealtimeSource
 from .us_index_mapping import get_us_index_yf_symbol, is_us_stock_code
 from .yfinance_fundamental_adapter import _safe_float
+from src.core.trading_calendar import resolve_historical_daily_bar_date
 from src.services.market_symbol_utils import get_suffix_market, is_suffix_market_symbol
 
 # 可选导入本地股票映射补丁，若缺失则使用空字典兜底
@@ -126,10 +128,10 @@ class YfinanceFetcher(BaseFetcher):
             logger.debug(f"识别为美股指数: {code} -> {yf_symbol}")
             return yf_symbol
 
-        # 美股：1-5 个大写字母（可选 .X 后缀），原样返回
-        if is_us_stock_code(code):
-            logger.debug(f"识别为美股代码: {code}")
-            return code
+        # Yahoo uses a dash for US share classes such as BRK-B.
+        us_code = code.removesuffix(".US").replace("-", ".")
+        if is_us_stock_code(us_code):
+            return us_code.replace(".", "-")
 
         # 日股/韩股/台股 MVP：显式 Yahoo Finance suffix-only 代码，原样传给 Yahoo。
         if self._is_jp_kr_suffix_stock(code) or self._is_tw_suffix_stock(code):
@@ -181,6 +183,18 @@ class YfinanceFetcher(BaseFetcher):
             logger.warning(f"无法确定股票 {code} 的市场，默认使用深市")
             return f"{code}.SZ"
 
+    @staticmethod
+    def _clamp_to_end_date(frame: pd.DataFrame, end_date: date) -> pd.DataFrame:
+        sessions = frame.index
+        if not isinstance(sessions, pd.DatetimeIndex):
+            date_column = next((column for column in ("Date", "Datetime", "date", "datetime") if column in frame), None)
+            if date_column is None or not isinstance(frame[date_column], pd.Series):
+                return frame
+            sessions = pd.DatetimeIndex(pd.to_datetime(frame[date_column], errors="coerce"))
+
+        # Daily bars carry exchange-local date labels. Keep the label across timezone offsets.
+        return frame.loc[sessions.tz_localize(None).normalize() <= pd.Timestamp(end_date)]
+
     @retry(
         stop=stop_after_attempt(3),
         wait=wait_exponential(multiplier=1, min=2, max=30),
@@ -203,14 +217,21 @@ class YfinanceFetcher(BaseFetcher):
         # 转换代码格式
         yf_code = self._convert_stock_code(stock_code)
 
-        logger.debug(f"调用 yfinance.download({yf_code}, {start_date}, {end_date})")
+        # The data provider contract includes the end date. Yahoo's end is exclusive.
+        try:
+            requested_end = date.fromisoformat(end_date[:10])
+            yahoo_end = (requested_end + timedelta(days=1)).isoformat()
+        except (TypeError, ValueError, OverflowError):
+            requested_end = None
+            yahoo_end = end_date
+        logger.debug(f"调用 yfinance.download({yf_code}, {start_date}, {yahoo_end})")
 
         try:
             # 使用 yfinance 下载数据
             df = yf.download(
                 tickers=yf_code,
                 start=start_date,
-                end=end_date,
+                end=yahoo_end,
                 progress=False,  # 禁止进度条
                 auto_adjust=True,  # 自动调整价格（复权）
                 multi_level_index=True
@@ -223,6 +244,8 @@ class YfinanceFetcher(BaseFetcher):
                 if mask.any():
                     df = df.loc[:, mask].copy()
 
+            if requested_end is not None:
+                df = self._clamp_to_end_date(df, requested_end)
             if df.empty:
                 raise DataFetchError(f"Yahoo Finance 未查询到 {stock_code} 的数据")
 
@@ -563,7 +586,18 @@ class YfinanceFetcher(BaseFetcher):
             logger.warning(f"[Stooq] 无法获取 {symbol} 的行情数据")
             return None
 
-        def _fetch_prev_close() -> Optional[float]:
+        def _parse_session_date(value: str) -> Optional[date]:
+            value = value.strip()
+            if len(value) == 8 and value.isdigit():
+                value = f"{value[:4]}-{value[4:6]}-{value[6:]}"
+            if len(value) != 10 or value[4] != "-" or value[7] != "-":
+                return None
+            try:
+                return date.fromisoformat(value)
+            except ValueError:
+                return None
+
+        def _fetch_prev_close(session_date: date) -> Optional[float]:
             history_url = f"https://stooq.com/q/d/l/?s={stooq_symbol}&i=d"
             history_request = Request(
                 history_url,
@@ -596,26 +630,17 @@ class YfinanceFetcher(BaseFetcher):
                 date_index = header_tokens.index("date")
                 close_index = header_tokens.index("close")
 
-                daily_rows: list[tuple[datetime, float]] = []
+                previous_close = None
                 for row in reader:
-                    if not row:
+                    if len(row) <= date_index or _parse_session_date(row[date_index]) != session_date:
                         continue
-                    date_text = row[date_index].strip() if len(row) > date_index else ""
-                    close_text = row[close_index].strip() if len(row) > close_index else ""
-                    if not date_text or not close_text:
-                        continue
-                    try:
-                        dt = datetime.strptime(date_text, "%Y-%m-%d")
-                        close_val = float(close_text)
-                    except Exception:
-                        continue
-                    daily_rows.append((dt, close_val))
-
-                if len(daily_rows) < 2:
-                    return None
-
-                daily_rows.sort(key=lambda item: item[0])
-                return daily_rows[-2][1]
+                    close = _safe_float(row[close_index]) if len(row) > close_index else None
+                    if close is None or not isfinite(close) or close <= 0:
+                        return None
+                    if previous_close is not None and previous_close != close:
+                        return None
+                    previous_close = close
+                return previous_close
             except Exception:
                 return None
 
@@ -626,7 +651,7 @@ class YfinanceFetcher(BaseFetcher):
                 raise ValueError(f"unexpected Stooq payload: {payload}")
 
             normalized_first_row = [cell.strip() for cell in first_row]
-            header_tokens = {cell.lower() for cell in normalized_first_row if cell}
+            header_tokens = [cell.lower() for cell in normalized_first_row]
             has_header = 'open' in header_tokens and 'close' in header_tokens
             row = next(reader, None) if has_header else first_row
             if row is None:
@@ -636,24 +661,36 @@ class YfinanceFetcher(BaseFetcher):
             while normalized_row and normalized_row[-1] == '':
                 normalized_row.pop()
 
-            if len(normalized_row) >= 8:
-                open_index, high_index, low_index, price_index, volume_index = 3, 4, 5, 6, 7
-            elif len(normalized_row) >= 7:
-                open_index, high_index, low_index, price_index, volume_index = 2, 3, 4, 5, 6
+            if has_header:
+                fields = dict(zip(header_tokens, normalized_row))
+                quote_date = _parse_session_date(fields.get("date", ""))
             else:
-                raise ValueError(f"unexpected Stooq payload: {payload}")
+                if len(normalized_row) < 7:
+                    raise ValueError(f"unexpected Stooq payload: {payload}")
+                offset = 3 if len(normalized_row) >= 8 else 2
+                fields = dict(zip(("open", "high", "low", "close", "volume"), normalized_row[offset:]))
+                quote_date = _parse_session_date(normalized_row[1])
+                if quote_date is None and offset == 2:
+                    # Seven-column records can start with Date,Time instead of Symbol,Date.
+                    quote_date = _parse_session_date(normalized_row[0])
 
-            open_price = float(normalized_row[open_index])
-            high = float(normalized_row[high_index])
-            low = float(normalized_row[low_index])
-            price = float(normalized_row[price_index])
-            volume = int(float(normalized_row[volume_index]))
+            open_price = float(fields["open"])
+            high = float(fields["high"])
+            low = float(fields["low"])
+            price = float(fields["close"])
+            volume = int(float(fields["volume"]))
+            if not isfinite(price) or price <= 0:
+                return None
 
-            prev_close = _fetch_prev_close()
+            # Use the same prior completed session as an intraday daily-bar lookup.
+            prior_session = (
+                resolve_historical_daily_bar_date("us", quote_date, "intraday") if quote_date is not None else None
+            )
+            prev_close = _fetch_prev_close(prior_session) if prior_session is not None else None
             change_amount = None
             change_pct = None
             amplitude = None
-            if prev_close is not None and prev_close > 0:
+            if prev_close is not None:
                 change_amount = price - prev_close
                 change_pct = (change_amount / prev_close) * 100
                 amplitude = ((high - low) / prev_close) * 100
@@ -662,6 +699,8 @@ class YfinanceFetcher(BaseFetcher):
                 code=symbol,
                 name=STOCK_NAME_MAP.get(symbol, ''),
                 source=RealtimeSource.STOOQ,
+                quote_date=quote_date.isoformat() if quote_date is not None else None,
+                fallback_from=RealtimeSource.YFINANCE.value,
                 price=price,
                 change_pct=round(change_pct, 2) if change_pct is not None else None,
                 change_amount=round(change_amount, 4) if change_amount is not None else None,
@@ -707,6 +746,7 @@ class YfinanceFetcher(BaseFetcher):
         try:
             logger.debug(f"[Yfinance] 获取美股指数 {user_code} ({yf_symbol}) 实时行情")
             ticker = yf.Ticker(yf_symbol)
+            quote_date = None
 
             try:
                 info = ticker.fast_info
@@ -726,6 +766,7 @@ class YfinanceFetcher(BaseFetcher):
                     return None
                 today = hist.iloc[-1]
                 prev = hist.iloc[-2] if len(hist) > 1 else today
+                quote_date = pd.Timestamp(hist.index[-1]).date().isoformat()
                 price = float(today['Close'])
                 prev_close = float(prev['Close'])
                 open_price = float(today['Open'])
@@ -763,7 +804,8 @@ class YfinanceFetcher(BaseFetcher):
             quote = UnifiedRealtimeQuote(
                 code=user_code,
                 name=index_name or user_code,
-                source=RealtimeSource.FALLBACK,
+                source=RealtimeSource.YFINANCE,
+                quote_date=quote_date,
                 market="us",
                 currency=str(ticker_info.get("currency") or "").upper() or None,
                 data_quality="partial" if missing_fields else "ok",
@@ -832,7 +874,6 @@ class YfinanceFetcher(BaseFetcher):
             logger.debug(f"[Yfinance] 获取 {symbol} 实时行情")
 
             ticker = yf.Ticker(symbol)
-            provider_timestamp = None
             quote_date = None
             used_fast_info = False
 
@@ -945,7 +986,7 @@ class YfinanceFetcher(BaseFetcher):
             quote = UnifiedRealtimeQuote(
                 code=symbol,
                 name=name,
-                source=RealtimeSource.FALLBACK,
+                source=RealtimeSource.YFINANCE,
                 market=suffix_market or ("hk" if _is_hk_market(stock_code) else "us" if is_us_symbol else None),
                 currency=str(ticker_info.get("currency") or "").upper() or None,
                 data_quality="partial" if missing_fields else "ok",
@@ -966,7 +1007,6 @@ class YfinanceFetcher(BaseFetcher):
                 pb_ratio=pb_ratio,
                 total_mv=market_cap,
                 circ_mv=None,
-                provider_timestamp=provider_timestamp,
                 quote_date=quote_date,
             )
 

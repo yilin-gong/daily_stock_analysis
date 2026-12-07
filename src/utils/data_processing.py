@@ -5,6 +5,8 @@ Shared data parsing and normalization helpers.
 
 import json
 import math
+from decimal import Decimal
+from numbers import Integral, Real
 from typing import Any, Dict, List, Optional, Tuple
 
 
@@ -34,14 +36,33 @@ def normalize_model_used(value: Any) -> Optional[str]:
 
 
 def parse_json_field(value: Any) -> Any:
-    """Best-effort JSON parse for string values; passthrough for others."""
+    """Parse JSON when possible and replace non-finite numbers in its payload."""
     if value is None:
         return None
     if isinstance(value, str):
         try:
-            return json.loads(value)
+            return normalize_non_finite_json_values(json.loads(value))
         except (json.JSONDecodeError, TypeError, ValueError):
             return value
+    return normalize_non_finite_json_values(value) if isinstance(value, (dict, list)) else value
+
+
+def normalize_non_finite_json_values(value: Any) -> Any:
+    """Replace non-finite numbers in a JSON payload without mutating it."""
+    if isinstance(value, (list, tuple)):
+        return [normalize_non_finite_json_values(item) for item in value]
+    if isinstance(value, dict):
+        return {key: normalize_non_finite_json_values(item) for key, item in value.items()}
+    if isinstance(value, Integral):
+        return value if isinstance(value, int) else int(value)
+    if isinstance(value, Real):
+        try:
+            number = float(value)
+        except OverflowError:
+            return value
+        return number if math.isfinite(number) else None
+    if isinstance(value, Decimal) and not value.is_finite():
+        return None
     return value
 
 
@@ -88,9 +109,10 @@ def _safe_float(value: Any) -> Optional[float]:
                 return None
             if text.endswith("%"):
                 text = text[:-1].strip()
-            return float(text)
-        return float(value)
-    except (TypeError, ValueError):
+            value = text
+        number = float(value)
+        return number if math.isfinite(number) else None
+    except (TypeError, ValueError, OverflowError):
         return None
 
 
@@ -99,7 +121,7 @@ def _safe_int(value: Any) -> Optional[int]:
         return None
     try:
         return int(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return None
 
 

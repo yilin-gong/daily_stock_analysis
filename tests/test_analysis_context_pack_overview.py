@@ -410,6 +410,89 @@ def test_extract_accepts_legacy_overview_without_data_quality() -> None:
     assert extracted["counts"]["fetch_failed"] == 0
 
 
+def test_report_view_recovers_only_provenance_from_its_own_historical_snapshot() -> None:
+    snapshot = {
+        "analysis_context_pack_overview": {
+            "subject": {"code": "AAPL", "market": "us"},
+            "blocks": [
+                {"key": "quote", "status": "fallback", "source": "fallback", "warnings": ["realtime_provider_fallback"]},
+                {"key": "daily_bars", "status": "available", "source": "storage.get_analysis_context"},
+                {"key": "technical", "status": "partial", "warnings": ["intraday_realtime_overlay"]},
+                {"key": "chip", "status": "missing", "missing_reasons": ["chip_distribution_missing"]},
+                {"key": "news", "status": "available"},
+            ],
+            "data_quality": {"overall_score": 69, "level": "limited"},
+        },
+        "realtime_quote_raw": {"code": "AAPL", "price": 200.0, "source": "fallback", "fetched_at": "2026-12-01T15:30:00Z"},
+        "enhanced_context": {
+            "today": {"close": 200.0, "data_source": "realtime:fallback", "is_estimated": True},
+            "yesterday": {"close": 198.0, "data_source": "YfinanceFetcher"},
+        },
+        "diagnostics": {"stock_code": "AAPL", "provider_runs": [
+            {"data_type": "realtime_quote", "operation": "get_realtime_quote", "success": True, "provider": "YfinanceFetcher"},
+        ]},
+        "news_retrieval_content": (
+            "## Codex 网页新闻（Apple/AAPL）\n1. Results（Codex Web · Apple / 2026-12-01）\n   来源：https://example.test/apple\n"
+            "## 本地资讯证据池（Apple/AAPL）\n1. Filing\n   来源：https://example.test/filing\n"
+        ),
+    }
+
+    original = extract_analysis_context_pack_overview(snapshot)
+    shown = extract_analysis_context_pack_overview(snapshot, restore_historical_provenance=True)
+
+    assert original["blocks"][0]["status"] == "fallback"
+    assert original["data_quality"]["overall_score"] == 69
+    blocks = {block["key"]: block for block in shown["blocks"]}
+    assert blocks["quote"]["status"] == "partial"
+    assert blocks["quote"]["source"] == "yfinance"
+    assert blocks["quote"]["fetched_at"] == "2026-12-01T15:30:00Z"
+    assert blocks["quote"]["warnings"] == ["historical_quote_origin_incomplete"]
+    assert blocks["daily_bars"]["source"] == "YfinanceFetcher"
+    assert blocks["technical"]["source"] == "realtime:yfinance"
+    assert blocks["chip"]["status"] == "missing"
+    assert blocks["chip"]["missing_reasons"] == ["chip_distribution_missing"]
+    assert blocks["news"]["source"] == "Codex Web + Local intelligence"
+    assert shown["counts"]["fallback"] == 0
+    assert shown["counts"]["partial"] == 2
+    assert "historical_provenance_incomplete" in shown["warnings"]
+    assert "data_quality" not in shown
+    assert "example.test" not in json.dumps(shown)
+    assert snapshot["analysis_context_pack_overview"]["blocks"][0]["source"] == "fallback"
+
+
+def test_report_view_does_not_infer_a_quote_provider_from_ambiguous_fetches() -> None:
+    snapshot = {
+        "analysis_context_pack_overview": {
+            "subject": {"code": "MSFT", "market": "us"},
+            "blocks": [
+                {"key": "quote", "status": "fallback", "source": "fallback", "warnings": ["realtime_provider_fallback"]},
+                {"key": "daily_bars", "status": "available", "source": "Stooq + YfinanceFetcher"},
+                {"key": "technical", "status": "partial", "warnings": ["intraday_realtime_overlay"]},
+                {"key": "news", "status": "available"},
+            ],
+        },
+        "realtime_quote_raw": {"code": "MSFT", "price": 400.0, "source": "fallback", "fallback_from": "longbridge"},
+        "enhanced_context": {"today": {"close": 400.0, "data_source": "realtime:fallback"}},
+        "diagnostics": {"stock_code": "MSFT", "provider_runs": [
+            {"data_type": "realtime_quote", "operation": "get_realtime_quote", "success": True, "provider": provider}
+            for provider in ("YfinanceFetcher", "FinnhubFetcher")
+        ]},
+        "news_retrieval_content": (
+            "## Codex 网页新闻（Apple/AAPL）\n1. Results（Codex Web · Apple / 2026-12-01）\n   来源：https://example.test/apple\n"
+            "## Codex 网页新闻（Microsoft/MSFT）\n1. Results（Codex Web · Microsoft / 2026-12-01）\n   来源：javascript:alert(1)"
+        ),
+    }
+
+    shown = extract_analysis_context_pack_overview(snapshot, restore_historical_provenance=True)
+    blocks = {block["key"]: block for block in shown["blocks"]}
+
+    assert blocks["quote"]["status"] == "fallback"
+    assert blocks["quote"]["source"] is None
+    assert blocks["daily_bars"]["source"] == "Stooq + YfinanceFetcher"
+    assert blocks["technical"]["source"] is None
+    assert blocks["news"]["source"] is None
+
+
 def test_extract_returns_none_for_malformed_persisted_overview() -> None:
     assert extract_analysis_context_pack_overview(
         {

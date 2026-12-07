@@ -77,6 +77,19 @@ describe('useWatchlistQuotes', () => {
     expect(getSnapshot).toHaveBeenCalledTimes(2);
   });
 
+  it('reads the extended-hours cache before the next regular opening', async () => {
+    const snapshot = {
+      ...openSnapshot, marketState: 'closed' as const,
+      nextRefreshAt: '2026-12-07T14:30:00Z', nextExtendedRefreshAt: '2026-12-04T16:30:00Z',
+    };
+    getSnapshot.mockResolvedValue(snapshot);
+    renderHook(() => useWatchlistQuotes(true, 'AAPL'));
+    await advance(7_999);
+    expect(getSnapshot).toHaveBeenCalledOnce();
+    await advance(1);
+    expect(getSnapshot).toHaveBeenCalledTimes(2);
+  });
+
   it('keeps the previous snapshot when a cache read fails and retries after one minute', async () => {
     const updated = { ...openSnapshot, updatedAt: '2026-12-04T16:30:02Z' };
     getSnapshot.mockResolvedValueOnce(openSnapshot).mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce(updated);
@@ -102,6 +115,40 @@ describe('useWatchlistQuotes', () => {
     renderHook(() => useWatchlistQuotes(true, 'AAPL'));
     await advance(67_999);
     expect(getSnapshot).toHaveBeenCalledTimes(1);
+    await advance(1);
+    expect(getSnapshot).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([true, false])('wakes for the closing review before Monday (quotes enabled: %s)', async (hasQuotes) => {
+    vi.setSystemTime(new Date('2026-12-04T21:15:55Z'));
+    const closed = {
+      ...openSnapshot, marketState: 'closed', autoQuotesEnabled: hasQuotes,
+      nextRefreshAt: hasQuotes ? '2026-12-07T09:30:00-05:00' : null, afterCloseReviewDelayMinutes: 16,
+    } satisfies WatchlistQuotesSnapshot;
+    getSnapshot.mockResolvedValueOnce({
+      ...closed, nextReviewAt: '2026-12-04T16:16:00-05:00',
+    }).mockResolvedValueOnce({
+      ...closed, nextReviewAt: '2026-12-07T16:16:00-05:00',
+    });
+    const { result } = renderHook(() => useWatchlistQuotes(true, hasQuotes ? 'AAPL' : ''));
+    await advance(7_999);
+    expect(getSnapshot).toHaveBeenCalledOnce();
+    await advance(1);
+    expect(getSnapshot).toHaveBeenCalledTimes(2);
+    expect(result.current.snapshot?.nextReviewAt).toBe('2026-12-07T16:16:00-05:00');
+    await advance(59_000);
+    expect(getSnapshot).toHaveBeenCalledTimes(2);
+  });
+
+  it('uses an earlier saved analysis time before the quote and review times', async () => {
+    getSnapshot.mockResolvedValueOnce({
+      ...openSnapshot, autoQuotesEnabled: true, nextRefreshAt: '2026-12-04T17:30:00Z',
+      hourlyAnalysisEnabled: true, nextAnalysisAt: '2026-12-04T16:30:00Z',
+      afterCloseReviewDelayMinutes: 16, nextReviewAt: '2026-12-04T21:16:00Z',
+    });
+    renderHook(() => useWatchlistQuotes(true, 'AAPL'));
+    await advance(7_999);
+    expect(getSnapshot).toHaveBeenCalledOnce();
     await advance(1);
     expect(getSnapshot).toHaveBeenCalledTimes(2);
   });

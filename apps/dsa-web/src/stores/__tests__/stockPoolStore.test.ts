@@ -142,6 +142,68 @@ describe('stockPoolStore', () => {
     expect(state.isLoadingReport).toBe(false);
   });
 
+  it('tracks both report list errors separately and clears each on a successful response', async () => {
+    const state = useStockPoolStore.getState;
+    const empty = { total: 0, page: 1, limit: 20, items: [] };
+    const stockPage = { ...empty, total: 1, items: [historyItem] };
+    vi.mocked(historyApi.getList)
+      .mockRejectedValueOnce(new Error('Stock history unavailable'))
+      .mockRejectedValueOnce(new Error('Market reports unavailable'))
+      .mockResolvedValueOnce(stockPage)
+      .mockResolvedValueOnce(empty);
+
+    await state().refreshHistory();
+    const stockError = state().historyLoadError;
+    expect(stockError).not.toBeNull();
+    expect(state().marketReviewHistoryLoadError).toBeNull();
+
+    await state().loadMarketReviewHistory();
+    const marketError = state().marketReviewHistoryLoadError;
+    expect(marketError).not.toBeNull();
+    expect(state().historyLoadError).toBe(stockError);
+
+    await state().refreshHistory(true);
+    expect(state().historyItems).toEqual([historyItem]);
+    expect(state().historyLoadError).toBeNull();
+    expect(state().marketReviewHistoryLoadError).toBe(marketError);
+    expect(state().error).toBe(marketError);
+
+    await state().refreshMarketReviewHistory(true);
+    expect(state().marketReviewHistoryLoadError).toBeNull();
+    expect(state().marketReviewHistoryItems).toEqual([]);
+    expect(state().error).toBeNull();
+  });
+
+  it.each(['pending', 'failed'] as const)('does not auto-select over a %s explicit selection during startup', async (state) => {
+    const initialList = createDeferred<HistoryListResponse>();
+    const explicitDetail = createDeferred<AnalysisReport>();
+    const chosen = { ...historyReport, meta: { ...historyReport.meta, id: 7 } };
+    vi.mocked(historyApi.getList).mockReturnValueOnce(initialList.promise);
+    vi.mocked(historyApi.getDetail)
+      .mockReturnValueOnce(explicitDetail.promise)
+      .mockResolvedValue(historyReport);
+
+    const boot = useStockPoolStore.getState().loadInitialHistory();
+    const selection = useStockPoolStore.getState().selectHistoryItem(7);
+    if (state === 'failed') {
+      explicitDetail.reject(new Error('Requested report is unavailable'));
+      await selection;
+    }
+    initialList.resolve({ total: 1, page: 1, limit: 20, items: [historyItem] });
+    await boot;
+
+    expect(historyApi.getDetail).toHaveBeenCalledExactlyOnceWith(7);
+    if (state === 'pending') {
+      explicitDetail.resolve(chosen);
+      await selection;
+      expect(useStockPoolStore.getState().selectedReport?.meta.id).toBe(7);
+    } else {
+      expect(useStockPoolStore.getState().selectedReport).toBeNull();
+      expect(useStockPoolStore.getState().error).not.toBeNull();
+      expect(useStockPoolStore.getState().historyLoadError).toBeNull();
+    }
+  });
+
   it('opens same-stock history trend and loads more records', async () => {
     const olderItem = {
       ...historyItem,

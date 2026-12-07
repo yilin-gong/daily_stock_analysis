@@ -13,6 +13,7 @@ A股自选股智能分析系统 - 核心分析流水线
 
 import logging
 import inspect
+import os
 import threading
 import time
 from pathlib import Path
@@ -20,6 +21,7 @@ import uuid
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import date, datetime, timedelta, timezone
+from math import isfinite
 from types import SimpleNamespace
 from typing import List, Dict, Any, Optional, Tuple, Callable
 
@@ -34,12 +36,15 @@ from src.analyzer import (
     GeminiAnalyzer,
     AnalysisResult,
     fill_price_position_if_needed,
+    known_report_position,
+    model_position_advice_sources,
     normalize_chip_structure_availability,
     populate_decision_action_fields,
+    read_model_decision,
     stabilize_decision_with_structure,
 )
 from src.notification import NotificationService, NotificationChannel
-from src.schemas.decision_action import normalize_decision_action
+from src.schemas.decision_action import normalize_decision_action, normalize_decision_action_source
 from src.report_language import (
     get_placeholder_text,
     get_unknown_text,
@@ -49,9 +54,16 @@ from src.report_language import (
     localize_trend_prediction,
     normalize_report_language,
 )
-from src.search_service import SearchService
+from src.search_service import SearchResponse, SearchService, scheduled_news_search, scheduled_news_search_only
 from src.analysis_context_pack_prompt import format_analysis_context_pack_prompt_section
 from src.analysis_context_pack_overview import render_analysis_context_pack_overview
+from src.services.stock_move_report import (
+    build_report_move,
+    daily_move_observations,
+    format_report_move,
+    report_move_comparisons,
+)
+from src.services.us_tradytics_report_context import tradytics_report_context
 from src.market_phase_summary import MARKET_PHASE_SUMMARY_KEY, render_market_phase_summary
 from src.daily_market_context_guardrail import apply_daily_market_context_guardrail
 from src.agent.final_explanation import (
@@ -59,12 +71,28 @@ from src.agent.final_explanation import (
     build_pipeline_final_explanation,
     capture_pipeline_action_adjustment,
 )
+from src.agent.litellm_route_resolution import has_explicit_litellm_agent_route
 from src.agent.news_evidence import (
     activate_news_evidence_scope,
     get_current_news_evidence,
     reset_news_evidence_scope,
 )
-from src.services.empty_news import news_evidence_present
+from src.llm.backend_registry import (
+    GENERATION_ONLY_BACKEND_IDS,
+    LITELLM_BACKEND_ID,
+    resolve_generation_backend_id,
+)
+from src.llm.generation_backend import GenerationError
+from src.services.empty_news import NewsSearchStatus, classify_news_search, news_evidence_present
+from src.services.finnhub_news import get_finnhub_company_news_context
+from src.services.yahoo_issuer_news import get_yahoo_issuer_news_context
+from src.services.report_news_evidence import (
+    combine_report_news_context,
+    list_monitored_company_news,
+    public_report_news_url,
+    report_news_context_for_analysis,
+    report_news_published_at,
+)
 from src.formatters import strip_hidden_markdown_metadata
 from src.phase_decision_guardrail import apply_phase_decision_guardrails
 from src.services.daily_market_context import (
@@ -79,6 +107,7 @@ from src.services.analysis_context_builder import (
     AnalysisContextBuilder,
     PipelineAnalysisArtifacts,
 )
+from src.services.us_volume_profile_evidence import format_us_volume_profile_evidence, is_valid_us_volume_profile
 from src.services.market_structure_service import MarketStructureService
 from src.services.run_diagnostics import (
     activate_run_diagnostic_context,
@@ -88,6 +117,7 @@ from src.services.run_diagnostics import (
     record_llm_run,
     record_llm_run_started,
     record_notification_run,
+    record_provider_run,
     reset_run_diagnostic_context,
     sanitize_diagnostic_text,
 )
@@ -100,13 +130,16 @@ from src.services.decision_signal_summary import summarize_decision_signal
 from src.enums import ReportType
 from src.stock_analyzer import StockTrendAnalyzer, TrendAnalysisResult
 from src.core.trading_calendar import (
+    MarketPhase,
     build_market_phase_context,
     get_effective_trading_date,
     get_market_for_stock,
     get_market_now,
+    get_trading_session_close,
+    infer_market_phase,
     is_market_open,
 )
-from data_provider.us_index_mapping import is_us_stock_code
+from data_provider.us_index_mapping import is_us_index_code, is_us_stock_code
 from bot.models import BotMessage
 
 
@@ -373,6 +406,31 @@ class StockAnalysisPipeline:
                 },
             )
 
+    def _has_reusable_daily_bar(self, code: str, target: date) -> bool:
+        if get_market_for_stock(normalize_stock_code(code)) == "us":
+            close = get_trading_session_close("us", target)
+            return close is not None and self.db.has_today_data(code, target, session_close=close)
+        return self.db.has_today_data(code, target)
+
+    def _fetch_analysis_daily_bars(self, code: str, target: date, days: int):
+        if get_market_for_stock(normalize_stock_code(code)) == "us":
+            if get_trading_session_close("us", target) is None:
+                raise ValueError(f"Could not verify US trading session {target}")
+            return self.fetcher_manager.get_daily_data(
+                code, days=days, end_date=target.isoformat(), required_us_session=target,
+            )
+        frame, source = self.fetcher_manager.get_daily_data(code, days=days, end_date=target.isoformat())
+        if frame is None or frame.empty:
+            return frame, source
+
+        dates = frame.get("date")
+        if dates is None and isinstance(frame.index, pd.DatetimeIndex):
+            dates = frame.index
+        if dates is not None:
+            sessions = map(self._coerce_daily_market_context_date, dates)
+            frame = frame.loc[[pd.notna(session) and session <= target for session in sessions]]
+        return frame, source
+
     def fetch_and_save_stock_data(
         self, 
         code: str,
@@ -407,7 +465,7 @@ class StockAnalysisPipeline:
             )
 
             # 断点续传检查：如果最新可复用交易日的数据已存在，则跳过
-            if not force_refresh and self.db.has_today_data(code, target_date):
+            if not force_refresh and self._has_reusable_daily_bar(code, target_date):
                 logger.info(
                     f"{stock_name}({code}) {target_date} 数据已存在，跳过获取（断点续传）"
                 )
@@ -415,7 +473,7 @@ class StockAnalysisPipeline:
 
             # 从数据源获取数据
             logger.info(f"{stock_name}({code}) 开始从数据源获取数据...")
-            df, source_name = self.fetcher_manager.get_daily_data(code, days=30)
+            df, source_name = self._fetch_analysis_daily_bars(code, target_date, days=30)
 
             if df is None or df.empty:
                 return False, "获取数据为空"
@@ -553,6 +611,12 @@ class StockAnalysisPipeline:
                 except Exception as e:
                     logger.warning(f"{stock_name}({code}) 获取筹码分布失败: {e}")
 
+            use_volume_profile = bool(getattr(self.config, "enable_chip_distribution", True))
+            us_volume_profile = None
+            if market == "us" and (use_volume_profile or getattr(self, "save_context_snapshot", False)):
+                us_volume_profile = self._collect_us_volume_profile(code, market_phase_context_dict)
+            model_volume_profile = us_volume_profile if use_volume_profile else None
+
             # If agent mode is explicitly enabled, or specific agent skills are configured, use the Agent analysis pipeline.
             # NOTE: use config.agent_mode (explicit opt-in) instead of
             # config.is_agent_available() so that users who only configured an
@@ -569,6 +633,18 @@ class StockAnalysisPipeline:
                 if configured_skills and configured_skills != ['all']:
                     use_agent = True
                     logger.info(f"{stock_name}({code}) Auto-enabled agent mode due to configured skills: {configured_skills}")
+
+            try:
+                report_backend = resolve_generation_backend_id(self.config)
+            except GenerationError:
+                # The analyzer reports the invalid generation setting if this run uses it.
+                report_backend = None
+            if use_agent and report_backend in GENERATION_ONLY_BACKEND_IDS:
+                if not has_explicit_litellm_agent_route(self.config):
+                    # The stock report pipeline supplies deterministic analysis and retrieved
+                    # news; its configured generator does not need to execute app tools.
+                    use_agent = False
+                    logger.info("[%s] Using %s stock report generation without Agent tools", code, report_backend)
 
             self._emit_progress(32, f"{stock_name}：正在聚合基本面与趋势数据")
 
@@ -639,6 +715,9 @@ class StockAnalysisPipeline:
 
             # Step 3: 趋势分析（基于交易理念）— 在 Agent 分支之前执行，供两条路径共用
             trend_result: Optional[TrendAnalysisResult] = None
+            technical_daily_sources: Optional[List[str]] = None
+            technical_overlay_source: Optional[str] = None
+            move_daily_context: Dict[str, Any] = {}
             try:
                 from src.services.history_loader import get_frozen_target_date
                 _mkt = get_market_for_stock(normalize_stock_code(code))
@@ -647,12 +726,22 @@ class StockAnalysisPipeline:
                 start_date = end_date - timedelta(days=89)  # ~60 trading days for MA60
                 historical_bars = self.db.get_data_range(code, start_date, end_date)
                 if historical_bars:
+                    if market == "us" and not is_index:
+                        move_daily_context = daily_move_observations(historical_bars)
                     df = pd.DataFrame([bar.to_dict() for bar in historical_bars])
+                    technical_daily_sources = list(dict.fromkeys(
+                        source.strip() for source in df.get('data_source', ())
+                        if isinstance(source, str) and source.strip()
+                    ))
                     # Issue #234: Augment with realtime for intraday MA calculation
                     if self.config.enable_realtime_quote and realtime_quote:
-                        df = self._augment_historical_with_realtime(
+                        augmented = self._augment_historical_with_realtime(
                             df, realtime_quote, code, market=market
                         )
+                        if market == 'us' and augmented is not df:
+                            source = getattr(realtime_quote, 'source', None)
+                            technical_overlay_source = str(getattr(source, 'value', source) or 'unknown')
+                        df = augmented
                     trend_result = self.trend_analyzer.analyze(df, code)
                     logger.info(f"{stock_name}({code}) 趋势分析: {trend_result.trend_status.value}, "
                               f"买入信号={trend_result.buy_signal.value}, 评分={trend_result.signal_score}")
@@ -677,44 +766,35 @@ class StockAnalysisPipeline:
                     portfolio_context=portfolio_context,
                     market_structure_context=market_structure_context,
                     analysis_target=analysis_target,
+                    technical_daily_sources=technical_daily_sources,
+                    technical_overlay_source=technical_overlay_source,
+                    us_volume_profile=us_volume_profile,
+                    use_volume_profile=use_volume_profile,
+                    move_daily_context=move_daily_context,
                 )
 
             # Step 4: 多维度情报搜索（最新消息+风险排查+业绩预期）
             news_context = None
-            persisted_intelligence_context = self._load_persisted_intelligence_context(
-                code=code,
-                stock_name=stock_name,
-                market=market or "cn",
-            )
             news_result_count: Optional[int] = None
             self._emit_progress(46, f"{stock_name}：正在检索新闻与舆情")
-            if self.search_service is not None and self.search_service.is_available:
-                logger.info(f"{stock_name}({code}) 开始多维度情报搜索...")
-
+            search_available = bool(self.search_service is not None and self.search_service.is_available)
+            intel_results, persisted_intelligence_context, news_sources = self._search_legacy_report_news(
+                code=code, stock_name=stock_name, market=market or "cn", is_index=is_index,
+                search_available=search_available,
+            )
+            if intel_results is not None:
                 # 检索已发起：此后即使一条都没拿到，也是「执行了但零命中」而非
                 # 「未执行检索」。若停留在 None，搜索源全线失败这一最该提示的场景
                 # 反而不会提示。
-                news_result_count = 0
-
-                # 使用多维度搜索（最多5次搜索）
-                # 指数目标：查询 subject 仅用注册表中文名称，不把 canonical code /
-                # 六码机器码带入查询（Story 1.5 V7）。
-                intel_results = self.search_service.search_comprehensive_intel(
-                    stock_code=("" if is_index else code),
-                    stock_name=stock_name,
-                    max_searches=5
+                news_result_count = sum(
+                    len(response.results) for response in intel_results.values() if response.success
                 )
-
-                # 格式化情报报告
-                if intel_results:
+                if news_result_count:
                     news_context = self.search_service.format_intel_report(intel_results, stock_name)
-                    total_results = sum(
-                        len(r.results) for r in intel_results.values() if r.success
+                    news_sources.extend(
+                        response.provider for response in intel_results.values()
+                        if response.success and response.results
                     )
-                    news_result_count = total_results
-                    logger.info(f"{stock_name}({code}) 情报搜索完成: 共 {total_results} 条结果")
-                    logger.debug(f"{stock_name}({code}) 情报搜索结果:\n{news_context}")
-
                     # 保存新闻情报到数据库（用于后续复盘与查询）
                     try:
                         query_context = self._build_query_context(query_id=query_id)
@@ -730,17 +810,18 @@ class StockAnalysisPipeline:
                                 )
                     except Exception as e:
                         logger.warning(f"{stock_name}({code}) 保存新闻情报失败: {e}")
-            else:
-                logger.info(f"{stock_name}({code}) 搜索服务不可用，跳过情报搜索")
+                logger.info(f"{stock_name}({code}) 情报搜索完成: 共 {news_result_count} 条结果")
+                logger.debug(f"{stock_name}({code}) 情报搜索结果:\n{news_context}")
 
             # Step 4.5: Social sentiment intelligence (US stocks only)
             social_evidence_context: Optional[str] = None
             if self.social_sentiment_service is not None and self.social_sentiment_service.is_available and is_us_stock_code(code):
                 try:
                     social_context = self.social_sentiment_service.get_social_context(code)
-                    if social_context:
+                    if news_evidence_present(social_context):
                         logger.info(f"{stock_name}({code}) Social sentiment data retrieved")
                         social_evidence_context = social_context
+                        news_sources.append("Social sentiment")
                         if news_context:
                             news_context = news_context + "\n\n" + social_context
                         else:
@@ -748,12 +829,13 @@ class StockAnalysisPipeline:
                 except Exception as e:
                     logger.warning(f"{stock_name}({code}) Social sentiment fetch failed: {e}")
 
-            if persisted_intelligence_context:
-                news_context = (
-                    f"{news_context}\n\n{persisted_intelligence_context}"
-                    if news_context
-                    else persisted_intelligence_context
-                )
+            analysis_news_context = report_news_context_for_analysis(persisted_intelligence_context)
+            news_for_report = "\n\n".join(
+                block for block in (news_context, persisted_intelligence_context) if block
+            ) or None
+            news_context = "\n\n".join(
+                block for block in (news_context, analysis_news_context) if block
+            ) or None
 
             # Step 5: 获取分析上下文（技术面数据）
             self._emit_progress(58, f"{stock_name}：正在整理分析上下文")
@@ -815,13 +897,37 @@ class StockAnalysisPipeline:
                     fundamental_context=fundamental_context,
                     news_context=news_context,
                     news_result_count=news_result_count,
+                    news_sources=news_sources,
                     query_id=query_id,
                     portfolio_context=portfolio_context,
+                    technical_daily_sources=technical_daily_sources,
+                    us_volume_profile=model_volume_profile,
                 ),
                 report_language=report_language,
                 code=code,
                 query_id=query_id,
             )
+            stock_move_context = {
+                **move_daily_context, "realtime_quote_raw": self._safe_to_dict(realtime_quote),
+                "market_phase_context": market_phase_context_dict, "report_language": report_language,
+            }
+            stock_move = None if is_index else build_report_move(
+                code=code, name=stock_name, phase=market_phase_summary, context=stock_move_context,
+                news_content=persisted_intelligence_context, search_responses=intel_results,
+            )
+            if stock_move is not None:
+                stock_move = self._attach_stock_move_peers(
+                    stock_move, code=code, name=stock_name, phase=market_phase_summary, context=stock_move_context,
+                    news_content=persisted_intelligence_context, search_responses=intel_results,
+                    fundamental_context=fundamental_context,
+                )
+            analysis_context_pack_used = bool(analysis_context_pack_summary)
+            move_prompt = format_report_move(stock_move, report_language, for_prompt=True)
+            tradytics_prompt = None if is_index else tradytics_report_context(
+                code, market_phase_context_dict, config=self.config, db_manager=self.db,
+            )
+            if move_prompt or tradytics_prompt:
+                analysis_context_pack_summary = "\n\n".join(filter(None, (analysis_context_pack_summary, move_prompt, tradytics_prompt)))
             llm_progress_state = {"last_progress": 64}
 
             def _on_llm_stream(chars_received: int) -> None:
@@ -836,9 +942,11 @@ class StockAnalysisPipeline:
 
             self._emit_progress(64, f"{stock_name}：正在请求 LLM 生成报告")
             llm_started_at = time.monotonic()
+            report_model = getattr(self.config, "litellm_model", None) if report_backend == LITELLM_BACKEND_ID else None
             try:
                 record_llm_run_started(
-                    model=getattr(self.config, "litellm_model", None),
+                    provider=report_backend,
+                    model=report_model,
                     call_type="analysis",
                 )
                 result = self.analyzer.analyze(
@@ -850,16 +958,20 @@ class StockAnalysisPipeline:
                 )
                 llm_duration_ms = int((time.monotonic() - llm_started_at) * 1000)
                 if result is not None:
+                    result.stock_move_explanation = stock_move
                     # 交给展示层区分「未配置渠道」「检索零命中」和「正常命中」。
                     # 该值此前只进了诊断快照，报告层拿不到。
                     result.news_result_count = news_result_count
+                    result.news_search_status = self._report_news_search_status(
+                        code, market, search_available, news_result_count,
+                    )
                     # 三路来源逐个登记，不看拼好的 news_context 整段：
                     # format_intel_report() 零命中时仍输出占位文本，整段永远非空，
                     # 拿它判定会把「搜了但一条没拿到」误判成有证据。
                     result.news_evidence_present = news_evidence_present(
                         news_result_count,
                         social_evidence_context,
-                        persisted_intelligence_context,
+                        analysis_news_context,
                     )
                 record_llm_run(
                     success=bool(result and getattr(result, "success", True)),
@@ -880,7 +992,8 @@ class StockAnalysisPipeline:
             except Exception as exc:
                 record_llm_run(
                     success=False,
-                    model=getattr(self.config, "litellm_model", None),
+                    provider=exc.provider if isinstance(exc, GenerationError) else None,
+                    model=report_model,
                     call_type="analysis",
                     duration_ms=int((time.monotonic() - llm_started_at) * 1000),
                     error_type=type(exc).__name__,
@@ -949,17 +1062,29 @@ class StockAnalysisPipeline:
                         enhanced_context=enhanced_context,
                         news_content=news_context,
                         news_result_count=news_result_count,
+                        news_search_status=result.news_search_status,
                         realtime_quote=realtime_quote,
                         chip_data=chip_data,
                         analysis_context_pack_overview=analysis_context_pack_overview,
                         market_phase_summary=market_phase_summary,
+                        report_stock_code=code,
+                        us_volume_profile=us_volume_profile,
+                        us_volume_profile_used_in_analysis=analysis_context_pack_used
+                        and is_valid_us_volume_profile(model_volume_profile, code),
                     )
                     result.diagnostic_context_snapshot = context_snapshot
+                    if stock_move is not None:
+                        result.stock_move_explanation = self._finalize_stock_move(
+                            code=code, name=stock_name, phase=market_phase_summary, context=stock_move_context,
+                            snapshot=context_snapshot, preliminary=stock_move,
+                            news_content=persisted_intelligence_context, search_responses=intel_results,
+                            fundamental_context=fundamental_context,
+                        )
                     saved_history_id = self.db.save_analysis_history(
                         result=result,
                         query_id=query_id,
                         report_type=report_type.value,
-                        news_content=news_context,
+                        news_content=news_for_report,
                         context_snapshot=context_snapshot,
                         save_snapshot=self.save_context_snapshot
                     )
@@ -1101,15 +1226,18 @@ class StockAnalysisPipeline:
         # 防护条件：trend_result.ma5 > 0 表示 MA 计算已成功且数据量充足。
         if realtime_quote and trend_result and trend_result.ma5 > 0:
             price = getattr(realtime_quote, 'price', None)
-            if price is not None and price > 0:
+            phase_ctx = market_phase_context if isinstance(market_phase_context, dict) else {}
+            market_code = phase_ctx.get('market') or get_market_for_stock(normalize_stock_code(enhanced.get('code', '')))
+            market_now = get_market_now(market_code)
+            if (
+                price is not None and isfinite(price) and price > 0
+                and self._can_apply_realtime_technical_overlay(realtime_quote, market_code, market_now)
+            ):
                 yesterday_close = None
                 if enhanced.get('yesterday') and isinstance(enhanced['yesterday'], dict):
                     yesterday_close = enhanced['yesterday'].get('close')
                 orig_today = enhanced.get('today') or {}
-                market_code = get_market_for_stock(normalize_stock_code(enhanced.get('code', '')))
-                market_now = get_market_now(market_code)
                 market_today = market_now.date().isoformat()
-                phase_ctx = market_phase_context if isinstance(market_phase_context, dict) else {}
                 session_started = (
                     phase_ctx.get('is_trading_day') is True
                     and phase_ctx.get('phase') in (
@@ -1431,11 +1559,13 @@ class StockAnalysisPipeline:
             )
         start = target - timedelta(days=int(min_days * 1.8))
         bars = self.db.get_data_range(code, start, target)
-        if bars and len(bars) >= min(min_days, 200):
+        if bars and len(bars) >= min(min_days, 200) and (
+            get_market_for_stock(normalize_stock_code(code)) != "us" or self._has_reusable_daily_bar(code, target)
+        ):
             logger.debug("[%s] Agent history: %d bars in DB, sufficient", code, len(bars))
             return
         try:
-            df, source = self.fetcher_manager.get_daily_data(code, days=min_days)
+            df, source = self._fetch_analysis_daily_bars(code, target, days=min_days)
             if df is not None and not df.empty:
                 self.db.save_daily_data(df, code, source)
                 logger.info("[%s] Prefetched %d rows of history for agent (source: %s)", code, len(df), source)
@@ -1496,6 +1626,11 @@ class StockAnalysisPipeline:
         portfolio_context: Optional[Dict[str, Any]] = None,
         market_structure_context: Optional[Dict[str, Any]] = None,
         analysis_target: Optional[AnalysisTarget] = None,
+        technical_daily_sources: Optional[List[str]] = None,
+        technical_overlay_source: Optional[str] = None,
+        us_volume_profile: Optional[Dict[str, Any]] = None,
+        use_volume_profile: bool = True,
+        move_daily_context: Optional[Dict[str, Any]] = None,
     ) -> Optional[AnalysisResult]:
         """
         使用 Agent 模式分析单只股票。
@@ -1503,6 +1638,7 @@ class StockAnalysisPipeline:
         try:
             from src.agent.factory import build_agent_executor
             report_language = normalize_report_language(getattr(self.config, "report_language", "zh"))
+            model_volume_profile = us_volume_profile if use_volume_profile else None
 
             is_index = (
                 analysis_target is not None
@@ -1558,7 +1694,7 @@ class StockAnalysisPipeline:
             if self.social_sentiment_service is not None and self.social_sentiment_service.is_available and is_us_stock_code(code):
                 try:
                     social_context = self.social_sentiment_service.get_social_context(code)
-                    if social_context:
+                    if news_evidence_present(social_context):
                         social_evidence_context = social_context
                         existing = initial_context.get("news_context")
                         if existing:
@@ -1569,19 +1705,22 @@ class StockAnalysisPipeline:
                 except Exception as e:
                     logger.warning(f"[{code}] Agent mode: social sentiment fetch failed: {e}")
 
-            persisted_intelligence_context = self._load_persisted_intelligence_context(
+            persisted_intelligence_context, news_sources = self._load_report_intelligence_context(
                 code=code,
                 stock_name=stock_name,
                 market=("cn" if is_index else get_market_for_stock(normalize_stock_code(code)) or "cn"),
             )
-            if persisted_intelligence_context:
+            analysis_news_context = report_news_context_for_analysis(persisted_intelligence_context)
+            if analysis_news_context:
                 existing = initial_context.get("news_context")
                 initial_context["news_context"] = (
-                    f"{existing}\n\n{persisted_intelligence_context}"
+                    f"{existing}\n\n{analysis_news_context}"
                     if existing
-                    else persisted_intelligence_context
+                    else analysis_news_context
                 )
                 logger.info(f"[{code}] Agent mode: local intelligence evidence injected into news_context")
+            if social_evidence_context:
+                news_sources.append("Social sentiment")
 
             # Issue #1066: ensure deep history is in DB before agent tools run
             if analysis_target is None:
@@ -1607,11 +1746,35 @@ class StockAnalysisPipeline:
                     query_id=query_id,
                     base_context=analysis_context,
                     portfolio_context=portfolio_context,
+                    technical_daily_sources=technical_daily_sources,
+                    technical_overlay_source=technical_overlay_source,
+                    news_sources=news_sources,
+                    us_volume_profile=model_volume_profile,
                 ),
                 report_language=report_language,
                 code=code,
                 query_id=query_id,
             )
+            stock_move_context = {
+                **(move_daily_context or {}), "realtime_quote_raw": self._safe_to_dict(realtime_quote),
+                "market_phase_context": market_phase_context, "report_language": report_language,
+            }
+            stock_move = None if is_index else build_report_move(
+                code=code, name=stock_name, phase=market_phase_summary, context=stock_move_context,
+                news_content=persisted_intelligence_context,
+            )
+            if stock_move is not None:
+                stock_move = self._attach_stock_move_peers(
+                    stock_move, code=code, name=stock_name, phase=market_phase_summary, context=stock_move_context,
+                    news_content=persisted_intelligence_context, fundamental_context=fundamental_context,
+                )
+            analysis_context_pack_used = bool(analysis_context_pack_summary)
+            move_prompt = format_report_move(stock_move, report_language, for_prompt=True)
+            tradytics_prompt = None if is_index else tradytics_report_context(
+                code, market_phase_context, config=self.config, db_manager=self.db,
+            )
+            if move_prompt or tradytics_prompt:
+                analysis_context_pack_summary = "\n\n".join(filter(None, (analysis_context_pack_summary, move_prompt, tradytics_prompt)))
             if analysis_context_pack_summary:
                 initial_context["analysis_context_pack_summary"] = analysis_context_pack_summary
 
@@ -1621,10 +1784,8 @@ class StockAnalysisPipeline:
             else:
                 message = f"请分析股票 {code} ({stock_name})，并生成决策仪表盘报告。"
             llm_started_at = time.monotonic()
-            # Agent 自己调用搜索工具取证，所以披露计数只能来自这些工具的真实返回；
-            # 分析结束后补打的 search_stock_news() 与 Agent 消费的证据无关。
-            # 累加器对象在这里持有引用，reset 之后仍可安全读取。
-            news_evidence_token = activate_news_evidence_scope()
+            # Agent 工具的真实返回同时提供证据计数和报告关联。
+            news_evidence_token = activate_news_evidence_scope(query_context=self._build_query_context(query_id=query_id))
             news_evidence = get_current_news_evidence()
             try:
                 record_llm_run_started(
@@ -1653,6 +1814,7 @@ class StockAnalysisPipeline:
                 report_type,
                 query_id,
                 trend_result=trend_result,
+                portfolio_context=portfolio_context,
             )
 
             # 三态计数取自 Agent 实际消费的搜索工具结果：渠道不可用为 None（未执行
@@ -1670,7 +1832,13 @@ class StockAnalysisPipeline:
                 result.news_evidence_present = news_evidence_present(
                     result.news_result_count,
                     social_evidence_context,
-                    persisted_intelligence_context,
+                    analysis_news_context,
+                )
+            if result is not None:
+                result.stock_move_explanation = stock_move
+                result.news_search_status = self._report_news_search_status(
+                    code, market, bool(self.search_service is not None and self.search_service.is_available),
+                    getattr(result, "news_result_count", None) or None,
                 )
             record_llm_run(
                 success=bool(result and getattr(result, "success", True)),
@@ -1855,54 +2023,44 @@ class StockAnalysisPipeline:
 
             resolved_stock_name = result.name if result and result.name else stock_name
 
-            # 保存新闻情报到数据库（Agent 工具结果仅用于 LLM 上下文，未持久化，Fixes #396）
-            # 使用 search_stock_news（与 Agent 工具调用逻辑一致），仅 1 次 API 调用，无额外延迟
-            if self.search_service is not None and self.search_service.is_available:
-                try:
-                    news_response = self.search_service.search_stock_news(
-                        stock_code=("" if is_index else code),
-                        stock_name=resolved_stock_name,
-                        max_results=5
-                    )
-                    # 这次补查只为持久化新闻情报（Fixes #396），刻意不写
-                    # result.news_result_count：它发生在分析结束之后，与 Agent 实际
-                    # 消费的证据无关，用它做披露判定会两个方向都失真。真正的计数在
-                    # executor.run() 的证据作用域里收集（见上文）。
-                    if news_response.success and news_response.results:
-                        query_context = self._build_query_context(query_id=query_id)
-                        self.db.save_news_intel(
-                            code=code,
-                            name=resolved_stock_name,
-                            dimension="latest_news",
-                            query=news_response.query,
-                            response=news_response,
-                            query_context=query_context
-                        )
-                        logger.info(f"[{code}] Agent 模式: 新闻情报已保存 {len(news_response.results)} 条")
-                except Exception as e:
-                    logger.warning(f"[{code}] Agent 模式保存新闻情报失败: {e}")
-
             # 保存分析历史记录
             if result and result.success:
                 try:
+                    agent_metrics = getattr(agent_result, "metrics", {}) or {}
+                    agent_used_model = bool(getattr(agent_result, "model", None) or agent_metrics.get("model_call_count", 0))
                     agent_context_snapshot = self._build_context_snapshot(
                         enhanced_context={
                             **self._without_runtime_prompt_context(initial_context),
                             "stock_name": resolved_stock_name,
                         },
                         news_content=initial_context.get("news_context"),
+                        news_result_count=getattr(result, "news_result_count", None),
+                        news_search_status=result.news_search_status,
                         realtime_quote=realtime_quote,
                         chip_data=chip_data,
                         analysis_context_pack_overview=analysis_context_pack_overview,
                         market_phase_summary=market_phase_summary,
+                        report_stock_code=code,
+                        us_volume_profile=us_volume_profile,
+                        us_volume_profile_used_in_analysis=analysis_context_pack_used
+                        and agent_used_model
+                        and is_valid_us_volume_profile(model_volume_profile, code),
                     )
                     result.diagnostic_context_snapshot = agent_context_snapshot
                     agent_context_snapshot["stock_name"] = resolved_stock_name
+                    if stock_move is not None:
+                        result.stock_move_explanation = self._finalize_stock_move(
+                            code=code, name=resolved_stock_name, phase=market_phase_summary, context=stock_move_context,
+                            snapshot=agent_context_snapshot, preliminary=stock_move,
+                            news_content=persisted_intelligence_context,
+                            search_responses=news_evidence.responses_for(code) if news_evidence is not None else None,
+                            fundamental_context=fundamental_context,
+                        )
                     saved_history_id = self.db.save_analysis_history(
                         result=result,
                         query_id=query_id,
                         report_type=report_type.value,
-                        news_content=None,
+                        news_content=persisted_intelligence_context,
                         context_snapshot=agent_context_snapshot,
                         save_snapshot=self.save_context_snapshot,
                     )
@@ -2000,7 +2158,10 @@ class StockAnalysisPipeline:
             return context
 
         try:
-            df, source_name = self.fetcher_manager.get_daily_data(code, days=60)
+            from src.services.history_loader import get_frozen_target_date
+
+            target = get_frozen_target_date() or self._resolve_resume_target_date(code, analysis_target=analysis_target)
+            df, source_name = self._fetch_analysis_daily_bars(code, target, days=60)
         except Exception as exc:
             logger.warning("[%s] JP/KR daily fallback fetch failed: %s", code, exc)
             return context
@@ -2160,6 +2321,7 @@ class StockAnalysisPipeline:
         report_type: ReportType,
         query_id: str,
         trend_result: Optional[TrendAnalysisResult] = None,
+        portfolio_context: Optional[Dict[str, Any]] = None,
     ) -> AnalysisResult:
         """
         将 AgentResult 转换为 AnalysisResult。
@@ -2178,7 +2340,9 @@ class StockAnalysisPipeline:
             error_message=agent_result.error or None,
             data_sources=f"agent:{agent_result.provider}",
             model_used=agent_result.model or None,
+            decision_action_source="missing" if agent_result.success else "failed",
         )
+        explicit_action = None
 
         if agent_result.success and agent_result.dashboard:
             dash = agent_result.dashboard
@@ -2228,8 +2392,41 @@ class StockAnalysisPipeline:
                 allow_dict=True,
                 expect_text=True,
             )
+            action_candidate = dash.get("action")
+            if (not isinstance(action_candidate, str) or normalize_decision_action(action_candidate) is None) and isinstance(nested_dashboard, dict):
+                action_candidate = nested_dashboard.get("action")
+            facts = getattr(agent_result, "runtime_facts", None)
+            risk_application = getattr(facts, "risk_override_application", None)
+            upstream_source = normalize_decision_action_source(getattr(agent_result, "decision_action_source", None))
+            graph_risk_applied = (
+                upstream_source in {"model_action", "model_advice", "position_advice"}
+                and getattr(risk_application, "applied", False) is True
+            )
+            if graph_risk_applied:
+                # Use the validated transition. The old explicit action is
+                # stale and the final prose can say "reduce/sell" ambiguously.
+                action_candidate = {"hold": "watch", "sell": "sell"}.get(risk_application.post_risk_signal.value)
+            raw_dashboard = nested_dashboard if isinstance(nested_dashboard, dict) else dash
+            explicit_action, selected_advice, action_source = read_model_decision(
+                action_candidate,
+                raw_advice,
+                raw_dashboard,
+                has_position=known_report_position(portfolio_context, code),
+            )
+            result.decision_action_source = upstream_source or action_source
+            result.decision_initial_action = (
+                getattr(agent_result, "decision_initial_action", None) if upstream_source else explicit_action
+            )
+            upstream_position_sources = getattr(agent_result, "decision_position_advice_sources", None)
+            result.decision_position_advice_sources = (
+                upstream_position_sources if isinstance(upstream_position_sources, dict)
+                else model_position_advice_sources(raw_advice, raw_dashboard)
+            )
             extracted_advice = ""
-            if isinstance(raw_advice, dict):
+            if result.decision_action_source == "position_advice":
+                extracted_advice = selected_advice
+                result.operation_advice = localize_operation_advice(selected_advice, report_language)
+            elif isinstance(raw_advice, dict):
                 # LLM may return {"no_position": "...", "has_position": "..."}
                 extracted_advice = self._extract_advice_text_from_dict(raw_advice)
                 if extracted_advice:
@@ -2266,7 +2463,9 @@ class StockAnalysisPipeline:
                 scalar=True,
                 expect_text=True,
             )
-            if self._is_agent_field_missing(raw_decision, scalar=True, expect_text=True):
+            if result.decision_action_source == "position_advice":
+                result.decision_type = infer_decision_type_from_advice(result.operation_advice, default="hold")
+            elif self._is_agent_field_missing(raw_decision, scalar=True, expect_text=True):
                 trend_decision = self._trend_decision_fallback(trend_result)
                 decision_from_advice = infer_decision_type_from_advice(
                     result.operation_advice,
@@ -2317,6 +2516,12 @@ class StockAnalysisPipeline:
             # methods (get_sniper_points, get_core_conclusion, etc.) expect that inner
             # structure, so we unwrap it here.
             result.dashboard = nested_dashboard or dash
+            if graph_risk_applied:
+                calibration = result.dashboard.get("decision_score_calibration")
+                if not isinstance(calibration, dict):
+                    calibration = {}
+                    result.dashboard["decision_score_calibration"] = calibration
+                calibration["guardrail_reason"] = risk_application.reason.value
             self._backfill_agent_dashboard_fields(result, trend_result, report_language)
         else:
             self._apply_trend_fallback(result, trend_result, report_language)
@@ -2333,9 +2538,6 @@ class StockAnalysisPipeline:
                     else "Agent 未能生成有效的决策仪表盘"
                 )
 
-        explicit_action = dash.get("action") if isinstance(dash, dict) else None
-        if explicit_action is None and isinstance(getattr(result, "dashboard", None), dict):
-            explicit_action = result.dashboard.get("action")
         return populate_decision_action_fields(result, explicit_action=explicit_action)
 
     @staticmethod
@@ -2348,6 +2550,10 @@ class StockAnalysisPipeline:
         # A guardrail may rewrite the advice after the Agent action was parsed;
         # discard that stale action before using the same resolver as the
         # downstream DecisionSignal builder.
+        if getattr(result, "decision_action_source", None) in {"missing", "failed"}:
+            result.action = None
+            result.action_label = None
+            return result
         previous_advice = str(previous_operation_advice or "").strip()
         current_advice = str(getattr(result, "operation_advice", None) or "").strip()
         if previous_advice != current_advice:
@@ -2795,6 +3001,25 @@ class StockAnalysisPipeline:
         else:
             return "震荡整理 ↔️"
 
+    def _can_apply_realtime_technical_overlay(
+        self, realtime_quote: Any, market: Optional[str], market_now: datetime
+    ) -> bool:
+        if not getattr(self.config, 'enable_realtime_technical_indicators', True):
+            return False
+        if market != 'us':
+            return True
+        if getattr(realtime_quote, 'is_stale', None) is True:
+            return False
+        if infer_market_phase(market, current_time=market_now) not in {
+            MarketPhase.INTRADAY, MarketPhase.CLOSING_AUCTION,
+        }:
+            return False
+        return self._is_realtime_quote_for_session(
+            realtime_quote,
+            session_date=market_now.date().isoformat(),
+            market_tz=market_now.tzinfo,
+        )
+
     def _augment_historical_with_realtime(
         self,
         df: pd.DataFrame,
@@ -2811,19 +3036,16 @@ class StockAnalysisPipeline:
         if realtime_quote is None:
             return df
         price = getattr(realtime_quote, 'price', None)
-        if price is None or not (isinstance(price, (int, float)) and price > 0):
+        if not isinstance(price, (int, float)) or not isfinite(price) or price <= 0:
             return df
 
-        # 非交易日可跳过实时补齐；异常情况下保持失败开放。
-        enable_realtime_tech = getattr(
-            self.config, 'enable_realtime_technical_indicators', True
-        )
-        if not enable_realtime_tech:
-            return df
         if market is None:
             market = get_market_for_stock(code)
-        market_today = get_market_now(market).date()
-        if market and not is_market_open(market, market_today):
+        market_now = get_market_now(market)
+        market_today = market_now.date()
+        if not self._can_apply_realtime_technical_overlay(realtime_quote, market, market_now):
+            return df
+        if market and market != 'us' and not is_market_open(market, market_today):
             return df
 
         last_val = df['date'].max()
@@ -2831,6 +3053,8 @@ class StockAnalysisPipeline:
             last_val.date() if hasattr(last_val, 'date') else
             (last_val if isinstance(last_val, date) else pd.Timestamp(last_val).date())
         )
+        if market == 'us' and last_date > market_today:
+            return df
         yesterday_close = float(df.iloc[-1]['close']) if len(df) > 0 else price
         open_p = getattr(realtime_quote, 'open_price', None) or getattr(
             realtime_quote, 'pre_close', None
@@ -2882,8 +3106,12 @@ class StockAnalysisPipeline:
         realtime_quote: Any,
         chip_data: Optional[ChipDistribution],
         news_result_count: Optional[int] = None,
+        news_search_status: Optional[NewsSearchStatus] = None,
         analysis_context_pack_overview: Optional[Dict[str, Any]] = None,
         market_phase_summary: Optional[Dict[str, Any]] = None,
+        report_stock_code: Optional[str] = None,
+        us_volume_profile: Optional[Dict[str, Any]] = None,
+        us_volume_profile_used_in_analysis: bool = False,
     ) -> Dict[str, Any]:
         """
         构建分析上下文快照
@@ -2901,16 +3129,102 @@ class StockAnalysisPipeline:
             snapshot["news_retrieval_content"] = news_content
         if news_result_count is not None:
             snapshot["news_result_count"] = news_result_count
+        if news_search_status is not None:
+            snapshot["news_search_status"] = news_search_status
         if analysis_context_pack_overview is not None:
             snapshot["analysis_context_pack_overview"] = analysis_context_pack_overview
         if market_phase_summary is not None:
             snapshot[MARKET_PHASE_SUMMARY_KEY] = market_phase_summary
+        if us_volume_profile is not None:
+            snapshot["us_volume_profile"] = us_volume_profile
+            snapshot["us_volume_profile_used_in_analysis"] = bool(
+                us_volume_profile_used_in_analysis and is_valid_us_volume_profile(us_volume_profile, report_stock_code)
+            )
+        if report_stock_code:
+            if market_phase_summary and self.save_context_snapshot:
+                try:
+                    from src.services.report_technical_chart import capture_report_technical_chart
+
+                    chart_snapshot = capture_report_technical_chart(
+                        stock_code=report_stock_code, market_phase_summary=market_phase_summary, db_manager=self.db,
+                    )
+                    if chart_snapshot is not None:
+                        snapshot["technical_chart_snapshot"] = chart_snapshot
+                except Exception:
+                    logger.warning("Could not save the technical chart for %s", report_stock_code, exc_info=True)
         diagnostic_snapshot = current_diagnostic_snapshot()
         if diagnostic_snapshot is not None:
             snapshot["diagnostics"] = diagnostic_snapshot
         if self.analysis_skills is not None:
             snapshot["skills"] = list(self.analysis_skills)
         return snapshot
+
+    def _finalize_stock_move(
+        self, *, code: str, name: str, phase: Dict[str, Any], context: Dict[str, Any],
+        snapshot: Dict[str, Any], preliminary: Dict[str, Any], news_content: Optional[str],
+        fundamental_context: Optional[Dict[str, Any]], search_responses: Any = None,
+    ) -> Dict[str, Any]:
+        context = {**context, "technical_chart_snapshot": snapshot.get("technical_chart_snapshot")}
+        move = build_report_move(
+            code=code, name=name, phase=phase, context=context,
+            news_content=news_content, search_responses=search_responses,
+        ) or preliminary
+        if preliminary.get("comparisons") and all(
+            move.get(key) == preliminary.get(key)
+            for key in ("session_date", "previous_session_date", "price", "previous_close", "basis", "price_basis", "observed_at")
+        ):
+            # The same verified stock move can retain the peers and the
+            # rationale that was already available to the model.
+            return {
+                **move, "comparisons": preliminary["comparisons"],
+                "explanation": (
+                    preliminary.get("explanation")
+                    if (move.get("explanation") or {}).get("kind") == "unknown"
+                    and (preliminary.get("explanation") or {}).get("kind") == "co_movement"
+                    else move.get("explanation")
+                ),
+            }
+        return self._attach_stock_move_peers(
+            move, code=code, name=name, phase=phase, context=context, news_content=news_content,
+            fundamental_context=fundamental_context, search_responses=search_responses,
+        )
+
+    def _attach_stock_move_peers(
+        self, move: Dict[str, Any], *, code: str, name: str, phase: Dict[str, Any], context: Dict[str, Any],
+        news_content: Optional[str], fundamental_context: Optional[Dict[str, Any]], search_responses: Any = None,
+    ) -> Dict[str, Any]:
+        peers = report_move_comparisons(
+            move, code=code, db_manager=self.db, phase=phase, fundamental_context=fundamental_context,
+        )
+        if peers:
+            return build_report_move(
+                code=code, name=name, phase=phase, context={**context, "comparisons": peers},
+                news_content=news_content, search_responses=search_responses,
+            ) or move
+        return move
+
+    @staticmethod
+    def _collect_us_volume_profile(
+        code: str, market_phase_context: Optional[Dict[str, Any]],
+    ) -> Optional[Dict[str, Any]]:
+        phase = market_phase_context or {}
+        market = phase.get("market") or get_market_for_stock(normalize_stock_code(code))
+        if market != "us" or is_us_index_code(code):
+            return None
+
+        try:
+            from src.services.us_volume_profile import get_us_volume_profile
+
+            observed_at = phase.get("market_local_time")
+            as_of = datetime.fromisoformat(observed_at) if isinstance(observed_at, str) else None
+            profile = get_us_volume_profile(code, as_of=as_of)
+            if profile.get("status") == "unavailable" or is_valid_us_volume_profile(profile, code, as_of=as_of):
+                return profile
+            logger.info("Discarded an incomplete or inconsistent U.S. volume profile for %s", code)
+            return None
+        except Exception:
+            logger.warning("US volume profile could not be attached to the report", exc_info=True)
+            return None
 
     def _persist_skill_opinion_samples_after_history_save(
         self,
@@ -2966,6 +3280,8 @@ class StockAnalysisPipeline:
             and not isinstance(source_report_id, bool)
             and source_report_id > 0
         )
+        if getattr(result, "decision_action_source", None) in {"missing", "failed"}:
+            return
 
         try:
             diagnostic_context = get_current_diagnostic_context()
@@ -3081,6 +3397,73 @@ class StockAnalysisPipeline:
             except Exception as exc:
                 logger.warning("回写通知诊断快照失败（fail-open）: %s", exc)
 
+    def _report_news_search_status(
+        self, code: str, market: Optional[str], search_available: bool, count: Optional[int],
+    ) -> NewsSearchStatus:
+        us_stock = market == "us" and is_us_stock_code(code.strip().upper().removesuffix(".US").replace("-", "."))
+        us_fallback = us_stock and (
+            bool(getattr(self.config, "finnhub_api_key", None))
+            or os.getenv("DSA_CODEX_NEWS_ENABLED", "").lower() == "true"
+        )
+        search_configured = getattr(self.config, "has_search_capability_enabled", None)
+        channel_configured = callable(search_configured) and search_configured() is True
+        status = classify_news_search(
+            current_diagnostic_snapshot(),
+            configured=search_available or channel_configured or us_fallback,
+            result_count=count,
+        )
+        if status == "not_searched" and channel_configured and not search_available:
+            return "error"
+        return status
+
+    def _search_legacy_report_news(
+        self, *, code: str, stock_name: str, market: str, is_index: bool, search_available: bool,
+    ) -> Tuple[Optional[Dict[str, SearchResponse]], Optional[str], List[str]]:
+        """Gather sources before the legacy report's shared formatting and persistence."""
+        intel_results = None
+        if search_available:
+            logger.info(f"{stock_name}({code}) 开始多维度情报搜索...")
+            # Index names are safe search subjects without their canonical machine codes.
+            intel_results = self.search_service.search_comprehensive_intel(
+                stock_code="" if is_index else code, stock_name=stock_name, max_searches=5,
+            ) or {}
+        else:
+            logger.info(f"{stock_name}({code}) 搜索服务不可用，跳过情报搜索")
+        has_ticker_news = market == "us" and any(
+            getattr(item, "relevance_category", None) == "direct_company_news"
+            and public_report_news_url(getattr(item, "url", None))
+            and report_news_published_at(getattr(item, "published_date", None))
+            for name, response in (intel_results or {}).items()
+            if name in {"latest_news", "announcements", "risk_check"} and response.success
+            for item in response.results
+        )
+        context, sources = self._load_report_intelligence_context(
+            code=code, stock_name=stock_name, market=market, has_ticker_news=has_ticker_news,
+        )
+        return intel_results, context, sources
+
+    def _load_report_intelligence_context(
+        self, *, code: str, stock_name: str, market: str, has_ticker_news: bool = False,
+    ) -> Tuple[Optional[str], List[str]]:
+        """Use Finnhub only when existing sources have no linked company news."""
+        symbol_links: set[str] = set()
+        saved_context = self._load_persisted_intelligence_context(
+            code=code, stock_name=stock_name, market=market, symbol_links=symbol_links,
+        )
+        finnhub_context = None
+        if market == "us" and not (has_ticker_news or symbol_links):
+            finnhub_context = get_finnhub_company_news_context(self.config, code=code, market=market)
+        yahoo_context = None
+        if scheduled_news_search_only() and not (has_ticker_news or symbol_links):
+            yahoo_context = get_yahoo_issuer_news_context(
+                self.config, code=code, stock_name=stock_name, market=market,
+            )
+        return combine_report_news_context(
+            (finnhub_context, "Finnhub"),
+            (saved_context, "Local intelligence"),
+            (yahoo_context, "Yahoo Finance RSS"),
+        )
+
     def _load_persisted_intelligence_context(
         self,
         *,
@@ -3088,12 +3471,15 @@ class StockAnalysisPipeline:
         stock_name: str,
         market: str,
         limit: int = 6,
+        symbol_links: Optional[set[str]] = None,
     ) -> Optional[str]:
-        """Load locally persisted intelligence as fail-open evidence context."""
+        """Load local evidence and optionally report linked, dated ticker coverage."""
         try:
             service = IntelligenceService(config=self.config)
-            service.refresh_auto_sources()
+            if not scheduled_news_search_only():
+                service.refresh_auto_sources()
             days = max(1, int(self.config.get_effective_news_window_days() or 1))
+            market_now = get_market_now(market)
             collected: list[Dict[str, Any]] = []
             seen_urls: set[str] = set()
             symbol_filters = [
@@ -3101,14 +3487,39 @@ class StockAnalysisPipeline:
                 for scope_value in _symbol_scope_lookup_values(code, market)
             ]
             for filters in symbol_filters + [{"scope_type": "market", "market": market}]:
+                if market == "us" and filters["scope_type"] == "market":
+                    monitored = list_monitored_company_news(
+                        service, code=code, stock_name=stock_name, days=days,
+                        limit=min(3, limit - len(collected)), now=market_now,
+                    )
+                    for item in monitored:
+                        if item["url"] not in seen_urls:
+                            seen_urls.add(item["url"])
+                            collected.append(item)
+                    if len(collected) >= limit:
+                        break
+                    filters.update(exclude_source_types=("wallstreetcn", "unusual_whales"))
                 payload = service.list_items(published_days=days, page=1, page_size=limit, **filters)
                 for item in payload.get("items", []):
                     if not isinstance(item, dict):
                         continue
+                    if item.get("source_type") in {"wallstreetcn", "unusual_whales"}:
+                        continue  # Monitored sources enter only through company matching above.
+                    published_at = report_news_published_at(item.get("published_at"))
+                    if published_at:
+                        if len(published_at) == 10 and published_at > market_now.date().isoformat():
+                            continue
+                        if len(published_at) > 10 and datetime.fromisoformat(published_at) > market_now.astimezone(timezone.utc):
+                            continue
                     url = str(item.get("url") or "")
                     if url in seen_urls:
                         continue
                     seen_urls.add(url)
+                    if (
+                        symbol_links is not None and filters["scope_type"] == "symbol"
+                        and item.get("title") and published_at and public_report_news_url(url)
+                    ):
+                        symbol_links.add(url)
                     collected.append(item)
                     if len(collected) >= limit:
                         break
@@ -3118,16 +3529,17 @@ class StockAnalysisPipeline:
                 return None
             lines = [f"## 本地资讯证据池（{stock_name}/{code}）"]
             for idx, item in enumerate(collected[:limit], 1):
-                title = str(item.get("title") or "未命名资讯").strip()
-                summary = str(item.get("summary") or "").strip()
-                source = str(item.get("source") or item.get("source_name") or "local-intel").strip()
-                published = str(item.get("published_at") or "").strip()
-                url = str(item.get("url") or "").strip()
+                title = " ".join(str(item.get("title") or "未命名资讯").split())
+                summary = " ".join(str(item.get("summary") or "").split())
+                source = " ".join(str(item.get("source") or item.get("source_name") or "local-intel").split())
+                source = source.replace("（", "(").replace("）", ")")
+                published = report_news_published_at(item.get("published_at"))
+                url = public_report_news_url(item.get("url"))
                 meta = " / ".join(part for part in (source, published) if part)
                 lines.append(f"{idx}. {title}" + (f"（{meta}）" if meta else ""))
                 if summary:
                     lines.append(f"   摘要：{summary[:220]}")
-                if url and not url.startswith("no-url:intel:"):
+                if url:
                     lines.append(f"   来源：{url}")
             return "\n".join(lines)
         except Exception as exc:
@@ -3151,6 +3563,9 @@ class StockAnalysisPipeline:
         news_result_count: Optional[int],
         query_id: str,
         portfolio_context: Optional[Dict[str, Any]] = None,
+        technical_daily_sources: Optional[List[str]] = None,
+        news_sources: Optional[List[str]] = None,
+        us_volume_profile: Optional[Dict[str, Any]] = None,
     ) -> PipelineAnalysisArtifacts:
         return PipelineAnalysisArtifacts(
             code=code,
@@ -3168,8 +3583,11 @@ class StockAnalysisPipeline:
             metadata={
                 "query_id": query_id,
                 "trigger_source": self.query_source,
+                **({"technical_daily_sources": technical_daily_sources} if technical_daily_sources is not None else {}),
+                **({"news_sources": news_sources} if news_sources else {}),
             },
             portfolio_context=dict(portfolio_context) if isinstance(portfolio_context, dict) else None,
+            us_volume_profile=us_volume_profile,
         )
 
     def _build_agent_analysis_artifacts(
@@ -3184,6 +3602,10 @@ class StockAnalysisPipeline:
         query_id: str,
         base_context: Optional[Dict[str, Any]] = None,
         portfolio_context: Optional[Dict[str, Any]] = None,
+        technical_daily_sources: Optional[List[str]] = None,
+        technical_overlay_source: Optional[str] = None,
+        news_sources: Optional[List[str]] = None,
+        us_volume_profile: Optional[Dict[str, Any]] = None,
     ) -> PipelineAnalysisArtifacts:
         context_candidate = base_context
         if not isinstance(context_candidate, dict):
@@ -3208,7 +3630,11 @@ class StockAnalysisPipeline:
             market=market,
             phase=phase,
             base_context=daily_context,
-            enhanced_context={},
+            enhanced_context={"today": {
+                "data_source": f"realtime:{technical_overlay_source}",
+                "is_partial_bar": True,
+                "is_estimated": True,
+            }} if technical_overlay_source else {},
             realtime_quote=initial_context.get("realtime_quote"),
             trend_result=initial_context.get("trend_result"),
             chip_data=initial_context.get("chip_distribution"),
@@ -3218,8 +3644,11 @@ class StockAnalysisPipeline:
             metadata={
                 "query_id": query_id,
                 "trigger_source": self.query_source,
+                **({"technical_daily_sources": technical_daily_sources} if technical_daily_sources is not None else {}),
+                **({"news_sources": news_sources} if news_sources else {}),
             },
             portfolio_context=dict(portfolio_context) if isinstance(portfolio_context, dict) else None,
+            us_volume_profile=us_volume_profile,
         )
 
     def _build_analysis_context_pack_outputs(
@@ -3230,6 +3659,9 @@ class StockAnalysisPipeline:
         code: str,
         query_id: str,
     ) -> Tuple[str, Optional[Dict[str, Any]]]:
+        volume_prompt = format_us_volume_profile_evidence(
+            getattr(artifacts, "us_volume_profile", None), stock_code=code, report_language=report_language,
+        )
         try:
             pack = AnalysisContextBuilder.build(artifacts)
             summary = format_analysis_context_pack_prompt_section(
@@ -3240,7 +3672,7 @@ class StockAnalysisPipeline:
                 pack,
                 report_language=report_language,
             )
-            return summary, overview
+            return summary + volume_prompt, overview
         except Exception as exc:
             logger.warning(
                 "AnalysisContextPack output generation failed for %s query_id=%s: %s",
@@ -3248,7 +3680,7 @@ class StockAnalysisPipeline:
                 query_id,
                 exc,
             )
-            return "", None
+            return volume_prompt, None
 
     @staticmethod
     def _without_runtime_prompt_context(context: Dict[str, Any]) -> Dict[str, Any]:
@@ -3409,6 +3841,10 @@ class StockAnalysisPipeline:
             )
         try:
             self._emit_progress(12, f"{code}：正在准备分析任务")
+            if scheduled_news_search_only() and not skip_analysis:
+                record_provider_run(
+                    data_type="news_search_policy", provider="scheduler", operation="free_sources_only", success=True,
+                )
             # Step 1: 获取并保存数据
             success, error = self.fetch_and_save_stock_data(
                 code, current_time=current_time, analysis_target=analysis_target
@@ -3468,6 +3904,7 @@ class StockAnalysisPipeline:
         merge_notification: bool = False,
         current_time: Optional[datetime] = None,
         analysis_targets: Optional[List[AnalysisTarget]] = None,
+        analysis_query_ids: Optional[Dict[str, str]] = None,
     ) -> List[AnalysisResult]:
         """
         运行完整的分析流程
@@ -3485,6 +3922,7 @@ class StockAnalysisPipeline:
             merge_notification: 是否合并推送（跳过本次推送，由 main 层合并个股+大盘后统一发送，Issue #190）
             current_time: 本轮运行冻结的参考时间；为空时在 run 内生成
             analysis_targets: 与 stock_codes 对齐的结构化分析目标列表（可选，指数目标用于推导 market=cn 与能力矩阵）
+            analysis_query_ids: 为自动重试保留每只股票的稳定报告标识
 
         Returns:
             分析结果列表
@@ -3584,6 +4022,9 @@ class StockAnalysisPipeline:
         
         # 使用线程池并发处理
         # 注意：max_workers 设置较低（默认3）以避免触发反爬
+        stock_processor = self.process_single_stock
+        if scheduled_news_search_only():
+            stock_processor = scheduled_news_search()(stock_processor)
         with ThreadPoolExecutor(max_workers=self.max_workers) as executor:
             # 提交任务
             future_to_code = {}
@@ -3597,13 +4038,13 @@ class StockAnalysisPipeline:
                     "skip_analysis": dry_run,
                     "single_stock_notify": False,
                     "report_type": report_type,
-                    "analysis_query_id": uuid.uuid4().hex,
+                    "analysis_query_id": (analysis_query_ids or {}).get(code) or uuid.uuid4().hex,
                     "current_time": resume_reference_time,
                 }
                 if target is not None:
                     submit_kwargs["analysis_target"] = target
                 future = executor.submit(
-                    self.process_single_stock,
+                    stock_processor,
                     code,
                     **submit_kwargs,
                 )
@@ -3653,7 +4094,7 @@ class StockAnalysisPipeline:
                     if analysis_targets is not None and idx < len(analysis_targets)
                     else None
                 )
-                if self.db.has_today_data(
+                if self._has_reusable_daily_bar(
                     code,
                     self._resolve_resume_target_date(
                         code,

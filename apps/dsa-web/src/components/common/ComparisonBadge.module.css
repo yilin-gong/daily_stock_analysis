@@ -1,0 +1,55 @@
+.badge {
+  display: inline-flex;
+  align-items: center;
+  flex: 0 1 auto;
+  gap: .2rem;
+  padding: .08rem .35rem;
+  border: 1px solid var(--comparison-border);
+  border-radius: .35rem;
+  background: var(--comparison-background);
+  color: var(--comparison-text);
+  font-size: .7rem;
+  font-weight: 650;
+  line-height: 1.3;
+}
+.badge svg { flex: none; }
+
+/* The palette indicates numeric direction for both favorable and unfavorable data. */
+.badge[data-comparison="above"] {
+  --comparison-background: #e4efff;
+  --comparison-border: #a5bfe4;
+  --comparison-text: #204778;
+}
+.badge[data-comparison="below"] {
+  --comparison-background: #fff0d2;
+  --comparison-border: #d7b57d;
+  --comparison-text: #713b08;
+}
+.badge[data-comparison="equal"] {
+  --comparison-background: #e9eef4;
+  --comparison-border: #b8c3d2;
+  --comparison-text: #36465b;
+}
+
+:global(.dark) .badge[data-comparison="above"],
+:global([data-theme="dark"]) .badge[data-comparison="above"] {
+  --comparison-background: #183454;
+  --comparison-border: #526f98;
+  --comparison-text: #daebff;
+}
+:global(.dark) .badge[data-comparison="below"],
+:global([data-theme="dark"]) .badge[data-comparison="below"] {
+  --comparison-background: #4f3412;
+  --comparison-border: #8b6637;
+  --comparison-text: #ffe0a2;
+}
+:global(.dark) .badge[data-comparison="equal"],
+:global([data-theme="dark"]) .badge[data-comparison="equal"] {
+  --comparison-background: #303946;
+  --comparison-border: #647185;
+  --comparison-text: #e3ebf5;
+}
+
+@media (forced-colors: active) {
+  .badge { border-color: CanvasText; }
+}

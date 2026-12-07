@@ -82,21 +82,23 @@ def test_litellm_backend_matches_existing_runner_result() -> None:
     registry = ToolRegistry()
     direct_events = []
     wrapped_events = []
-    direct = run_agent_loop(
-        messages=[
-            {"role": "system", "content": "system"},
-            {"role": "assistant", "content": "history"},
-            {"role": "user", "content": "question"},
-        ],
-        tool_registry=registry,
-        llm_adapter=_FinalAnswerAdapter(),
-        max_steps=3,
-        progress_callback=direct_events.append,
-        max_wall_clock_seconds=30,
-    )
-    wrapped = LiteLLMAgentBackend(registry, _FinalAnswerAdapter()).run(
-        _request(progress_callback=wrapped_events.append)
-    )
+    clock = SimpleNamespace(time=lambda: 10.0, monotonic=lambda: 10.0)
+    with patch("src.agent.runner.time", clock), patch("src.agent.runner._persist_usage"):
+        direct = run_agent_loop(
+            messages=[
+                {"role": "system", "content": "system"},
+                {"role": "assistant", "content": "history"},
+                {"role": "user", "content": "question"},
+            ],
+            tool_registry=registry,
+            llm_adapter=_FinalAnswerAdapter(),
+            max_steps=3,
+            progress_callback=direct_events.append,
+            max_wall_clock_seconds=30,
+        )
+        wrapped = LiteLLMAgentBackend(registry, _FinalAnswerAdapter()).run(
+            _request(progress_callback=wrapped_events.append)
+        )
 
     assert wrapped.success == direct.success
     assert wrapped.final_answer == direct.content

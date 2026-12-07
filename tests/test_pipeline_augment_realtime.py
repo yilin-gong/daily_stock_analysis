@@ -5,10 +5,14 @@ import unittest
 from datetime import date, datetime
 from types import SimpleNamespace
 from unittest.mock import patch
+from zoneinfo import ZoneInfo
 
 import pandas as pd
 
 from src.core.pipeline import StockAnalysisPipeline
+
+
+_NEW_YORK = ZoneInfo("America/New_York")
 
 
 def _make_pipeline():
@@ -28,19 +32,12 @@ def _make_df(dates_and_closes):
 class AugmentRealtimeMarketDateTestCase(unittest.TestCase):
     """Verify _augment_historical_with_realtime uses market-local date, not server date."""
 
-    @patch("src.core.pipeline.is_market_open", return_value=True)
     @patch("src.core.pipeline.get_market_now")
-    @patch("src.core.pipeline.get_market_for_stock", return_value="us")
-    def test_appends_virtual_row_with_market_local_date(
-        self, _mock_market, mock_now, _mock_open
-    ):
-        """When server is UTC and US market date differs, virtual row uses market date."""
-        # Server UTC: 2026-03-28 01:00 => US ET: 2026-03-27 21:00
-        us_market_now = datetime(2026, 3, 27, 21, 0)
-        mock_now.return_value = us_market_now
+    def test_appends_virtual_row_with_verified_market_local_date(self, mock_now):
+        mock_now.return_value = datetime(2026, 3, 27, 11, tzinfo=_NEW_YORK)
 
         df = _make_df([(date(2026, 3, 26), 150.0)])
-        quote = SimpleNamespace(price=155.0, open_price=151.0, high=156.0, low=149.0, volume=200, amount=None, change_pct=3.0, pre_close=None)
+        quote = SimpleNamespace(price=155.0, quote_date="2026-03-27")
 
         pipeline = _make_pipeline()
         result = pipeline._augment_historical_with_realtime(df, quote, "AAPL")
@@ -51,23 +48,33 @@ class AugmentRealtimeMarketDateTestCase(unittest.TestCase):
             appended_date = appended_date.date()
         self.assertEqual(appended_date, date(2026, 3, 27))
 
-    @patch("src.core.pipeline.is_market_open", return_value=True)
     @patch("src.core.pipeline.get_market_now")
-    @patch("src.core.pipeline.get_market_for_stock", return_value="us")
-    def test_updates_existing_row_when_data_matches_market_date(
-        self, _mock_market, mock_now, _mock_open
-    ):
-        """When latest bar date >= market_today, update in place instead of appending."""
-        mock_now.return_value = datetime(2026, 3, 27, 17, 0)
+    def test_preserves_recorded_close_after_session(self, mock_now):
+        mock_now.return_value = datetime(2026, 3, 27, 17, tzinfo=_NEW_YORK)
 
         df = _make_df([(date(2026, 3, 26), 150.0), (date(2026, 3, 27), 152.0)])
-        quote = SimpleNamespace(price=155.0, open_price=151.0, high=156.0, low=149.0, volume=200, amount=None, change_pct=3.0, pre_close=None)
+        quote = SimpleNamespace(price=155.0, quote_date="2026-03-27")
 
         pipeline = _make_pipeline()
         result = pipeline._augment_historical_with_realtime(df, quote, "AAPL")
 
-        self.assertEqual(len(result), 2)
-        self.assertEqual(result.iloc[-1]["close"], 155.0)
+        self.assertIs(result, df)
+        self.assertEqual(result.iloc[-1]["close"], 152.0)
+
+    @patch("src.core.pipeline.get_market_now")
+    def test_rejects_old_unverified_or_explicitly_stale_us_quotes(self, mock_now):
+        mock_now.return_value = datetime(2026, 3, 27, 11, tzinfo=_NEW_YORK)
+        df = _make_df([(date(2026, 3, 26), 150.0)])
+        pipeline = _make_pipeline()
+        for quote_metadata in (
+            {"quote_date": "2026-03-26"},
+            {"fetched_at": "2026-03-27T15:00:00Z"},
+            {"quote_date": "2026-03-27", "is_stale": True},
+        ):
+            with self.subTest(quote_metadata=quote_metadata):
+                quote = SimpleNamespace(price=155.0, **quote_metadata)
+                result = pipeline._augment_historical_with_realtime(df, quote, "AAPL")
+                self.assertIs(result, df)
 
     @patch("src.core.pipeline.is_market_open", return_value=False)
     @patch("src.core.pipeline.get_market_now")

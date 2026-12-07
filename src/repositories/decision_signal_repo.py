@@ -243,6 +243,39 @@ class DecisionSignalRepository:
             ).scalars().all()
             return list(rows)
 
+    def get_latest_observations(
+        self,
+        *,
+        codes_by_market: Dict[str, set[str]],
+        cutoff_by_market: Dict[str, datetime],
+        undated_markets: set[str],
+    ) -> List[DecisionSignalRecord]:
+        """Newest stored row per exact market/code up to a caller's valuation time."""
+        row = DecisionSignalRecord
+        observations = []
+        with self.db.get_session() as session:
+            for market, codes in codes_by_market.items():
+                cutoff = to_utc_naive_datetime(cutoff_by_market[market])
+                date_filter = row.created_at <= cutoff
+                if market in undated_markets:
+                    date_filter = or_(date_filter, row.created_at.is_(None))
+                ordered = sorted(codes)
+                # Bound provider aliases even on SQLite builds with a 999-variable limit.
+                for offset in range(0, len(ordered), 400):
+                    ranked = select(
+                        row.id.label("signal_id"),
+                        func.row_number().over(
+                            partition_by=row.stock_code,
+                            order_by=(desc(row.created_at), desc(row.id)),
+                        ).label("rank"),
+                    ).where(
+                        row.market == market, row.stock_code.in_(ordered[offset:offset + 400]), date_filter,
+                    ).subquery()
+                    observations.extend(session.execute(
+                        select(row).join(ranked, ranked.c.signal_id == row.id).where(ranked.c.rank == 1)
+                    ).scalars().all())
+        return observations
+
     def list_active_by_stock_actions(
         self,
         *,

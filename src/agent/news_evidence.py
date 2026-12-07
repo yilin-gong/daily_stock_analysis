@@ -2,10 +2,7 @@
 """Agent 运行期实际消费的新闻证据计数。
 
 empty-news disclosure 必须反映「本次分析真正用到的新闻证据」。Agent 模式下情报
-由 Agent 自己调用搜索工具取得，因此计数只能来自这些工具的真实返回，不能用分析
-结束后补打的一次 `search_stock_news()` 代替：那次补查与 Agent 消费的证据无关，
-两个方向都会失真——Agent 明明用了新闻却因补查失败而被标成「未纳入新闻面证据」，
-或 Agent 没拿到新闻却因补查有结果而被错误地不提示。
+由 Agent 自己调用搜索工具取得，因此计数和报告历史的查询归属都来自这些工具的真实返回。
 
 用法：pipeline 在 `executor.run()` 前后开启并读取作用域；搜索工具在返回结果时
 记录本次真正交给 Agent 的条数。工具在 ThreadPoolExecutor 中执行，
@@ -19,7 +16,7 @@ from __future__ import annotations
 import logging
 import threading
 from contextvars import ContextVar, Token
-from typing import Optional
+from typing import Any, Optional
 
 logger = logging.getLogger(__name__)
 
@@ -27,9 +24,11 @@ logger = logging.getLogger(__name__)
 class NewsEvidenceAccumulator:
     """线程安全地累计 Agent 本次分析实际消费的新闻条数。"""
 
-    def __init__(self) -> None:
+    def __init__(self, *, query_context: Optional[dict[str, str]] = None) -> None:
         self._lock = threading.Lock()
         self._total = 0
+        self._responses: dict[str, list[Any]] = {}
+        self.query_context = dict(query_context) if query_context else None
 
     def record(self, count: int) -> None:
         """记录一次搜索工具真实返回的条数；零命中也必须记录（记 0）。"""
@@ -46,6 +45,20 @@ class NewsEvidenceAccumulator:
     def total(self) -> int:
         with self._lock:
             return self._total
+
+    def record_response(self, code: str, response: Any) -> None:
+        """Keep the current run's typed results for a bounded report evidence section."""
+        key = _stock_key(code)
+        if not key or not getattr(response, "success", False) or not getattr(response, "results", ()):
+            return
+        with self._lock:
+            responses = self._responses.setdefault(key, [])
+            if len(responses) < 12:
+                responses.append(response)
+
+    def responses_for(self, code: str) -> tuple[Any, ...]:
+        with self._lock:
+            return tuple(self._responses.get(_stock_key(code), ()))
 
     def resolve(self, *, search_available: bool) -> Optional[int]:
         """收敛成 `news_result_count` 的三态语义。
@@ -68,9 +81,9 @@ _CURRENT_ACCUMULATOR: ContextVar[Optional[NewsEvidenceAccumulator]] = ContextVar
 )
 
 
-def activate_news_evidence_scope() -> Token:
+def activate_news_evidence_scope(*, query_context: Optional[dict[str, str]] = None) -> Token:
     """开启一次 Agent 运行的证据作用域，返回重置令牌。"""
-    return _CURRENT_ACCUMULATOR.set(NewsEvidenceAccumulator())
+    return _CURRENT_ACCUMULATOR.set(NewsEvidenceAccumulator(query_context=query_context))
 
 
 def get_current_news_evidence() -> Optional[NewsEvidenceAccumulator]:
@@ -97,3 +110,13 @@ def record_news_evidence(count: int) -> None:
     if accumulator is None:
         return
     accumulator.record(count)
+
+
+def _stock_key(code: str) -> str:
+    return code.strip().upper().removesuffix(".US").replace("-", ".").replace("_", ".") if isinstance(code, str) else ""
+
+
+def record_news_response(code: str, response: Any) -> None:
+    accumulator = _CURRENT_ACCUMULATOR.get()
+    if accumulator is not None:
+        accumulator.record_response(code, response)

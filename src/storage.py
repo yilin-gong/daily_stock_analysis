@@ -39,6 +39,7 @@ from sqlalchemy import (
     Text,
     text,
     select,
+    case,
     and_,
     or_,
     delete,
@@ -60,6 +61,7 @@ from sqlalchemy.exc import IntegrityError, OperationalError
 from src.agent.provider_trace import PROVIDER_TRACE_RETENTION_LIMIT
 from src.config import get_config
 from src.schemas.decision_profile import extract_legacy_decision_profile
+from src.utils.data_processing import normalize_non_finite_json_values, parse_json_field
 from src.utils.sniper_points import extract_sniper_points, parse_sniper_value
 
 logger = logging.getLogger(__name__)
@@ -177,6 +179,19 @@ class StockDaily(Base):
             'data_source': self.data_source,
             'canonical_id': self.canonical_id,
         }
+
+
+class ReportChartPriceWindow(Base):
+    """One independently reconstructed, date-bounded OHLCV edition."""
+
+    __tablename__ = "report_chart_price_windows"
+
+    cache_key = Column(String(64), primary_key=True)
+    payload = Column(Text)
+    saved_at = Column(Float)
+    expires_at = Column(Float)
+    lease_token = Column(String(32))
+    lease_until = Column(Float, index=True)
 
 
 class NewsIntel(Base):
@@ -808,7 +823,7 @@ class AgentProviderTurn(Base):
 
 
 class LLMUsage(Base):
-    """One row per litellm.completion() call — token-usage audit log."""
+    """Model attempt and provider token-usage audit log."""
 
     __tablename__ = 'llm_usage'
 
@@ -878,6 +893,10 @@ class LLMUsage(Base):
     approx_common_prefix_tokens = Column(Integer, nullable=True)
     known_dynamic_marker_positions = Column(Text, nullable=True)
     called_at = Column(DateTime, default=datetime.now, index=True)
+    called_at_utc = Column(DateTime, nullable=True, index=True)
+    receipt_status = Column(String(16), nullable=True)
+    attempt_kind = Column(String(32), nullable=True)
+    backend = Column(String(32), nullable=True)
 
 
 _LLM_USAGE_TELEMETRY_COLUMN_SQL: Dict[str, str] = {
@@ -2258,7 +2277,14 @@ class DatabaseManager(metaclass=_DatabaseManagerMeta):
             return
 
         max_retries = self._sqlite_write_retry_max
-        for column, column_type in _LLM_USAGE_TELEMETRY_COLUMN_SQL.items():
+        added_columns = {
+            **_LLM_USAGE_TELEMETRY_COLUMN_SQL,
+            "called_at_utc": "DATETIME",
+            "receipt_status": "VARCHAR(16)",
+            "attempt_kind": "VARCHAR(32)",
+            "backend": "VARCHAR(32)",
+        }
+        for column, column_type in added_columns.items():
             if column in existing:
                 continue
             for attempt in range(max_retries + 1):
@@ -2288,6 +2314,11 @@ class DatabaseManager(metaclass=_DatabaseManagerMeta):
                             time.sleep(delay)
                         continue
                     raise
+
+        with self._engine.begin() as connection:
+            connection.exec_driver_sql(
+                "CREATE INDEX IF NOT EXISTS ix_llm_usage_called_at_utc ON llm_usage (called_at_utc)"
+            )
 
     def _ensure_intelligence_item_scope_values(self) -> None:
         """Backfill nullable intelligence item scopes so SQLite unique keys work."""
@@ -2478,7 +2509,9 @@ class DatabaseManager(metaclass=_DatabaseManagerMeta):
         finally:
             session.close()
     
-    def has_today_data(self, code: str, target_date: Optional[date] = None) -> bool:
+    def has_today_data(
+        self, code: str, target_date: Optional[date] = None, *, session_close: Optional[datetime] = None,
+    ) -> bool:
         """
         检查是否已有指定日期的数据
         
@@ -2507,7 +2540,16 @@ class DatabaseManager(metaclass=_DatabaseManagerMeta):
                 )
             ).scalar_one_or_none()
             
-            return result is not None
+            if result is None:
+                return False
+            if session_close is None:
+                return True
+            # StockDaily.updated_at is written by datetime.now() in the service timezone.
+            return (
+                result.updated_at is not None
+                and result.updated_at.astimezone(timezone.utc) >= session_close
+                and result.close is not None and 0 < result.close < float("inf")
+            )
     
     def get_latest_data(
         self, 
@@ -2748,11 +2790,11 @@ class DatabaseManager(metaclass=_DatabaseManagerMeta):
                 return None
 
     def save_screening_run(self, payload: Dict[str, Any]) -> int:
-        """Persist one completed screening response without blocking screening on DB errors."""
+        """Persist a completed screening response, freezing U.S. cohorts on first write."""
         run_id = str(payload.get("run_id") or "").strip()
         if not run_id:
             return 0
-        normalized_payload = dict(payload)
+        normalized_payload = normalize_non_finite_json_values(payload)
         warnings = self._screening_warning_values(normalized_payload)
         normalized_payload["warnings"] = warnings
 
@@ -2777,7 +2819,7 @@ class DatabaseManager(metaclass=_DatabaseManagerMeta):
                 ).scalar_one_or_none()
                 if row is None:
                     session.add(ScreeningRun(run_id=run_id, **values))
-                else:
+                elif row.market != "us":
                     for key, value in values.items():
                         setattr(row, key, value)
                 return 1
@@ -2830,13 +2872,37 @@ class DatabaseManager(metaclass=_DatabaseManagerMeta):
                 return None
             return self._screening_run_to_dict(row, include_result=True)
 
+    def get_prior_screening_runs(self, run_id: str, *, limit: int) -> List[Dict[str, Any]]:
+        """Read a bounded set of earlier runs with the anchor's market and strategy."""
+        bounded_limit = max(0, min(int(limit), 20))
+        if not bounded_limit:
+            return []
+        with self.get_session() as session:
+            anchor = session.execute(
+                select(ScreeningRun.id, ScreeningRun.market, ScreeningRun.strategy, ScreeningRun.created_at)
+                .where(ScreeningRun.run_id == run_id)
+            ).one_or_none()
+            if anchor is None:
+                return []
+            earlier = session.execute(
+                select(ScreeningRun).where(
+                    ScreeningRun.market == anchor.market,
+                    ScreeningRun.strategy == anchor.strategy,
+                    or_(
+                        ScreeningRun.created_at < anchor.created_at,
+                        and_(ScreeningRun.created_at == anchor.created_at, ScreeningRun.id < anchor.id),
+                    ),
+                ).order_by(desc(ScreeningRun.created_at), desc(ScreeningRun.id)).limit(bounded_limit)
+            ).scalars()
+            return [self._screening_run_to_dict(row, include_result=True) for row in earlier]
+
     @staticmethod
     def _optional_int(value: Any) -> Optional[int]:
         if value is None or value == "":
             return None
         try:
             return int(value)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             return None
 
     @staticmethod
@@ -2856,10 +2922,7 @@ class DatabaseManager(metaclass=_DatabaseManagerMeta):
 
     @staticmethod
     def _screening_json_list(value: Optional[str]) -> List[Any]:
-        try:
-            decoded = json.loads(value or "[]")
-        except (TypeError, ValueError):
-            return []
+        decoded = parse_json_field(value)
         return decoded if isinstance(decoded, list) else []
 
     @staticmethod
@@ -2908,10 +2971,7 @@ class DatabaseManager(metaclass=_DatabaseManagerMeta):
             "created_at": row.created_at.isoformat() if row.created_at else None,
         }
         if include_result:
-            try:
-                result = json.loads(row.result_json or "{}")
-            except (TypeError, ValueError):
-                result = {}
+            result = parse_json_field(row.result_json)
             payload["result"] = result if isinstance(result, dict) else {}
         return payload
 
@@ -2962,6 +3022,28 @@ class DatabaseManager(metaclass=_DatabaseManagerMeta):
 
             return list(results)
 
+    @staticmethod
+    def _scheduled_us_review_coverage(context: Any) -> Optional[Tuple[date, int]]:
+        from src.services.us_sector_snapshot import _PUBLICATION_DELAY, is_complete_us_sector_review_snapshot
+
+        payload = context.get("market_review_payload") if isinstance(context, dict) else None
+        if not isinstance(payload, dict) or payload.get("region") != "us":
+            return None
+        sector_snapshot = payload.get("us_sector_snapshot")
+        if not isinstance(sector_snapshot, dict):
+            return None
+        try:
+            session_date = date.fromisoformat(payload.get("date"))
+            close = datetime.fromisoformat(sector_snapshot.get("as_of"))
+            review_time = close + _PUBLICATION_DELAY
+        except (TypeError, ValueError, OverflowError):
+            return None
+        if payload.get("date") != session_date.isoformat() or not is_complete_us_sector_review_snapshot(
+            sector_snapshot, session_date, review_time=review_time, allow_partial=True,
+        ):
+            return None
+        return session_date, sector_snapshot["coverage"]["priced_sectors"]
+
     def save_analysis_history(
         self,
         result: Any,
@@ -2969,7 +3051,8 @@ class DatabaseManager(metaclass=_DatabaseManagerMeta):
         report_type: str,
         news_content: Optional[str],
         context_snapshot: Optional[Dict[str, Any]] = None,
-        save_snapshot: bool = True
+        save_snapshot: bool = True,
+        replace_existing_review: bool = False,
     ) -> int:
         """
         保存分析结果历史记录。
@@ -2987,8 +3070,14 @@ class DatabaseManager(metaclass=_DatabaseManagerMeta):
             context_text = self._safe_json_dumps(context_snapshot)
 
         try:
+            review_coverage = None
+            if replace_existing_review and report_type == "market_review" and query_id:
+                review_coverage = self._scheduled_us_review_coverage(context_snapshot) if context_text else None
+                if review_coverage is None:
+                    return 0
+
             def _write(session: Session) -> int:
-                history = AnalysisHistory(
+                values = dict(
                     query_id=query_id,
                     code=result.code,
                     name=result.name,
@@ -3006,7 +3095,30 @@ class DatabaseManager(metaclass=_DatabaseManagerMeta):
                     take_profit=sniper_points.get("take_profit"),
                     created_at=datetime.now(),
                 )
-                session.add(history)
+                history = None
+                if review_coverage is not None:
+                    history = session.scalar(
+                        select(AnalysisHistory).where(
+                            AnalysisHistory.query_id == query_id,
+                            AnalysisHistory.code == result.code,
+                            AnalysisHistory.report_type == "market_review",
+                        ).order_by(desc(AnalysisHistory.id)).limit(1)
+                    )
+                if history is None:
+                    history = AnalysisHistory(**values)
+                    session.add(history)
+                else:
+                    try:
+                        existing_context = json.loads(history.context_snapshot or "{}")
+                    except (ValueError, RecursionError):
+                        existing_context = None
+                    existing_coverage = self._scheduled_us_review_coverage(existing_context)
+                    if existing_coverage is not None and (
+                        existing_coverage[0] != review_coverage[0] or existing_coverage[1] >= review_coverage[1]
+                    ):
+                        return int(history.id or 0)
+                    for key, value in values.items():
+                        setattr(history, key, value)
                 session.flush()
                 return int(history.id or 0)
             return self._run_write_transaction(
@@ -3024,6 +3136,7 @@ class DatabaseManager(metaclass=_DatabaseManagerMeta):
         code: Optional[str] = None,
         diagnostics: Optional[Dict[str, Any]] = None,
         notification_runs: Optional[List[Dict[str, Any]]] = None,
+        expected_market_review_generated_at: Optional[str] = None,
     ) -> int:
         """
         更新已保存分析历史的运行诊断快照。
@@ -3057,6 +3170,14 @@ class DatabaseManager(metaclass=_DatabaseManagerMeta):
                             context_snapshot = parsed
                     except Exception:
                         context_snapshot = {}
+
+                if expected_market_review_generated_at is not None:
+                    payload = context_snapshot.get("market_review_payload")
+                    if (
+                        row.report_type != "market_review" or not isinstance(payload, dict)
+                        or payload.get("generated_at") != expected_market_review_generated_at
+                    ):
+                        return 0
 
                 if diagnostics is not None:
                     context_snapshot["diagnostics"] = diagnostics
@@ -3780,7 +3901,7 @@ class DatabaseManager(metaclass=_DatabaseManagerMeta):
         安全序列化为 JSON 字符串
         """
         try:
-            return json.dumps(data, ensure_ascii=False, default=str)
+            return json.dumps(normalize_non_finite_json_values(data), ensure_ascii=False, default=str, allow_nan=False)
         except Exception:
             return json.dumps(str(data), ensure_ascii=False)
 
@@ -4218,7 +4339,7 @@ class DatabaseManager(metaclass=_DatabaseManagerMeta):
                 model=model,
                 anchor_user_message_id=int(anchor_user_message_id or 0),
                 anchor_assistant_message_id=int(anchor_assistant_message_id or 0),
-                messages_json=json.dumps(messages or [], ensure_ascii=False, default=str),
+                messages_json=self._safe_json_dumps(messages or []),
                 contains_reasoning=bool(contains_reasoning),
                 contains_tool_calls=bool(contains_tool_calls),
                 contains_thinking_blocks=bool(contains_thinking_blocks),
@@ -4544,9 +4665,13 @@ class DatabaseManager(metaclass=_DatabaseManagerMeta):
         completion_tokens: int,
         total_tokens: int,
         stock_code: Optional[str] = None,
+        receipt_status: Optional[str] = None,
+        attempt_kind: Optional[str] = None,
+        backend: Optional[str] = None,
         **telemetry: Any,
     ) -> None:
         """Append one LLM call record to llm_usage."""
+        called_at = datetime.now(timezone.utc)
         row_values: Dict[str, Any] = {
             "call_type": call_type,
             "model": model or "unknown",
@@ -4554,6 +4679,11 @@ class DatabaseManager(metaclass=_DatabaseManagerMeta):
             "prompt_tokens": prompt_tokens,
             "completion_tokens": completion_tokens,
             "total_tokens": total_tokens,
+            "called_at": called_at.astimezone().replace(tzinfo=None),
+            "called_at_utc": called_at.replace(tzinfo=None),
+            "receipt_status": receipt_status,
+            "attempt_kind": attempt_kind,
+            "backend": backend,
         }
         for column in _LLM_USAGE_TELEMETRY_COLUMN_SQL:
             row_values[column] = None if column in _LLM_USAGE_DROPPED_FREE_TEXT_COLUMNS else telemetry.get(column)
@@ -4576,9 +4706,15 @@ class DatabaseManager(metaclass=_DatabaseManagerMeta):
             total_tokens, max_total_tokens}
         """
         with self.session_scope() as session:
-            base_filter = and_(
-                LLMUsage.called_at >= from_dt,
-                LLMUsage.called_at <= to_dt,
+            legacy_filter, utc_filter = self._llm_usage_time_filters(from_dt, to_dt)
+            base_filter = or_(legacy_filter, utc_filter)
+            legacy_counts_known = or_(LLMUsage.prompt_tokens > 0, LLMUsage.completion_tokens > 0, LLMUsage.total_tokens > 0)
+            usage_counts = (
+                func.count(case((LLMUsage.receipt_status == "missing", 1))).label("missing_receipt_calls"),
+                func.count(case((or_(
+                    LLMUsage.receipt_status == "unknown", and_(LLMUsage.receipt_status.is_(None), ~legacy_counts_known),
+                ), 1))).label("unknown_receipt_calls"),
+                func.count(case((LLMUsage.attempt_kind == "integrity_retry", 1))).label("integrity_retry_calls"),
             )
 
             # Overall totals
@@ -4588,6 +4724,7 @@ class DatabaseManager(metaclass=_DatabaseManagerMeta):
                     func.coalesce(func.sum(LLMUsage.prompt_tokens), 0).label("prompt_tokens"),
                     func.coalesce(func.sum(LLMUsage.completion_tokens), 0).label("completion_tokens"),
                     func.coalesce(func.sum(LLMUsage.total_tokens), 0).label("tokens"),
+                    *usage_counts,
                 ).where(base_filter)
             ).one()
 
@@ -4599,6 +4736,7 @@ class DatabaseManager(metaclass=_DatabaseManagerMeta):
                     func.coalesce(func.sum(LLMUsage.prompt_tokens), 0).label("prompt_tokens"),
                     func.coalesce(func.sum(LLMUsage.completion_tokens), 0).label("completion_tokens"),
                     func.coalesce(func.sum(LLMUsage.total_tokens), 0).label("tokens"),
+                    *usage_counts,
                 )
                 .where(base_filter)
                 .group_by(LLMUsage.call_type)
@@ -4614,6 +4752,7 @@ class DatabaseManager(metaclass=_DatabaseManagerMeta):
                     func.coalesce(func.sum(LLMUsage.completion_tokens), 0).label("completion_tokens"),
                     func.coalesce(func.sum(LLMUsage.total_tokens), 0).label("tokens"),
                     func.coalesce(func.max(LLMUsage.total_tokens), 0).label("max_total_tokens"),
+                    *usage_counts,
                 )
                 .where(base_filter)
                 .group_by(LLMUsage.model)
@@ -4625,6 +4764,9 @@ class DatabaseManager(metaclass=_DatabaseManagerMeta):
             "total_prompt_tokens": totals.prompt_tokens,
             "total_completion_tokens": totals.completion_tokens,
             "total_tokens": totals.tokens,
+            "missing_receipt_calls": totals.missing_receipt_calls,
+            "unknown_receipt_calls": totals.unknown_receipt_calls,
+            "integrity_retry_calls": totals.integrity_retry_calls,
             "by_call_type": [
                 {
                     "call_type": r.call_type,
@@ -4632,6 +4774,9 @@ class DatabaseManager(metaclass=_DatabaseManagerMeta):
                     "prompt_tokens": r.prompt_tokens,
                     "completion_tokens": r.completion_tokens,
                     "total_tokens": r.tokens,
+                    "missing_receipt_calls": r.missing_receipt_calls,
+                    "unknown_receipt_calls": r.unknown_receipt_calls,
+                    "integrity_retry_calls": r.integrity_retry_calls,
                 }
                 for r in by_type_rows
             ],
@@ -4643,10 +4788,29 @@ class DatabaseManager(metaclass=_DatabaseManagerMeta):
                     "completion_tokens": r.completion_tokens,
                     "total_tokens": r.tokens,
                     "max_total_tokens": r.max_total_tokens,
+                    "missing_receipt_calls": r.missing_receipt_calls,
+                    "unknown_receipt_calls": r.unknown_receipt_calls,
+                    "integrity_retry_calls": r.integrity_retry_calls,
                 }
                 for r in by_model_rows
             ],
         }
+
+    @staticmethod
+    def _llm_usage_time_filters(from_dt: datetime, to_dt: datetime):
+        # Unmarked rows retain the wall clock they were originally stored in.
+        # There is no way to recover an old row's source timezone or DST fold.
+        return (
+            and_(
+                LLMUsage.called_at_utc.is_(None),
+                LLMUsage.called_at >= from_dt.replace(tzinfo=None),
+                LLMUsage.called_at <= to_dt.replace(tzinfo=None),
+            ),
+            and_(
+                LLMUsage.called_at_utc >= from_dt.astimezone(timezone.utc).replace(tzinfo=None),
+                LLMUsage.called_at_utc <= to_dt.astimezone(timezone.utc).replace(tzinfo=None),
+            ),
+        )
 
     def get_llm_usage_records(
         self,
@@ -4661,27 +4825,34 @@ class DatabaseManager(metaclass=_DatabaseManagerMeta):
         newest call first, and limit is clamped to the public API range.
         """
         normalized_limit = max(1, min(int(limit or 50), 200))
+        legacy_filter, utc_filter = self._llm_usage_time_filters(from_dt, to_dt)
+        select_record = select(
+            LLMUsage.id,
+            LLMUsage.call_type,
+            LLMUsage.model,
+            LLMUsage.stock_code,
+            LLMUsage.prompt_tokens,
+            LLMUsage.completion_tokens,
+            LLMUsage.total_tokens,
+            LLMUsage.called_at,
+            LLMUsage.called_at_utc,
+            LLMUsage.receipt_status,
+            LLMUsage.attempt_kind,
+            LLMUsage.backend,
+        )
         with self.session_scope() as session:
-            rows = session.execute(
-                select(
-                    LLMUsage.id,
-                    LLMUsage.call_type,
-                    LLMUsage.model,
-                    LLMUsage.stock_code,
-                    LLMUsage.prompt_tokens,
-                    LLMUsage.completion_tokens,
-                    LLMUsage.total_tokens,
-                    LLMUsage.called_at,
-                )
-                .where(
-                    and_(
-                        LLMUsage.called_at >= from_dt,
-                        LLMUsage.called_at <= to_dt,
-                    )
-                )
-                .order_by(desc(LLMUsage.called_at), desc(LLMUsage.id))
-                .limit(normalized_limit)
-            ).all()
+            rows = []
+            for time_filter, clock in ((legacy_filter, LLMUsage.called_at), (utc_filter, LLMUsage.called_at_utc)):
+                rows.extend(session.execute(
+                    select_record.where(time_filter).order_by(desc(clock), desc(LLMUsage.id)).limit(normalized_limit)
+                ))
+
+        def sort_time(row):
+            stamp = (row.called_at_utc.replace(tzinfo=timezone.utc) if row.called_at_utc is not None
+                     else row.called_at.replace(tzinfo=to_dt.tzinfo))
+            return stamp.astimezone(timezone.utc), row.id
+
+        rows.sort(key=sort_time, reverse=True)
 
         return [
             {
@@ -4692,9 +4863,15 @@ class DatabaseManager(metaclass=_DatabaseManagerMeta):
                 "prompt_tokens": r.prompt_tokens,
                 "completion_tokens": r.completion_tokens,
                 "total_tokens": r.total_tokens,
-                "called_at": r.called_at,
+                "receipt_status": r.receipt_status or (
+                    "recorded" if any((r.prompt_tokens, r.completion_tokens, r.total_tokens)) else "unknown"
+                ),
+                "attempt_kind": r.attempt_kind,
+                "backend": r.backend,
+                "called_at": (r.called_at_utc.replace(tzinfo=timezone.utc)
+                              if r.called_at_utc is not None else r.called_at),
             }
-            for r in rows
+            for r in rows[:normalized_limit]
         ]
 
 
@@ -4709,6 +4886,9 @@ def persist_llm_usage(
     model: str,
     call_type: str,
     stock_code: Optional[str] = None,
+    *,
+    attempt_kind: Optional[str] = None,
+    backend: Optional[str] = None,
 ) -> None:
     """Fire-and-forget: write one LLM call record to llm_usage. Never raises."""
     try:
@@ -4720,6 +4900,11 @@ def persist_llm_usage(
         prompt_tokens = _coerce_llm_usage_non_negative_int(usage.get("prompt_tokens")) or 0
         completion_tokens = _coerce_llm_usage_non_negative_int(usage.get("completion_tokens")) or 0
         total_tokens = _coerce_llm_usage_non_negative_int(usage.get("total_tokens")) or 0
+        receipt_status = None
+        if attempt_kind is not None:
+            receipt_status = _llm_usage_receipt_status(usage, (prompt_tokens, completion_tokens, total_tokens))
+            if receipt_status == "missing":
+                prompt_tokens = completion_tokens = total_tokens = 0
         telemetry = {
             column: usage.get(column)
             for column in _LLM_USAGE_TELEMETRY_COLUMN_SQL
@@ -4769,10 +4954,31 @@ def persist_llm_usage(
             completion_tokens=completion_tokens,
             total_tokens=total_tokens,
             stock_code=stock_code,
+            receipt_status=receipt_status,
+            attempt_kind=attempt_kind,
+            backend=backend,
             **telemetry,
         )
     except Exception as exc:
         logging.getLogger(__name__).warning("[LLM usage] failed to persist usage record: %s", exc)
+
+
+def _llm_usage_receipt_status(usage: Dict[str, Any], counts: Tuple[int, int, int]) -> str:
+    if usage.get("usage_available") is False or usage.get("cache_observation") in ("no_usage", "invalid_provider_usage"):
+        return "missing"
+    if any(counts):
+        return "recorded"
+    # LiteLLM sets the normalized values only when the provider actually
+    # reports a valid count. Its public defaults are zero even without usage.
+    normalized_keys = ("normalized_prompt_tokens", "normalized_completion_tokens", "normalized_total_tokens")
+    if any(_coerce_llm_usage_non_negative_int(usage.get(key)) is not None for key in normalized_keys):
+        return "recorded"
+    total_keys = ("prompt_tokens", "completion_tokens", "total_tokens")
+    if usage.get("usage_available") is True and any(
+        _coerce_llm_usage_non_negative_int(usage.get(key)) is not None for key in total_keys
+    ):
+        return "recorded"
+    return "missing"
 
 
 def _coerce_llm_usage_non_negative_int(value: Any) -> Optional[int]:

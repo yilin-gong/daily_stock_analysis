@@ -6,11 +6,13 @@ FinnhubFetcher offline unit tests.
 import os
 import sys
 import unittest
+from datetime import datetime, timezone
 from unittest.mock import patch, MagicMock
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
 
 from src.config import Config
+from data_provider.realtime_types import RealtimeSource
 
 
 def _make_mock_response(json_data, status_code=200):
@@ -88,6 +90,24 @@ class TestFinnhubFetcherFetchRaw(unittest.TestCase):
         self.assertIn('c', df.columns)
 
     @patch('data_provider.finnhub_fetcher.requests.get')
+    def test_daily_candle_range_includes_whole_end_date_in_utc(self, mock_get):
+        cases = [('2026-12-04', '2026-12-04'), ('2026-03-06', '2026-03-09')]
+        for first_day, last_day in cases:
+            with self.subTest(first_day=first_day, last_day=last_day), patch.object(self.fetcher, 'random_sleep'):
+                end_candle = datetime.fromisoformat(f'{last_day}T00:00:00+00:00')
+                mock_get.return_value = _make_mock_response({
+                    's': 'ok', 't': [int(end_candle.timestamp())], 'o': [150],
+                    'h': [151], 'l': [149], 'c': [150], 'v': [1000],
+                })
+                bars = self.fetcher._fetch_raw_data('AAPL', first_day, last_day)
+                params = mock_get.call_args.kwargs['params']
+                start = datetime.fromtimestamp(params['from'], timezone.utc)
+                end = datetime.fromtimestamp(params['to'], timezone.utc)
+                self.assertEqual(start.isoformat(), f'{first_day}T00:00:00+00:00')
+                self.assertEqual(end.isoformat(), f'{last_day}T23:59:59+00:00')
+                self.assertLess(bars.iloc[0]['t'], params['to'])
+
+    @patch('data_provider.finnhub_fetcher.requests.get')
     def test_fetch_raw_empty_response(self, mock_get):
         from data_provider.base import DataFetchError
         mock_get.return_value = _make_mock_response({
@@ -98,10 +118,32 @@ class TestFinnhubFetcherFetchRaw(unittest.TestCase):
 
     @patch('data_provider.finnhub_fetcher.requests.get')
     def test_fetch_raw_http_error(self, mock_get):
-        from data_provider.base import DataFetchError
-        mock_get.side_effect = Exception("connection timeout")
-        with self.assertRaises(DataFetchError):
+        import traceback
+
+        import requests
+
+        from data_provider.base import DataFetchError, summarize_exception, unwrap_exception
+
+        response = requests.Response()
+        response.status_code = 403
+        mock_get.side_effect = requests.HTTPError(
+            f"failure: https://finnhub.io/api/v1/stock/candle?token={self.fetcher._api_key}", response=response,
+        )
+        with self.assertRaises(DataFetchError) as failure:
             self.fetcher._fetch_raw_data('AAPL', '2024-06-10', '2024-06-11')
+        self.assertIs(unwrap_exception(failure.exception), failure.exception)
+        self.assertIn("HTTP 403", str(failure.exception))
+        self.assertNotIn(self.fetcher._api_key, str(summarize_exception(failure.exception)))
+        self.assertNotIn(self.fetcher._api_key, ''.join(traceback.format_exception(failure.exception)))
+        with self.assertLogs("data_provider.finnhub_fetcher", level="DEBUG") as logs:
+            self.assertIsNone(self.fetcher.get_realtime_quote("AAPL"))
+            self.assertIsNone(self.fetcher.get_stock_name("AAPL"))
+        self.assertNotIn(self.fetcher._api_key, " ".join(logs.output))
+        for request in mock_get.call_args_list:
+            self.assertNotIn(self.fetcher._api_key, str(request.args))
+            self.assertNotIn(self.fetcher._api_key, str(request.kwargs["params"]))
+            self.assertEqual(request.kwargs["headers"]["X-Finnhub-Token"], self.fetcher._api_key)
+            self.assertIs(request.kwargs["allow_redirects"], False)
 
 
 class TestFinnhubFetcherRealtimeQuote(unittest.TestCase):
@@ -114,6 +156,7 @@ class TestFinnhubFetcherRealtimeQuote(unittest.TestCase):
 
     @patch('data_provider.finnhub_fetcher.requests.get')
     def test_realtime_quote_us_stock(self, mock_get):
+        provider_time = datetime(2024, 6, 12, 0, 30, tzinfo=timezone.utc)
         mock_get.return_value = _make_mock_response({
             'c': 150.0,
             'd': 2.0,
@@ -122,7 +165,7 @@ class TestFinnhubFetcherRealtimeQuote(unittest.TestCase):
             'l': 148.0,
             'o': 149.0,
             'pc': 148.0,
-            't': 1718172800,
+            't': int(provider_time.timestamp()),
             'v': 5000000,
         })
         quote = self.fetcher.get_realtime_quote('AAPL')
@@ -130,6 +173,20 @@ class TestFinnhubFetcherRealtimeQuote(unittest.TestCase):
         self.assertEqual(quote.code, 'AAPL')
         self.assertAlmostEqual(quote.price, 150.0)
         self.assertAlmostEqual(quote.change_pct, 1.35)
+        self.assertIs(quote.source, RealtimeSource.FINNHUB)
+        self.assertEqual(quote.provider_timestamp, provider_time.isoformat())
+        self.assertEqual(quote.quote_date, "2024-06-11")
+
+    @patch('data_provider.finnhub_fetcher.requests.get')
+    def test_unusable_timestamp_keeps_price_without_freshness(self, mock_get):
+        with patch.object(self.fetcher, 'random_sleep'):
+            for timestamp in (None, 0, True, 'unknown', float('inf'), 9_000_000_000):
+                with self.subTest(timestamp=timestamp):
+                    mock_get.return_value = _make_mock_response({'c': 150.0, 't': timestamp})
+                    quote = self.fetcher.get_realtime_quote('AAPL')
+                    self.assertEqual(quote.price, 150.0)
+                    self.assertIsNone(quote.provider_timestamp)
+                    self.assertIsNone(quote.quote_date)
 
     def test_realtime_quote_non_us_stock(self):
         quote = self.fetcher.get_realtime_quote('600519')

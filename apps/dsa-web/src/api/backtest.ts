@@ -4,7 +4,6 @@ import type {
   BacktestRunRequest,
   BacktestRunResponse,
   BacktestResultsResponse,
-  BacktestResultItem,
   PerformanceMetrics,
   BacktestPhaseFilter,
 } from '../types/backtest';
@@ -28,6 +27,7 @@ export const backtestApi = {
     const response = await apiClient.post<Record<string, unknown>>(
       '/api/v1/backtest/run',
       requestData,
+      { timeout: 300_000 },
     );
     return toCamelCase<BacktestRunResponse>(response.data);
   },
@@ -59,12 +59,11 @@ export const backtestApi = {
     );
 
     const data = toCamelCase<BacktestResultsResponse>(response.data);
-    return {
-      total: data.total,
-      page: data.page,
-      limit: data.limit,
-      items: (data.items || []).map(item => toCamelCase<BacktestResultItem>(item)),
-    };
+    if (!Array.isArray(data?.items) || !Number.isInteger(data.total) || data.total < 0
+      || !Number.isInteger(data.page) || data.page < 1 || !Number.isInteger(data.limit) || data.limit < 1) {
+      throw new Error('Invalid backtest results response');
+    }
+    return data;
   },
 
   /**

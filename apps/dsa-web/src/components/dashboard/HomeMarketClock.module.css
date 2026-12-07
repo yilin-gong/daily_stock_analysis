@@ -1,0 +1,16 @@
+.block { display: grid; justify-items: end; gap: .28rem; min-width: 0; color: hsl(var(--secondary-text)); }
+.clock, .schedule { display: flex; flex-wrap: wrap; align-items: baseline; gap: .18rem .55rem; }
+.clock { font-size: .8rem; }
+.clock svg { flex: none; align-self: center; }
+.clock time { display: inline-flex; align-items: baseline; gap: .5rem; }
+.clock strong { color: hsl(var(--foreground)); font-size: .93rem; font-weight: 650; font-variant-numeric: tabular-nums; }
+.clock > span { padding-inline-start: .55rem; border-inline-start: 1px solid var(--border-subtle-hover); }
+.schedule { font-size: .74rem; }
+.schedule strong, .schedule time { font-variant-numeric: tabular-nums; color: hsl(var(--foreground)); }
+.schedule strong { font-weight: 600; }
+
+@media (max-width: 520px) {
+  .block { width: 100%; justify-items: start; }
+  .clock { gap: .18rem .4rem; font-size: .74rem; }
+  .clock svg { display: none; }
+}

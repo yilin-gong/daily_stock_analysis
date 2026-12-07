@@ -420,51 +420,135 @@ class SupportedLanguageDisclosureTestCase(unittest.TestCase):
 
 
 class PipelineCountSemanticsTestCase(unittest.TestCase):
-    """计数的三态语义必须在 pipeline 侧就正确产生，否则展示层再周全也无用。
+    """报告计数和披露取自本次分析的新闻检索。"""
 
-    两个曾经的缺口：
-    1. 搜索服务整体失败（intel_results 为空）时计数停留在 None，
-       于是「所有搜索源全线失败」这一最该提示的场景反而不提示；
-    2. Agent 模式（_analyze_with_agent）自行检索却从不记录计数，
-       该路径下零命中永远静默。
-    """
+    def test_legacy_report_distinguishes_missing_failed_empty_and_returned_news(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock, patch
 
-    def _read_pipeline_source(self):
-        from pathlib import Path
-
-        return (Path(__file__).resolve().parents[1] / "src" / "core" / "pipeline.py").read_text(
-            encoding="utf-8"
+        from src.enums import ReportType
+        from src.services.run_diagnostics import (
+            activate_run_diagnostic_context, record_provider_run, reset_run_diagnostic_context,
         )
+        from tests.test_pipeline_market_phase_context import _make_pipeline, _phase_payload
 
-    def test_count_set_to_zero_once_search_is_attempted(self):
-        """检索一旦发起就置 0，不能等到拿到结果对象才赋值。"""
-        src = self._read_pipeline_source()
-        idx = src.index("开始多维度情报搜索")
-        window = src[idx : idx + 600]
-
-        self.assertIn("news_result_count = 0", window)
-        self.assertLess(
-            window.index("news_result_count = 0"),
-            window.index("search_comprehensive_intel"),
-            "计数必须在发起检索之前置 0，否则整体失败时会落回 None",
+        cases = (
+            ("unconfigured", False, {}, None, None),
+            ("error", True, {}, "UpstreamError", 0),
+            ("no_results", True, {"latest_news": _StubSearchResponse(0)}, "NoNewsResults", 0),
+            ("results", True, {
+                "latest_news": _StubSearchResponse(2),
+                "risk_check": _StubSearchResponse(3, success=False),
+            }, None, 2),
         )
+        for status, available, responses, error, count in cases:
+            with self.subTest(status=status):
+                pipeline = _make_pipeline()
+                pipeline.config.generation_backend = "litellm"
+                pipeline._load_persisted_intelligence_context = Mock(return_value=None)
+                pipeline.search_service.is_available = available
+                pipeline.search_service.format_intel_report.return_value = "Verified news input"
+                phase = SimpleNamespace(to_dict=_phase_payload)
 
-    def test_post_hoc_persistence_query_does_not_write_the_count(self):
-        """分析结束后的补查只为持久化情报，绝不能回写计数。
+                def search(*_args, **_kwargs):
+                    record_provider_run(
+                        data_type="news_search", provider="stub", operation="search_comprehensive_intel",
+                        success=error is None, error_type=error, record_count=count,
+                    )
+                    return responses
 
-        它发生在 executor.run() 之后，与 Agent 实际消费的证据无关；用它做披露
-        判定会两个方向都失真（review OR-COR-5f5d7a2e）。真正的计数由
-        src/agent/news_evidence.py 的证据作用域收集。
-        """
-        src = self._read_pipeline_source()
-        idx = src.index("Agent 模式: 新闻情报已保存")
-        window = src[max(0, idx - 1200) : idx]
-        # 只看代码：解释这条约束的注释本身就含有该标识符。
-        code_only = "\n".join(
-            line for line in window.splitlines() if not line.strip().startswith("#")
+                pipeline.search_service.search_comprehensive_intel.side_effect = search
+                token = activate_run_diagnostic_context(query_id="report-news-test", stock_code="600519")
+                try:
+                    with patch("src.core.pipeline.build_market_phase_context", return_value=phase):
+                        result = pipeline.analyze_stock("600519", ReportType.SIMPLE, "report-news-test")
+                finally:
+                    reset_run_diagnostic_context(token)
+
+                self.assertTrue(result.success)
+                self.assertEqual(result.news_result_count, count)
+                self.assertEqual(result.news_search_status, status)
+                self.assertEqual(result.news_evidence_present, bool(count))
+                self.assertEqual(pipeline.search_service.search_comprehensive_intel.call_count, int(available))
+                persisted = pipeline.db.save_analysis_history.call_args.kwargs
+                self.assertEqual(persisted["context_snapshot"].get("news_result_count"), count)
+                self.assertEqual(persisted["context_snapshot"]["news_search_status"], status)
+                if count:
+                    self.assertEqual(pipeline.analyzer.analyze.call_args.kwargs["news_context"], "Verified news input")
+                    pipeline.db.save_news_intel.assert_called_once()
+                else:
+                    self.assertIsNone(pipeline.analyzer.analyze.call_args.kwargs["news_context"])
+                    pipeline.db.save_news_intel.assert_not_called()
+
+    def test_agent_report_only_counts_tool_results_without_post_analysis_search(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock, patch
+
+        from src.agent.executor import AgentResult
+        from src.agent.tools.search_tools import _handle_search_comprehensive_intel
+        from src.enums import ReportType
+        from src.services.run_diagnostics import (
+            activate_run_diagnostic_context, record_provider_run, reset_run_diagnostic_context,
         )
+        from tests.test_pipeline_market_phase_context import _make_pipeline, _phase_payload
 
-        self.assertNotIn("result.news_result_count", code_only)
+        cases = (
+            ("unconfigured", False, False, None),
+            ("not_searched", True, False, 0),
+            ("no_results", True, True, 0),
+            ("results", True, True, 2),
+        )
+        for status, available, use_tool, count in cases:
+            with self.subTest(status=status):
+                pipeline = _make_pipeline(agent_mode=True)
+                pipeline.config.generation_backend = "litellm"
+                pipeline._ensure_agent_history = Mock()
+                pipeline._load_persisted_intelligence_context = Mock(return_value=None)
+                pipeline.search_service.is_available = available
+                pipeline.search_service.format_intel_report.return_value = "Fixture tool results"
+                pipeline.search_service.search_stock_news.return_value = _StubSearchResponse(5)
+                phase = SimpleNamespace(to_dict=_phase_payload)
+
+                def search(*_args, **_kwargs):
+                    record_provider_run(
+                        data_type="news_search", provider="stub", operation="search_comprehensive_intel",
+                        success=bool(count), error_type=None if count else "NoNewsResults", record_count=count,
+                    )
+                    return {"latest_news": _StubSearchResponse(count)}
+
+                def run(_message, *, context):
+                    if use_tool:
+                        _handle_search_comprehensive_intel("600519", "贵州茅台")
+                    return AgentResult(success=True, model="fixture-agent", content="{}", dashboard={"stock_name": "贵州茅台"})
+
+                pipeline.search_service.search_comprehensive_intel.side_effect = search
+                executor = Mock()
+                executor.run.side_effect = run
+                token = activate_run_diagnostic_context(query_id="agent-news-test", stock_code="600519")
+                try:
+                    with (
+                        patch("src.core.pipeline.build_market_phase_context", return_value=phase),
+                        patch("src.agent.factory.build_agent_executor", return_value=executor),
+                        patch("src.agent.tools.search_tools._get_search_service", return_value=pipeline.search_service),
+                        patch("src.agent.tools.search_tools._get_db", return_value=pipeline.db),
+                    ):
+                        result = pipeline.analyze_stock("600519", ReportType.SIMPLE, "agent-news-test")
+                finally:
+                    reset_run_diagnostic_context(token)
+
+                self.assertTrue(result.success)
+                self.assertEqual(result.news_result_count, count)
+                self.assertEqual(result.news_search_status, status)
+                self.assertEqual(result.news_evidence_present, bool(count))
+                self.assertEqual(pipeline.search_service.search_comprehensive_intel.call_count, int(use_tool))
+                pipeline.search_service.search_stock_news.assert_not_called()
+                persisted = pipeline.db.save_analysis_history.call_args.kwargs
+                self.assertEqual(persisted["context_snapshot"].get("news_result_count"), count)
+                self.assertEqual(persisted["context_snapshot"]["news_search_status"], status)
+                if count:
+                    pipeline.db.save_news_intel.assert_called_once()
+                else:
+                    pipeline.db.save_news_intel.assert_not_called()
 
 
 class _StubSearchResult:

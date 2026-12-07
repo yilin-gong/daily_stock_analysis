@@ -1,0 +1,1108 @@
+{
+  "rows": [
+    {
+      "fiscal_quarter": 3,
+      "fiscal_year": 2026,
+      "payload": {
+        "call_at": "2026-10-21T17:30:00-04:00",
+        "call_date": "2026-10-21",
+        "call_date_source_url": "https://finance.yahoo.com/quote/TSLA/earnings/TSLA-Q3-2026-earnings_call-712902.html",
+        "first_observed_at": "2026-12-06T01:27:33.910787+00:00",
+        "published_at": null,
+        "reason": null,
+        "source_kind": "prepared_remarks",
+        "source_label": "Yahoo Finance / Quartr",
+        "source_quality": "live",
+        "source_url": "https://finance.yahoo.com/quote/TSLA/earnings/TSLA-Q3-2026-earnings_call-712902.html",
+        "summary": [
+          {
+            "category": "management",
+            "format": "excerpt",
+            "speaker": "Vaibhav Taneja",
+            "text": "We ended the quarter with positive free cash flow of over $1.5 billion and an overall cash and investment balance of over $45 billion.",
+            "text_zh": null
+          }
+        ]
+      },
+      "period_end": "2026-09-30",
+      "period_proof": {
+        "accepted_at": "2026-10-22T00:12:41+00:00",
+        "accession": "0001628280-26-066775",
+        "kind": "sec_filing",
+        "url": "https://www.sec.gov/Archives/edgar/data/1318605/000162828026066775/tsla-20260930.htm"
+      },
+      "symbol": "TSLA"
+    },
+    {
+      "fiscal_quarter": 3,
+      "fiscal_year": 2026,
+      "payload": {
+        "call_at": "2026-10-20T16:30:00-04:00",
+        "call_date": "2026-10-20",
+        "call_date_source_url": "https://finance.yahoo.com/quote/SPCX/earnings/SPCX-Q3-2026-earnings_call-723936.html",
+        "first_observed_at": "2026-12-06T01:27:36.154134+00:00",
+        "published_at": null,
+        "reason": null,
+        "source_kind": "prepared_remarks",
+        "source_label": "Yahoo Finance / Quartr",
+        "source_quality": "live",
+        "source_url": "https://finance.yahoo.com/quote/SPCX/earnings/SPCX-Q3-2026-earnings_call-723936.html",
+        "summary": [
+          {
+            "category": "management",
+            "format": "excerpt",
+            "speaker": "Andrea Williams",
+            "text": "Net income of $4.4 billion, an improvement of $5.5 billion from a net loss of $1.1 billion.",
+            "text_zh": null
+          }
+        ]
+      },
+      "period_end": "2026-09-30",
+      "period_proof": {
+        "accepted_at": "2026-10-22T20:03:05+00:00",
+        "accession": "0001628280-26-066880",
+        "kind": "sec_filing",
+        "url": "https://www.sec.gov/Archives/edgar/data/1181412/000162828026066880/spcx-20260930.htm"
+      },
+      "symbol": "SPCX"
+    },
+    {
+      "fiscal_quarter": 1,
+      "fiscal_year": 2027,
+      "payload": {
+        "call_at": "2026-11-18T16:30:00-05:00",
+        "call_date": "2026-11-18",
+        "call_date_source_url": "https://finance.yahoo.com/quote/PANW/earnings/PANW-Q1-2027-earnings_call-742340.html",
+        "first_observed_at": "2026-12-06T01:27:36.016450+00:00",
+        "published_at": null,
+        "reason": null,
+        "source_kind": "prepared_remarks",
+        "source_label": "Yahoo Finance / Quartr",
+        "source_quality": "live",
+        "source_url": "https://finance.yahoo.com/quote/PANW/earnings/PANW-Q1-2027-earnings_call-742340.html",
+        "summary": [
+          {
+            "category": "management",
+            "format": "excerpt",
+            "speaker": "Nikesh Arora",
+            "text": "Total revenue was up 39%, and RPO grew 35%, both of which accelerated versus the prior quarter.",
+            "text_zh": null
+          }
+        ]
+      },
+      "period_end": "2026-10-31",
+      "period_proof": {
+        "accepted_at": "2026-11-18T23:33:35+00:00",
+        "accession": "0001327567-26-000033",
+        "kind": "sec_filing",
+        "url": "https://www.sec.gov/Archives/edgar/data/1327567/000132756726000033/panw-20261031.htm"
+      },
+      "symbol": "PANW"
+    },
+    {
+      "fiscal_quarter": 3,
+      "fiscal_year": 2027,
+      "payload": {
+        "call_at": "2026-11-17T14:00:00-08:00",
+        "call_date": "2026-11-17",
+        "call_date_source_url": "https://s201.q4cdn.com/141608511/files/content_files/NVDA-3Q27-Earnings-Transcript.pdf",
+        "first_observed_at": "2026-12-06T01:24:38.580380+00:00",
+        "published_at": null,
+        "reason": null,
+        "source_kind": "full_transcript",
+        "source_label": "NVIDIA Investor Relations",
+        "source_url": "https://s201.q4cdn.com/141608511/files/content_files/NVDA-3Q27-Earnings-Transcript.pdf",
+        "summary": [
+          {
+            "category": "management",
+            "format": "fact",
+            "speaker": "Colette Kress",
+            "text": "Reported total revenue of $116 billion, more than double a year earlier, and up 20% from the previous quarter.",
+            "text_zh": "管理层披露总营收为 $116B，为上年同期的两倍以上、环比增长 20%。"
+          },
+          {
+            "category": "guidance",
+            "format": "fact",
+            "speaker": "Colette Kress",
+            "text": "Management raised its year-over-year revenue growth outlook from 70% to about 75%, using a higher fiscal 2027 comparison base.",
+            "text_zh": "管理层将营收同比增速展望从 70% 上调至约 75%，较高的 2027 财年业绩用作比较基数。"
+          },
+          {
+            "category": "qa",
+            "format": "excerpt",
+            "speaker": "Colette Kress",
+            "text": "They've been working closely with our suppliers to narrow the supply and demand gaps as well.",
+            "text_zh": null
+          }
+        ]
+      },
+      "period_end": "2026-10-25",
+      "period_proof": {
+        "kind": "issuer_press_release",
+        "url": "https://investor.nvidia.com/news/press-release-details/2026/NVIDIA-Announces-Financial-Results-for-Third-Quarter-Fiscal-2027/default.aspx"
+      },
+      "symbol": "NVDA"
+    },
+    {
+      "fiscal_quarter": 2,
+      "fiscal_year": 2027,
+      "payload": {
+        "call_at": "2026-08-26T14:00:00-07:00",
+        "call_date": "2026-08-26",
+        "call_date_source_url": "https://s201.q4cdn.com/141608511/files/content_files/TRANSCRIPT_-NVIDIA-Corp-NVDA-US-Q2-2027-Earnings-Call-26-August-2026-5_00-PM-ET.pdf",
+        "first_observed_at": "2026-12-06T01:24:39.572339+00:00",
+        "published_at": null,
+        "reason": null,
+        "source_kind": "full_transcript",
+        "source_label": "NVIDIA Investor Relations",
+        "source_url": "https://s201.q4cdn.com/141608511/files/content_files/TRANSCRIPT_-NVIDIA-Corp-NVDA-US-Q2-2027-Earnings-Call-26-August-2026-5_00-PM-ET.pdf",
+        "summary": [
+          {
+            "category": "management",
+            "format": "fact",
+            "speaker": "Colette M. Kress",
+            "text": "Reported total revenue of $96 billion, more than double a year earlier, with growth accelerating for a fourth straight quarter.",
+            "text_zh": "管理层披露总营收为 $96B，为上年同期的两倍以上，增速连续第四个季度加快。"
+          },
+          {
+            "category": "guidance",
+            "format": "fact",
+            "speaker": "Colette M. Kress",
+            "text": "Management expects revenue growth of about 70% in fiscal 2028. Management described the outlook as supply-constrained.",
+            "text_zh": "管理层预计 2028 财年营收增长约 70%。管理层指出，这一展望受到供应限制。"
+          },
+          {
+            "category": "qa",
+            "format": "excerpt",
+            "speaker": "Jen Hsun Huang",
+            "text": "And even though our demand is much greater than 70%, our supply allows us to confidently deliver 70%.",
+            "text_zh": null
+          }
+        ]
+      },
+      "period_end": "2026-07-26",
+      "period_proof": {
+        "accepted_at": "2026-08-26T20:36:00+00:00",
+        "accession": "0001045810-26-000075",
+        "kind": "sec_filing",
+        "url": "https://www.sec.gov/Archives/edgar/data/1045810/000104581026000075/nvda-20260726.htm"
+      },
+      "symbol": "NVDA"
+    },
+    {
+      "fiscal_quarter": 1,
+      "fiscal_year": 2027,
+      "payload": {
+        "call_at": "2026-05-20T14:00:00-07:00",
+        "call_date": "2026-05-20",
+        "call_date_source_url": "https://s201.q4cdn.com/141608511/files/doc_financials/2027/q1/NVDA-Q1-2027-Earnings-Call-20-May-2026-5_00-PM-ET.pdf",
+        "first_observed_at": "2026-12-06T01:24:39.841837+00:00",
+        "published_at": null,
+        "reason": null,
+        "source_kind": "full_transcript",
+        "source_label": "NVIDIA Investor Relations",
+        "source_url": "https://s201.q4cdn.com/141608511/files/doc_financials/2027/q1/NVDA-Q1-2027-Earnings-Call-20-May-2026-5_00-PM-ET.pdf",
+        "summary": [
+          {
+            "category": "management",
+            "format": "excerpt",
+            "speaker": "Colette M. Kress",
+            "text": "Total revenue of $82 billion was up 85% year-over-year and 20% sequentially.",
+            "text_zh": null
+          },
+          {
+            "category": "guidance",
+            "format": "excerpt",
+            "speaker": "Colette M. Kress",
+            "text": "Total revenue is expected to be $91 billion, plus or minus 2%.",
+            "text_zh": null
+          },
+          {
+            "category": "qa",
+            "format": "fact",
+            "speaker": "Jen Hsun Huang",
+            "text": "Q&A topic — demand or orders.",
+            "text_zh": "问答议题 · 需求或订单。"
+          }
+        ]
+      },
+      "period_end": "2026-04-26",
+      "period_proof": {
+        "accepted_at": "2026-05-20T20:35:52+00:00",
+        "accession": "0001045810-26-000052",
+        "kind": "sec_filing",
+        "url": "https://www.sec.gov/Archives/edgar/data/1045810/000104581026000052/nvda-20260426.htm"
+      },
+      "symbol": "NVDA"
+    },
+    {
+      "fiscal_quarter": 4,
+      "fiscal_year": 2026,
+      "payload": {
+        "call_at": "2026-02-25T14:00:00-08:00",
+        "call_date": "2026-02-25",
+        "call_date_source_url": "https://s201.q4cdn.com/141608511/files/doc_financials/2026/q4/NVDA-Q4-2026-Earnings-Call-25-February-2026-5_00-PM-ET.pdf",
+        "first_observed_at": "2026-12-06T01:24:41.122988+00:00",
+        "published_at": null,
+        "reason": null,
+        "source_kind": "full_transcript",
+        "source_label": "NVIDIA Investor Relations",
+        "source_url": "https://s201.q4cdn.com/141608511/files/doc_financials/2026/q4/NVDA-Q4-2026-Earnings-Call-25-February-2026-5_00-PM-ET.pdf",
+        "summary": [
+          {
+            "category": "management",
+            "format": "excerpt",
+            "speaker": "Colette M. Kress",
+            "text": "Total revenue of $68 billion was up 73% year-over-year, accelerating from Q3.",
+            "text_zh": null
+          },
+          {
+            "category": "guidance",
+            "format": "excerpt",
+            "speaker": "Colette M. Kress",
+            "text": "Total revenue is expected to be $78 billion, plus or minus 2%.",
+            "text_zh": null
+          }
+        ]
+      },
+      "period_end": "2026-01-25",
+      "period_proof": {
+        "accepted_at": "2026-02-25T21:42:19+00:00",
+        "accession": "0001045810-26-000021",
+        "kind": "sec_filing",
+        "url": "https://www.sec.gov/Archives/edgar/data/1045810/000104581026000021/nvda-20260125.htm"
+      },
+      "symbol": "NVDA"
+    },
+    {
+      "fiscal_quarter": 3,
+      "fiscal_year": 2026,
+      "payload": {
+        "call_at": "2026-10-22T08:00:00-04:00",
+        "call_date": "2026-10-22",
+        "call_date_source_url": "https://finance.yahoo.com/quote/NOK/earnings/NOK-Q3-2026-earnings_call-460672.html",
+        "first_observed_at": "2026-12-06T01:59:51.495078+00:00",
+        "published_at": null,
+        "reason": null,
+        "source_kind": "full_transcript",
+        "source_label": "Yahoo Finance / Quartr",
+        "source_url": "https://finance.yahoo.com/quote/NOK/earnings/NOK-Q3-2026-earnings_call-460672.html",
+        "summary": [
+          {
+            "category": "management",
+            "format": "excerpt",
+            "speaker": "Justin Hotard",
+            "text": "In Q3, we grew net sales by 9% and expanded operating margin by 220 basis points to 11.7%.",
+            "text_zh": null
+          },
+          {
+            "category": "qa",
+            "format": "fact",
+            "speaker": "Marco Wirén",
+            "text": "Q&A topic — margins and profitability.",
+            "text_zh": "问答议题 · 利润率。"
+          }
+        ]
+      },
+      "period_end": "2026-09-30",
+      "period_proof": {
+        "accepted_at": "2026-10-22T11:51:03+00:00",
+        "accession": "0001104659-26-117972",
+        "kind": "sec_filing",
+        "url": "https://www.sec.gov/Archives/edgar/data/924613/000110465926117972/tm2628115d1_6k.htm"
+      },
+      "symbol": "NOK"
+    },
+    {
+      "fiscal_quarter": 1,
+      "fiscal_year": 2027,
+      "payload": {
+        "call_at": "2026-10-28T21:30:00+00:00",
+        "call_date": "2026-10-28",
+        "call_date_source_url": "https://www.microsoft.com/en-us/investor/events/fy-2027/earnings-fy-2027-q1",
+        "first_observed_at": "2026-12-06T01:24:40.339855+00:00",
+        "published_at": null,
+        "reason": null,
+        "source_kind": "full_transcript",
+        "source_label": "Microsoft Investor Relations",
+        "source_url": "https://www.microsoft.com/en-us/investor/events/fy-2027/earnings-fy-2027-q1",
+        "summary": [
+          {
+            "category": "management",
+            "format": "excerpt",
+            "speaker": "AMY HOOD",
+            "text": "This quarter, revenue was $92.3 billion, up 19%.",
+            "text_zh": null
+          },
+          {
+            "category": "guidance",
+            "format": "excerpt",
+            "speaker": "AMY HOOD",
+            "text": "In devices and consumer, we expect revenue to be $15.9 to $16.4 billion.",
+            "text_zh": null
+          },
+          {
+            "category": "qa",
+            "format": "fact",
+            "speaker": "SATYA NADELLA",
+            "text": "Q&A topic — demand or orders.",
+            "text_zh": "问答议题 · 需求或订单。"
+          }
+        ]
+      },
+      "period_end": "2026-09-30",
+      "period_proof": {
+        "accepted_at": "2026-10-28T20:07:39+00:00",
+        "accession": "0001193125-26-436133",
+        "kind": "sec_filing",
+        "url": "https://www.sec.gov/Archives/edgar/data/789019/000119312526436133/msft-20260930.htm"
+      },
+      "symbol": "MSFT"
+    },
+    {
+      "fiscal_quarter": 4,
+      "fiscal_year": 2026,
+      "payload": {
+        "call_at": "2026-07-29T21:30:00+00:00",
+        "call_date": "2026-07-29",
+        "call_date_source_url": "https://www.microsoft.com/en-us/investor/events/fy-2026/earnings-fy-2026-q4",
+        "first_observed_at": "2026-12-06T01:24:40.665824+00:00",
+        "published_at": null,
+        "reason": null,
+        "source_kind": "full_transcript",
+        "source_label": "Microsoft Investor Relations",
+        "source_url": "https://www.microsoft.com/en-us/investor/events/fy-2026/earnings-fy-2026-q4",
+        "summary": [
+          {
+            "category": "management",
+            "format": "excerpt",
+            "speaker": "SATYA NADELLA",
+            "text": "All up, our annual revenue surpassed $331 billion, up 18%.",
+            "text_zh": null
+          },
+          {
+            "category": "qa",
+            "format": "excerpt",
+            "speaker": "AMY HOOD",
+            "text": "The work, frankly, on model diversification also is a margin improvement opportunity.",
+            "text_zh": null
+          }
+        ]
+      },
+      "period_end": "2026-06-30",
+      "period_proof": {
+        "accepted_at": "2026-07-29T20:08:01+00:00",
+        "accession": "0001193125-26-323660",
+        "kind": "sec_filing",
+        "url": "https://www.sec.gov/Archives/edgar/data/789019/000119312526323660/msft-20260630.htm"
+      },
+      "symbol": "MSFT"
+    },
+    {
+      "fiscal_quarter": 3,
+      "fiscal_year": 2026,
+      "payload": {
+        "call_at": "2026-04-29T21:30:00+00:00",
+        "call_date": "2026-04-29",
+        "call_date_source_url": "https://www.microsoft.com/en-us/investor/events/fy-2026/earnings-fy-2026-q3",
+        "first_observed_at": "2026-12-06T01:24:41.083047+00:00",
+        "published_at": null,
+        "reason": null,
+        "source_kind": "full_transcript",
+        "source_label": "Microsoft Investor Relations",
+        "source_url": "https://www.microsoft.com/en-us/investor/events/fy-2026/earnings-fy-2026-q3",
+        "summary": [
+          {
+            "category": "management",
+            "format": "excerpt",
+            "speaker": "SATYA NADELLA",
+            "text": "It was a record third quarter, powered by the continued strength of the Microsoft Cloud, which exceeded $54 billion in revenue, up 29% year-over-year.",
+            "text_zh": null
+          }
+        ]
+      },
+      "period_end": "2026-03-31",
+      "period_proof": {
+        "accepted_at": "2026-04-29T20:06:24+00:00",
+        "accession": "0001193125-26-191507",
+        "kind": "sec_filing",
+        "url": "https://www.sec.gov/Archives/edgar/data/789019/000119312526191507/msft-20260331.htm"
+      },
+      "symbol": "MSFT"
+    },
+    {
+      "fiscal_quarter": 2,
+      "fiscal_year": 2026,
+      "payload": {
+        "call_at": "2026-01-28T22:30:00+00:00",
+        "call_date": "2026-01-28",
+        "call_date_source_url": "https://www.microsoft.com/en-us/investor/events/fy-2026/earnings-fy-2026-q2",
+        "first_observed_at": "2026-12-06T01:24:41.301703+00:00",
+        "published_at": null,
+        "reason": null,
+        "source_kind": "full_transcript",
+        "source_label": "Microsoft Investor Relations",
+        "source_url": "https://www.microsoft.com/en-us/investor/events/fy-2026/earnings-fy-2026-q2",
+        "summary": [
+          {
+            "category": "management",
+            "format": "excerpt",
+            "speaker": "Today",
+            "text": "And it continues to be the fastest growing analytics platform on the market, with revenue up 60% year-over-year.",
+            "text_zh": null
+          }
+        ]
+      },
+      "period_end": "2025-12-31",
+      "period_proof": {
+        "accepted_at": "2026-01-28T21:07:34+00:00",
+        "accession": "0001193125-26-027207",
+        "kind": "sec_filing",
+        "url": "https://www.sec.gov/Archives/edgar/data/789019/000119312526027207/msft-20251231.htm"
+      },
+      "symbol": "MSFT"
+    },
+    {
+      "fiscal_quarter": 3,
+      "fiscal_year": 2026,
+      "payload": {
+        "call_at": "2026-10-21T16:30:00-04:00",
+        "call_date": "2026-10-21",
+        "call_date_source_url": "https://finance.yahoo.com/quote/META/earnings/META-Q3-2026-earnings_call-718643.html",
+        "first_observed_at": "2026-12-06T01:27:35.254800+00:00",
+        "published_at": null,
+        "reason": null,
+        "source_kind": "full_transcript",
+        "source_label": "Yahoo Finance / Quartr",
+        "source_quality": "live",
+        "source_url": "https://finance.yahoo.com/quote/META/earnings/META-Q3-2026-earnings_call-718643.html",
+        "summary": [
+          {
+            "category": "management",
+            "format": "excerpt",
+            "speaker": "Susan Li",
+            "text": "Q3 total family of apps revenue was $64.2 billion, up 26%.",
+            "text_zh": null
+          },
+          {
+            "category": "qa",
+            "format": "fact",
+            "speaker": "Susan Li",
+            "text": "Q&A topic — demand or orders.",
+            "text_zh": "问答议题 · 需求或订单。"
+          }
+        ]
+      },
+      "period_end": "2026-09-30",
+      "period_proof": {
+        "accepted_at": "2026-10-22T00:00:08+00:00",
+        "accession": "0001628280-26-066773",
+        "kind": "sec_filing",
+        "url": "https://www.sec.gov/Archives/edgar/data/1326801/000162828026066773/meta-20260930.htm"
+      },
+      "symbol": "META"
+    },
+    {
+      "fiscal_quarter": 3,
+      "fiscal_year": 2026,
+      "payload": {
+        "call_at": "2026-10-21T17:00:00-04:00",
+        "call_date": "2026-10-21",
+        "call_date_source_url": "https://finance.yahoo.com/quote/IBM/earnings/IBM-Q3-2026-earnings_call-654791.html",
+        "first_observed_at": "2026-12-06T01:24:42.802489+00:00",
+        "published_at": null,
+        "reason": null,
+        "source_kind": "full_transcript",
+        "source_label": "Yahoo Finance / Quartr",
+        "source_url": "https://finance.yahoo.com/quote/IBM/earnings/IBM-Q3-2026-earnings_call-654791.html",
+        "summary": [
+          {
+            "category": "management",
+            "format": "excerpt",
+            "speaker": "Arvind Krishna",
+            "text": "Revenue growth in the third quarter accelerated to 6% above the base case we laid out in July.",
+            "text_zh": null
+          },
+          {
+            "category": "qa",
+            "format": "fact",
+            "speaker": "Jim Kavanaugh",
+            "text": "Q&A topic — demand or orders.",
+            "text_zh": "问答议题 · 需求或订单。"
+          }
+        ]
+      },
+      "period_end": "2026-09-30",
+      "period_proof": {
+        "accepted_at": "2026-10-21T22:15:58+00:00",
+        "accession": "0000051143-26-000095",
+        "kind": "sec_filing",
+        "url": "https://www.sec.gov/Archives/edgar/data/51143/000005114326000095/ibm-20260930.htm"
+      },
+      "symbol": "IBM"
+    },
+    {
+      "fiscal_quarter": 3,
+      "fiscal_year": 2026,
+      "payload": {
+        "call_at": "2026-10-28T13:30:00-07:00",
+        "call_date": "2026-10-28",
+        "call_date_source_url": "https://abc.xyz/investor/events/event-details/2026/2026-Q3-Earnings-Call-2026-Ujou16CTw9/default.aspx",
+        "first_observed_at": "2026-12-06T01:24:41.655092+00:00",
+        "published_at": null,
+        "reason": null,
+        "source_kind": "full_transcript",
+        "source_label": "Alphabet Investor Relations",
+        "source_url": "https://abc.xyz/investor/events/event-details/2026/2026-Q3-Earnings-Call-2026-Ujou16CTw9/default.aspx",
+        "summary": [
+          {
+            "category": "management",
+            "format": "excerpt",
+            "speaker": "Anat Ashkenazi",
+            "text": "Total cost of revenue was $51.4 billion, up 24%.",
+            "text_zh": null
+          },
+          {
+            "category": "qa",
+            "format": "excerpt",
+            "speaker": "Anat Ashkenazi",
+            "text": "We build the inventory ahead of getting the revenue stream in.",
+            "text_zh": null
+          }
+        ]
+      },
+      "period_end": "2026-09-30",
+      "period_proof": {
+        "accepted_at": "2026-10-29T00:29:06+00:00",
+        "accession": "0001652044-26-000084",
+        "kind": "sec_filing",
+        "url": "https://www.sec.gov/Archives/edgar/data/1652044/000165204426000084/goog-20260930.htm"
+      },
+      "symbol": "GOOGL"
+    },
+    {
+      "fiscal_quarter": 2,
+      "fiscal_year": 2026,
+      "payload": {
+        "call_at": "2026-07-22T13:30:00-07:00",
+        "call_date": "2026-07-22",
+        "call_date_source_url": "https://abc.xyz/investor/events/event-details/2026/2026-Q2-Earnings-Call-2026-GgTAq7Is0z/default.aspx",
+        "first_observed_at": "2026-12-06T01:24:41.779960+00:00",
+        "published_at": null,
+        "reason": null,
+        "source_kind": "full_transcript",
+        "source_label": "Alphabet Investor Relations",
+        "source_url": "https://abc.xyz/investor/events/event-details/2026/2026-Q2-Earnings-Call-2026-GgTAq7Is0z/default.aspx",
+        "summary": [
+          {
+            "category": "management",
+            "format": "excerpt",
+            "speaker": "Sundar Pichai",
+            "text": "We saw 17% revenue growth in Search & Other, and YouTube Ads grew 13%.",
+            "text_zh": null
+          },
+          {
+            "category": "qa",
+            "format": "excerpt",
+            "speaker": "Anat Ashkenazi",
+            "text": "But the TPU system sales are reflected in that backlog.",
+            "text_zh": null
+          }
+        ]
+      },
+      "period_end": "2026-06-30",
+      "period_proof": {
+        "accepted_at": "2026-07-23T01:15:54+00:00",
+        "accession": "0001652044-26-000071",
+        "kind": "sec_filing",
+        "url": "https://www.sec.gov/Archives/edgar/data/1652044/000165204426000071/goog-20260630.htm"
+      },
+      "symbol": "GOOGL"
+    },
+    {
+      "fiscal_quarter": 1,
+      "fiscal_year": 2026,
+      "payload": {
+        "call_at": "2026-04-29T13:30:00-07:00",
+        "call_date": "2026-04-29",
+        "call_date_source_url": "https://abc.xyz/investor/events/event-details/2026/2026-Q1-Earnings-Call-2026-nW8kCrBAKS/default.aspx",
+        "first_observed_at": "2026-12-06T01:24:42.073342+00:00",
+        "published_at": null,
+        "reason": null,
+        "source_kind": "full_transcript",
+        "source_label": "Alphabet Investor Relations",
+        "source_url": "https://abc.xyz/investor/events/event-details/2026/2026-Q1-Earnings-Call-2026-nW8kCrBAKS/default.aspx",
+        "summary": [
+          {
+            "category": "management",
+            "format": "excerpt",
+            "speaker": "Sundar Pichai",
+            "text": "Revenue grew 63%, exceeding $20 billion for the first time, and our backlog nearly doubled quarter on quarter to over $460 billion.",
+            "text_zh": null
+          },
+          {
+            "category": "qa",
+            "format": "fact",
+            "speaker": "Anat Ashkenazi",
+            "text": "Q&A topic — demand or orders.",
+            "text_zh": "问答议题 · 需求或订单。"
+          }
+        ]
+      },
+      "period_end": "2026-03-31",
+      "period_proof": {
+        "accepted_at": "2026-04-30T01:02:11+00:00",
+        "accession": "0001652044-26-000048",
+        "kind": "sec_filing",
+        "url": "https://www.sec.gov/Archives/edgar/data/1652044/000165204426000048/goog-20260331.htm"
+      },
+      "symbol": "GOOGL"
+    },
+    {
+      "fiscal_quarter": 4,
+      "fiscal_year": 2025,
+      "payload": {
+        "call_at": "2026-02-04T13:30:00-08:00",
+        "call_date": "2026-02-04",
+        "call_date_source_url": "https://abc.xyz/investor/events/event-details/2026/2025-Q4-Earnings-Call-2026-Dr_C033hS6/default.aspx",
+        "first_observed_at": "2026-12-06T01:24:42.128959+00:00",
+        "published_at": null,
+        "reason": null,
+        "source_kind": "full_transcript",
+        "source_label": "Alphabet Investor Relations",
+        "source_url": "https://abc.xyz/investor/events/event-details/2026/2025-Q4-Earnings-Call-2026-Dr_C033hS6/default.aspx",
+        "summary": [
+          {
+            "category": "management",
+            "format": "excerpt",
+            "speaker": "A few highlights",
+            "text": "In Q4, revenue from products built on our generative AI models grew nearly 400% year-over-year, significantly accelerating from the prior quarter.",
+            "text_zh": null
+          },
+          {
+            "category": "qa",
+            "format": "fact",
+            "speaker": "Anat Ashkenazi",
+            "text": "Q&A topic — capital spending.",
+            "text_zh": "问答议题 · 资本支出。"
+          }
+        ]
+      },
+      "period_end": "2025-12-31",
+      "period_proof": {
+        "accepted_at": "2026-02-05T02:56:03+00:00",
+        "accession": "0001652044-26-000018",
+        "kind": "sec_filing",
+        "url": "https://www.sec.gov/Archives/edgar/data/1652044/000165204426000018/goog-20251231.htm"
+      },
+      "symbol": "GOOGL"
+    },
+    {
+      "fiscal_quarter": 3,
+      "fiscal_year": 2026,
+      "payload": {
+        "call_at": "2026-10-28T13:30:00-07:00",
+        "call_date": "2026-10-28",
+        "call_date_source_url": "https://abc.xyz/investor/events/event-details/2026/2026-Q3-Earnings-Call-2026-Ujou16CTw9/default.aspx",
+        "first_observed_at": "2026-12-06T01:24:41.655092+00:00",
+        "published_at": null,
+        "reason": null,
+        "source_kind": "full_transcript",
+        "source_label": "Alphabet Investor Relations",
+        "source_url": "https://abc.xyz/investor/events/event-details/2026/2026-Q3-Earnings-Call-2026-Ujou16CTw9/default.aspx",
+        "summary": [
+          {
+            "category": "management",
+            "format": "excerpt",
+            "speaker": "Anat Ashkenazi",
+            "text": "Total cost of revenue was $51.4 billion, up 24%.",
+            "text_zh": null
+          },
+          {
+            "category": "qa",
+            "format": "excerpt",
+            "speaker": "Anat Ashkenazi",
+            "text": "We build the inventory ahead of getting the revenue stream in.",
+            "text_zh": null
+          }
+        ]
+      },
+      "period_end": "2026-09-30",
+      "period_proof": {
+        "accepted_at": "2026-10-29T00:29:06+00:00",
+        "accession": "0001652044-26-000084",
+        "kind": "sec_filing",
+        "url": "https://www.sec.gov/Archives/edgar/data/1652044/000165204426000084/goog-20260930.htm"
+      },
+      "symbol": "GOOG"
+    },
+    {
+      "fiscal_quarter": 2,
+      "fiscal_year": 2026,
+      "payload": {
+        "call_at": "2026-07-22T13:30:00-07:00",
+        "call_date": "2026-07-22",
+        "call_date_source_url": "https://abc.xyz/investor/events/event-details/2026/2026-Q2-Earnings-Call-2026-GgTAq7Is0z/default.aspx",
+        "first_observed_at": "2026-12-06T01:24:41.779960+00:00",
+        "published_at": null,
+        "reason": null,
+        "source_kind": "full_transcript",
+        "source_label": "Alphabet Investor Relations",
+        "source_url": "https://abc.xyz/investor/events/event-details/2026/2026-Q2-Earnings-Call-2026-GgTAq7Is0z/default.aspx",
+        "summary": [
+          {
+            "category": "management",
+            "format": "excerpt",
+            "speaker": "Sundar Pichai",
+            "text": "We saw 17% revenue growth in Search & Other, and YouTube Ads grew 13%.",
+            "text_zh": null
+          },
+          {
+            "category": "qa",
+            "format": "excerpt",
+            "speaker": "Anat Ashkenazi",
+            "text": "But the TPU system sales are reflected in that backlog.",
+            "text_zh": null
+          }
+        ]
+      },
+      "period_end": "2026-06-30",
+      "period_proof": {
+        "accepted_at": "2026-07-23T01:15:54+00:00",
+        "accession": "0001652044-26-000071",
+        "kind": "sec_filing",
+        "url": "https://www.sec.gov/Archives/edgar/data/1652044/000165204426000071/goog-20260630.htm"
+      },
+      "symbol": "GOOG"
+    },
+    {
+      "fiscal_quarter": 1,
+      "fiscal_year": 2026,
+      "payload": {
+        "call_at": "2026-04-29T13:30:00-07:00",
+        "call_date": "2026-04-29",
+        "call_date_source_url": "https://abc.xyz/investor/events/event-details/2026/2026-Q1-Earnings-Call-2026-nW8kCrBAKS/default.aspx",
+        "first_observed_at": "2026-12-06T01:24:42.073342+00:00",
+        "published_at": null,
+        "reason": null,
+        "source_kind": "full_transcript",
+        "source_label": "Alphabet Investor Relations",
+        "source_url": "https://abc.xyz/investor/events/event-details/2026/2026-Q1-Earnings-Call-2026-nW8kCrBAKS/default.aspx",
+        "summary": [
+          {
+            "category": "management",
+            "format": "excerpt",
+            "speaker": "Sundar Pichai",
+            "text": "Revenue grew 63%, exceeding $20 billion for the first time, and our backlog nearly doubled quarter on quarter to over $460 billion.",
+            "text_zh": null
+          },
+          {
+            "category": "qa",
+            "format": "fact",
+            "speaker": "Anat Ashkenazi",
+            "text": "Q&A topic — demand or orders.",
+            "text_zh": "问答议题 · 需求或订单。"
+          }
+        ]
+      },
+      "period_end": "2026-03-31",
+      "period_proof": {
+        "accepted_at": "2026-04-30T01:02:11+00:00",
+        "accession": "0001652044-26-000048",
+        "kind": "sec_filing",
+        "url": "https://www.sec.gov/Archives/edgar/data/1652044/000165204426000048/goog-20260331.htm"
+      },
+      "symbol": "GOOG"
+    },
+    {
+      "fiscal_quarter": 4,
+      "fiscal_year": 2025,
+      "payload": {
+        "call_at": "2026-02-04T13:30:00-08:00",
+        "call_date": "2026-02-04",
+        "call_date_source_url": "https://abc.xyz/investor/events/event-details/2026/2025-Q4-Earnings-Call-2026-Dr_C033hS6/default.aspx",
+        "first_observed_at": "2026-12-06T01:24:42.128959+00:00",
+        "published_at": null,
+        "reason": null,
+        "source_kind": "full_transcript",
+        "source_label": "Alphabet Investor Relations",
+        "source_url": "https://abc.xyz/investor/events/event-details/2026/2025-Q4-Earnings-Call-2026-Dr_C033hS6/default.aspx",
+        "summary": [
+          {
+            "category": "management",
+            "format": "excerpt",
+            "speaker": "A few highlights",
+            "text": "In Q4, revenue from products built on our generative AI models grew nearly 400% year-over-year, significantly accelerating from the prior quarter.",
+            "text_zh": null
+          },
+          {
+            "category": "qa",
+            "format": "fact",
+            "speaker": "Anat Ashkenazi",
+            "text": "Q&A topic — capital spending.",
+            "text_zh": "问答议题 · 资本支出。"
+          }
+        ]
+      },
+      "period_end": "2025-12-31",
+      "period_proof": {
+        "accepted_at": "2026-02-05T02:56:03+00:00",
+        "accession": "0001652044-26-000018",
+        "kind": "sec_filing",
+        "url": "https://www.sec.gov/Archives/edgar/data/1652044/000165204426000018/goog-20251231.htm"
+      },
+      "symbol": "GOOG"
+    },
+    {
+      "fiscal_quarter": 3,
+      "fiscal_year": 2026,
+      "payload": {
+        "call_at": "2026-09-02T17:00:00-04:00",
+        "call_date": "2026-09-02",
+        "call_date_source_url": "https://finance.yahoo.com/quote/AVGO/earnings/AVGO-Q3-2026-earnings_call-685349.html",
+        "first_observed_at": "2026-12-06T01:24:43.646371+00:00",
+        "published_at": null,
+        "reason": null,
+        "source_kind": "full_transcript",
+        "source_label": "Yahoo Finance / Quartr",
+        "source_url": "https://finance.yahoo.com/quote/AVGO/earnings/AVGO-Q3-2026-earnings_call-685349.html",
+        "summary": [
+          {
+            "category": "management",
+            "format": "excerpt",
+            "speaker": "Hock Tan",
+            "text": "Driving this was our Q3 AI semiconductor revenue, which grew 221% year-on-year and up 54% sequentially.",
+            "text_zh": null
+          },
+          {
+            "category": "qa",
+            "format": "excerpt",
+            "speaker": "Amie Thuener",
+            "text": "I am happy to take your gross margin question.",
+            "text_zh": null
+          }
+        ]
+      },
+      "period_end": "2026-08-02",
+      "period_proof": {
+        "accepted_at": "2026-09-09T21:56:42+00:00",
+        "accession": "0001730168-26-000080",
+        "kind": "sec_filing",
+        "url": "https://www.sec.gov/Archives/edgar/data/1730168/000173016826000080/avgo-20260802.htm"
+      },
+      "symbol": "AVGO"
+    },
+    {
+      "fiscal_quarter": 2,
+      "fiscal_year": 2027,
+      "payload": {
+        "call_at": "2026-11-04T14:00:00-08:00",
+        "call_date": "2026-11-04",
+        "call_date_source_url": "https://investors.arm.com/financials/quarterly-annual-results",
+        "first_observed_at": "2026-12-06T01:59:48.732233+00:00",
+        "published_at": null,
+        "reason": null,
+        "source_kind": "full_transcript",
+        "source_label": "Arm Investor Relations",
+        "source_url": "https://investors.arm.com/static-files/6f3ab670-7d16-479b-948a-7b1df5ff5b32",
+        "summary": [
+          {
+            "category": "management",
+            "format": "fact",
+            "speaker": "Jason E. Child",
+            "text": "Reported total revenue of $1.44 billion, up 27% year over year.",
+            "text_zh": "管理层披露总营收为 $1.44B，同比增长 27%。"
+          },
+          {
+            "category": "guidance",
+            "format": "fact",
+            "speaker": "Jason E. Child",
+            "text": "Management expects Q3 revenue of $1.54 billion, plus or minus $50 million.",
+            "text_zh": "管理层预计第 3 财季营收为 $1.54B，上下浮动 $50M。"
+          },
+          {
+            "category": "qa",
+            "format": "fact",
+            "speaker": "Jason E. Child",
+            "text": "Q&A topic — margins and profitability.",
+            "text_zh": "问答议题 · 利润率。"
+          }
+        ]
+      },
+      "period_end": "2026-09-30",
+      "period_proof": {
+        "accepted_at": "2026-11-04T21:02:18+00:00",
+        "accession": "0001973239-26-000141",
+        "kind": "sec_filing",
+        "url": "https://www.sec.gov/Archives/edgar/data/1973239/000197323926000141/exhibit992fye27q230-sepx26.htm"
+      },
+      "symbol": "ARM"
+    },
+    {
+      "fiscal_quarter": 1,
+      "fiscal_year": 2027,
+      "payload": {
+        "call_at": null,
+        "call_date": "2026-07-29",
+        "call_date_source_url": "https://investors.arm.com/financials/quarterly-annual-results",
+        "first_observed_at": "2026-12-06T01:59:50.570056+00:00",
+        "published_at": null,
+        "reason": null,
+        "source_kind": "full_transcript",
+        "source_label": "Arm Investor Relations",
+        "source_url": "https://investors.arm.com/static-files/2ef5e3bf-f276-4a46-a4a2-2aadccd6710b",
+        "summary": [
+          {
+            "category": "management",
+            "format": "fact",
+            "speaker": "Jason E. Child",
+            "text": "Reported total revenue of $1.29 billion, up 22% year over year.",
+            "text_zh": "管理层披露总营收为 $1.29B，同比增长 22%。"
+          },
+          {
+            "category": "guidance",
+            "format": "excerpt",
+            "speaker": "Jason E. Child",
+            "text": "Turning now to guidance, for Q2, we expect revenue of $1.38 billion plus or minus $50 million.",
+            "text_zh": null
+          },
+          {
+            "category": "qa",
+            "format": "fact",
+            "speaker": "Rene Anthony Andrada Haas",
+            "text": "Q&A topic — demand or orders.",
+            "text_zh": "问答议题 · 需求或订单。"
+          }
+        ]
+      },
+      "period_end": "2026-06-30",
+      "period_proof": {
+        "accepted_at": "2026-07-29T20:05:46+00:00",
+        "accession": "0001973239-26-000114",
+        "kind": "sec_filing",
+        "url": "https://www.sec.gov/Archives/edgar/data/1973239/000197323926000114/arm-20260630.htm"
+      },
+      "symbol": "ARM"
+    },
+    {
+      "fiscal_quarter": 3,
+      "fiscal_year": 2026,
+      "payload": {
+        "call_at": "2026-10-29T17:00:00-04:00",
+        "call_date": "2026-10-29",
+        "call_date_source_url": "https://finance.yahoo.com/quote/AMZN/earnings/AMZN-Q3-2026-earnings_call-720308.html",
+        "first_observed_at": "2026-12-06T01:27:35.038392+00:00",
+        "published_at": null,
+        "reason": null,
+        "source_kind": "prepared_remarks",
+        "source_label": "Yahoo Finance / Quartr",
+        "source_quality": "live",
+        "source_url": "https://finance.yahoo.com/quote/AMZN/earnings/AMZN-Q3-2026-earnings_call-720308.html",
+        "summary": [
+          {
+            "category": "management",
+            "format": "fact",
+            "speaker": "Andy Jassy",
+            "text": "Reported operating income of $28.1 billion.",
+            "text_zh": "管理层披露营业利润为 $28.1B。"
+          },
+          {
+            "category": "guidance",
+            "format": "excerpt",
+            "speaker": "Brian Olsavsky",
+            "text": "Q4 operating income is expected to be between $28.5 billion and $33.5 billion.",
+            "text_zh": null
+          }
+        ]
+      },
+      "period_end": "2026-09-30",
+      "period_proof": {
+        "accepted_at": "2026-10-29T22:20:46+00:00",
+        "accession": "0001018724-26-000040",
+        "kind": "sec_filing",
+        "url": "https://www.sec.gov/Archives/edgar/data/1018724/000101872426000040/amzn-20260930.htm"
+      },
+      "symbol": "AMZN"
+    },
+    {
+      "fiscal_quarter": 3,
+      "fiscal_year": 2026,
+      "payload": {
+        "call_at": "2026-11-03T17:00:00-05:00",
+        "call_date": "2026-11-03",
+        "call_date_source_url": "https://finance.yahoo.com/quote/AMD/earnings/AMD-Q3-2026-earnings_call-724028.html",
+        "first_observed_at": "2026-12-06T01:27:33.902644+00:00",
+        "published_at": null,
+        "reason": null,
+        "source_kind": "prepared_remarks",
+        "source_label": "Yahoo Finance / Quartr",
+        "source_quality": "live",
+        "source_url": "https://finance.yahoo.com/quote/AMD/earnings/AMD-Q3-2026-earnings_call-724028.html",
+        "summary": [
+          {
+            "category": "management",
+            "format": "excerpt",
+            "speaker": "Lisa Su",
+            "text": "Revenue increased 45% year-over-year to $13.4 billion, driven by record EPYC and Instinct sales and strong embedded growth.",
+            "text_zh": null
+          }
+        ]
+      },
+      "period_end": "2026-09-26",
+      "period_proof": {
+        "accepted_at": "2026-11-03T23:00:17+00:00",
+        "accession": "0000002488-26-000191",
+        "kind": "sec_filing",
+        "url": "https://www.sec.gov/Archives/edgar/data/2488/000000248826000191/amd-20260926.htm"
+      },
+      "symbol": "AMD"
+    },
+    {
+      "fiscal_quarter": 4,
+      "fiscal_year": 2026,
+      "payload": {
+        "call_at": "2026-11-02T17:00:00-05:00",
+        "call_date": "2026-11-02",
+        "call_date_source_url": "https://finance.yahoo.com/quote/AAPL/earnings/AAPL-Q4-2026-earnings_call-702819.html",
+        "first_observed_at": "2026-12-06T01:24:37.221365+00:00",
+        "published_at": null,
+        "reason": null,
+        "source_kind": "full_transcript",
+        "source_label": "Yahoo Finance / Quartr",
+        "source_url": "https://finance.yahoo.com/quote/AAPL/earnings/AAPL-Q4-2026-earnings_call-702819.html",
+        "summary": [
+          {
+            "category": "management",
+            "format": "fact",
+            "speaker": "Kevan Parekh",
+            "text": "Reported services revenue of $31.6 billion.",
+            "text_zh": "管理层披露服务业务营收为 $31.6B。"
+          },
+          {
+            "category": "guidance",
+            "format": "fact",
+            "speaker": "Kevan Parekh",
+            "text": "Management expects total company revenue to rise 7% to 10% year over year in the December quarter, based on expected supply constraints.",
+            "text_zh": "管理层预计截至 12 月的财季公司整体营收同比增长 7%至10%，这一预测考虑了预计的供应限制。"
+          },
+          {
+            "category": "qa",
+            "format": "excerpt",
+            "speaker": "Kevan Parekh",
+            "text": "As you alluded, for the December quarter, we talked about a gross margin outlook of between 45% and 46%.",
+            "text_zh": null
+          }
+        ]
+      },
+      "period_end": "2026-09-26",
+      "period_proof": {
+        "accepted_at": "2026-11-03T13:05:15+00:00",
+        "accession": "0000320193-26-000026",
+        "kind": "sec_filing",
+        "url": "https://www.sec.gov/Archives/edgar/data/320193/000032019326000026/aapl-20260926.htm"
+      },
+      "symbol": "AAPL"
+    }
+  ],
+  "schema_version": 1
+}

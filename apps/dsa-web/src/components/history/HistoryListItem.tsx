@@ -43,20 +43,22 @@ export const HistoryListItem: React.FC<HistoryListItemProps> = ({
 
   return (
     <div className="flex items-start gap-2 group">
-      <div className="pt-5">
+      <label className="grid min-h-11 min-w-11 cursor-pointer place-items-center">
         <input
           type="checkbox"
+          aria-label={t('history.selectRecordAria', { name: stockName, code: item.stockCode, time: formatDateTime(item.createdAt) })}
           checked={isChecked}
           onChange={() => onToggleChecked(item.id)}
           disabled={isDeleting}
           className="h-3.5 w-3.5 cursor-pointer rounded border-subtle-hover bg-transparent accent-primary focus:ring-primary/30 disabled:opacity-50"
         />
-      </div>
+      </label>
       <button
         type="button"
         onClick={() => onClick(item.id)}
         aria-label={t('history.itemAria', { name: stockName, code: item.stockCode })}
-        className={`home-history-item w-full min-w-0 flex-1 text-left p-2.5 group/item ${
+        aria-current={isViewing || undefined}
+        className={`home-history-item w-full min-w-0 flex-1 text-left p-2.5 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary ${
           isViewing ? 'home-history-item-selected' : ''
         }`}
       >

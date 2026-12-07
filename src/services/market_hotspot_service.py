@@ -9,6 +9,7 @@ returns explicit data-quality markers when richer hotspot evidence is missing.
 from __future__ import annotations
 
 import logging
+import math
 import copy
 import threading
 from concurrent.futures import Future, TimeoutError as FutureTimeoutError
@@ -669,9 +670,10 @@ class MarketHotspotService:
                     return None
                 if text.endswith("%"):
                     text = text[:-1].strip()
-                return float(text)
-            return float(value)
-        except (TypeError, ValueError):
+                value = text
+            number = float(value)
+            return number if math.isfinite(number) else None
+        except (TypeError, ValueError, OverflowError):
             return None
 
     @staticmethod
@@ -680,7 +682,7 @@ class MarketHotspotService:
             return None
         try:
             return int(value)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             return None
 
     @staticmethod

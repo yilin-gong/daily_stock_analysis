@@ -31,6 +31,7 @@ futu-api==10.8.6808        # Futu OpenAPI SDK for read-only --portfolio futu hol
 lark-oapi>=1.0.0             # Feishu API
 
 # Data processing
+pypdf==6.21.4               # Issuer-published PDF earnings call transcripts
 pandas>=2.0.0               # Data analysis
 pypinyin>=0.50.0            # Name-to-code resolver (pinyin matching)
 openpyxl>=3.1.0             # Excel (.xlsx) parsing for import

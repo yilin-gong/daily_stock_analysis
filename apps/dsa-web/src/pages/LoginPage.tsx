@@ -254,15 +254,6 @@ const LoginPage: React.FC = () => {
           </div>
         </motion.div>
 
-        {/* Footer info */}
-        <motion.p 
-          initial={reduceMotion ? false : { opacity: 0 }}
-          animate={{ opacity: 1 }}
-          transition={{ delay: 0.6 }}
-          className="mt-8 text-center font-mono text-xs uppercase tracking-wider text-[var(--login-text-muted)]"
-        >
-          Secure Connection Established via DSA-V3-TLS
-        </motion.p>
       </div>
 
       <style dangerouslySetInnerHTML={{ __html: `

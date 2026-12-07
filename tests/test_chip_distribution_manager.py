@@ -4,6 +4,8 @@
 from types import SimpleNamespace
 from unittest.mock import patch
 
+import pytest
+
 from data_provider.base import DataFetcherManager
 from data_provider.realtime_types import ChipDistribution, get_chip_circuit_breaker
 
@@ -30,7 +32,7 @@ class _FailingChipFetcher(_ChipFetcher):
         raise self._error
 
 
-def _run_with_chip_diagnostics(manager: DataFetcherManager):
+def _run_with_chip_diagnostics(manager: DataFetcherManager, stock_code: str = "600519"):
     from src.services.run_diagnostics import (
         activate_run_diagnostic_context,
         current_diagnostic_snapshot,
@@ -42,17 +44,43 @@ def _run_with_chip_diagnostics(manager: DataFetcherManager):
         trace_id="trace-chip",
         task_id="task-chip",
         query_id="query-chip",
-        stock_code="600519",
+        stock_code=stock_code,
         trigger_source="api",
         event_sink=flow_events.append,
     )
     try:
         with patch("src.config.get_config", return_value=SimpleNamespace(enable_chip_distribution=True)):
-            chip = manager.get_chip_distribution("600519")
+            chip = manager.get_chip_distribution(stock_code)
         diagnostics = current_diagnostic_snapshot()
     finally:
         reset_run_diagnostic_context(token)
     return chip, diagnostics, flow_events
+
+
+@pytest.mark.parametrize("stock_code", ["AAPL", "aapl.us", "BRK-B", "^GSPC"])
+def test_manager_skips_unsupported_us_chip_without_a_provider_attempt(stock_code):
+    fetcher = _ChipFetcher("AkshareFetcher", 0, None)
+    manager = DataFetcherManager(fetchers=[fetcher])
+
+    chip, diagnostics, flow_events = _run_with_chip_diagnostics(manager, stock_code)
+
+    assert chip is None
+    assert fetcher.calls == 0
+    assert diagnostics["provider_runs"] == []
+    assert flow_events == []
+
+
+def test_manager_preserves_existing_non_us_chip_provider_attempt():
+    get_chip_circuit_breaker().reset()
+    fetcher = _ChipFetcher("AkshareFetcher", 0, None)
+    manager = DataFetcherManager(fetchers=[fetcher])
+
+    chip, diagnostics, _ = _run_with_chip_diagnostics(manager, "00700.HK")
+
+    assert chip is None
+    assert fetcher.calls == 1
+    assert diagnostics["provider_runs"][0]["success"] is False
+    assert diagnostics["provider_runs"][0]["error_type"] == "empty"
 
 
 def test_manager_skips_placeholder_chip_distribution_and_tries_next_fetcher():

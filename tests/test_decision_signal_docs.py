@@ -68,7 +68,7 @@ def test_decision_signal_topic_references_live_api_schema_and_docs() -> None:
     assert "active relaxed dimension-fill 只补齐缺失的 horizon/market phase" in topic
     assert "HTTP 422" in topic
     assert "profile_calibration.minimum_completed_sample_size" in topic
-    assert "completed >= 30" in topic
+    assert "directional_sample_size >= 30" in topic
     assert "样本不足，仅供观察。" in topic
     assert "max_adverse_excursion_pct" in topic
     assert "decision-signals.md" in full_guide

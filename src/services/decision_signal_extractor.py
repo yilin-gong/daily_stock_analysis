@@ -11,10 +11,15 @@ from data_provider.base import normalize_stock_code
 
 from src.analyzer import AnalysisResult
 from src.core.trading_calendar import get_market_for_stock
-from src.schemas.decision_action import build_action_fields, normalize_decision_action
+from src.schemas.decision_action import (
+    build_action_fields,
+    normalize_decision_action,
+    normalize_decision_action_source,
+)
 from src.schemas.decision_scale import (
     CANONICAL_DECISION_SCALE_VERSION,
     action_for_score,
+    extract_decision_guardrail_reason,
     score_action_conflicts_without_guardrail,
     score_band_metadata,
 )
@@ -112,6 +117,9 @@ def build_decision_signal_payload_from_report(
         "decision_signal_metadata_version": "decision-signal-metadata-v1",
         "canonical_decision_scale_version": CANONICAL_DECISION_SCALE_VERSION,
     }
+    action_source = normalize_decision_action_source(getattr(result, "decision_action_source", None))
+    if action_source is not None:
+        metadata["decision_action_source"] = action_source
     score_metadata = score_band_metadata(score)
     if score_metadata:
         metadata["score_scale"] = score_metadata
@@ -126,10 +134,13 @@ def build_decision_signal_payload_from_report(
             fallback=score_metadata["score"],
         )
         metadata["final_action"] = action
-        if raw_action:
-            metadata["raw_action"] = raw_action
-        if raw_action and raw_action != action:
-            metadata["action_adjustment_reason"] = "canonical_score_alignment"
+        initial_action = normalize_decision_action(getattr(result, "decision_initial_action", None)) or raw_action
+        if initial_action:
+            metadata["raw_action"] = initial_action
+        if initial_action and initial_action != action:
+            metadata["action_adjustment_reason"] = (
+                "guardrail_applied" if guardrail_reason else "canonical_score_alignment"
+            )
     if guardrail_reason:
         metadata["guardrail_reason"] = guardrail_reason
     market_phase_summary = _extract_market_phase_summary(context_snapshot, result)
@@ -201,6 +212,7 @@ def resolve_decision_signal_action_fields(
         sentiment_score=score,
         guardrail_reason=guardrail_reason,
         align_with_score=True,
+        decision_action_source=getattr(result, "decision_action_source", None),
     )
 
 
@@ -331,11 +343,8 @@ def _extract_guardrail_reason(
     score: Optional[int],
     raw_action: Optional[str],
 ) -> Optional[str]:
-    score_calibration = _as_mapping(dashboard.get("decision_score_calibration"))
-    reason = _first_text(
-        score_calibration.get("guardrail_reason"),
-        _as_mapping(dashboard.get("decision_stability")).get("reason"),
-        getattr(result, "guardrail_reason", None),
+    reason = extract_decision_guardrail_reason(
+        {"dashboard": dashboard, "guardrail_reason": getattr(result, "guardrail_reason", None)},
     )
     if reason:
         return reason
@@ -390,7 +399,7 @@ def _extract_market_phase_summary(
     raw_summary = _as_mapping(_as_mapping(context_snapshot).get("market_phase_summary"))
     if not raw_summary:
         raw_summary = _as_mapping(getattr(result, "market_phase_summary", None))
-    allowed_fields = ("phase", "session_date", "minutes_to_open", "minutes_to_close")
+    allowed_fields = ("market", "phase", "session_date", "minutes_to_open", "minutes_to_close")
     summary = {
         field_name: raw_summary.get(field_name)
         for field_name in allowed_fields

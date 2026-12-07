@@ -171,6 +171,7 @@ def test_outcome_run_list_stats_signal_outcomes_and_feedback(client_and_db) -> N
         "hit": 1,
         "miss": 0,
         "neutral": 0,
+        "directional_sample_size": 1,
         "sample_sufficient": False,
         "hit_rate_pct": None,
         "avg_stock_return_pct": None,

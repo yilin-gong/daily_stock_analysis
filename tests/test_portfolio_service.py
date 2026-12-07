@@ -1163,6 +1163,46 @@ class PortfolioServiceTestCase(unittest.TestCase):
         self.assertEqual(len(position_rows), 0)
         self.assertEqual(len(lot_rows), 0)
 
+    def test_backdated_sale_rolls_back_trade_and_snapshot_if_later_sale_is_unfunded(self) -> None:
+        account_id = self.service.create_account(name="Timeline", broker="Demo", market="cn", base_currency="CNY")["id"]
+        through = date(2026, 1, 12)
+        common = {"account_id": account_id, "symbol": "600519", "price": 10.0}
+        for day, side, quantity in [(2, "buy", 100), (9, "sell", 60), (12, "buy", 100)]:
+            self.service.record_trade(
+                **common, trade_date=date(2026, 1, day), side=side, quantity=quantity,
+            )
+        self._save_close("600519", through, 10.0)
+        self.service.get_portfolio_snapshot(account_id=account_id, as_of=through, cost_method="fifo")
+        with self.db.get_session() as session:
+            original = session.execute(select(PortfolioDailySnapshot).where(
+                PortfolioDailySnapshot.account_id == account_id,
+            )).scalar_one()
+            snapshot_proof = original.id, original.payload
+
+        # The proposed sale has enough shares on its day and the final
+        # quantity would be positive. It is the intervening sale that fails.
+        with self.assertRaises(PortfolioOversellError) as failure:
+            self.service.record_trade(
+                **common, trade_date=date(2026, 1, 6), side="sell", quantity=60,
+            )
+        self.assertEqual(failure.exception.trade_date, date(2026, 1, 9))
+        self.assertEqual(failure.exception.available_quantity, 40)
+
+        with self.db.get_session() as session:
+            saved = session.execute(select(PortfolioDailySnapshot).where(
+                PortfolioDailySnapshot.account_id == account_id,
+            )).scalar_one()
+            self.assertEqual((saved.id, saved.payload), snapshot_proof)
+            self.assertEqual(len(self.service.repo.list_trades_in_session(
+                session=session, account_id=account_id, as_of=through,
+            )), 3)
+        for method in ("fifo", "avg"):
+            account, = self.service.get_portfolio_snapshot(
+                account_id=account_id, as_of=through, cost_method=method,
+            )["accounts"]
+            position, = account["positions"]
+            self.assertEqual(position["quantity"], 140.0)
+
     def test_delete_trade_invalidates_cache_and_removes_source_event(self) -> None:
         account = self.service.create_account(name="Main", broker="Demo", market="cn", base_currency="CNY")
         aid = account["id"]

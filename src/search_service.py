@@ -13,16 +13,21 @@ A股自选股智能分析系统 - 搜索服务模块
 
 import logging
 import multiprocessing
+import os
 import re
 import threading
 import time
 from abc import ABC, abstractmethod
-from dataclasses import dataclass
+from contextlib import contextmanager, nullcontext
+from contextvars import ContextVar
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
+from inspect import signature
 from typing import List, Dict, Any, Optional, Tuple
 from itertools import cycle
 from urllib.parse import parse_qsl, unquote, urlparse
+from zoneinfo import ZoneInfo
 import requests
 from newspaper import Article, Config
 from tenacity import (
@@ -44,12 +49,66 @@ from src.data.stock_mapping import (
     foreign_stock_english_aliases,
 )
 from src.services.run_diagnostics import record_provider_run, record_provider_run_started
+from src.services.tavily_daily_budget import TAVILY_BUDGET_ERROR, reserve_tavily_request, tavily_daily_limit
 
 logger = logging.getLogger(__name__)
 
 _SEARCH_TIMEOUT_PROCESS_START_METHOD = "spawn"
 _SEARCH_TIMEOUT_PROCESS_JOIN_GRACE_SECONDS = 1.0
 _SEARCH_TIMEOUT_WORKER_SLOTS = threading.BoundedSemaphore(4)
+_CODEX_PROCESS_CLEANUP_SECONDS = 4.5
+_TAVILY_SEARCH_ENDPOINT = "https://api.tavily.com/search"
+_TAVILY_FALLBACK_TIMEOUT = (2, 4)
+_SCHEDULED_SEARCH_ORDER = {"codex_web": 0, "searxng": 1}
+_SCHEDULED_NEWS_SEARCH: ContextVar[bool] = ContextVar("scheduled_news_search", default=False)
+
+
+@dataclass
+class _SearchBudget:
+    tavily_used: bool = False
+    lock: Any = field(default_factory=threading.Lock)
+
+    def claim_tavily(self) -> bool:
+        with self.lock:
+            if self.tavily_used:
+                return False
+            self.tavily_used = True
+            return True
+
+
+_SEARCH_BUDGET: ContextVar[Optional[_SearchBudget]] = ContextVar("search_budget", default=None)
+
+
+@contextmanager
+def search_budget():
+    """Share a single paid fallback among nested searches in one operation."""
+    if _SEARCH_BUDGET.get() is not None:
+        yield
+        return
+    token = _SEARCH_BUDGET.set(_SearchBudget())
+    try:
+        yield
+    finally:
+        _SEARCH_BUDGET.reset(token)
+
+
+@contextmanager
+def scheduled_news_search():
+    """Limit automatic report news to Codex Web and unmetered sources."""
+    token = _SCHEDULED_NEWS_SEARCH.set(True)
+    try:
+        yield
+    finally:
+        _SCHEDULED_NEWS_SEARCH.reset(token)
+
+
+def scheduled_news_search_only() -> bool:
+    return _SCHEDULED_NEWS_SEARCH.get()
+
+
+def codex_web_search_enabled() -> bool:
+    """Whether this deployment opts in to the Codex-first search policy."""
+    return os.getenv("DSA_CODEX_NEWS_ENABLED", "").strip().lower() == "true"
 
 
 def _terminate_search_process(process: Any) -> None:
@@ -69,15 +128,19 @@ def _search_topic_news_process_worker(
     topic: str,
     max_results: int,
     focus_keywords: Optional[List[str]],
+    deadline: Optional[float] = None,
+    free_only: bool = False,
 ) -> None:
     """Run the provider portion of a topic-news search in an isolated process."""
     try:
-        service = SearchService(**constructor_kwargs)
-        response = service.search_topic_news(
-            topic,
-            max_results=max_results,
-            focus_keywords=focus_keywords,
-        )
+        with scheduled_news_search() if free_only else nullcontext():
+            service = SearchService(**constructor_kwargs)
+            response = service.search_topic_news(
+                topic,
+                max_results=max_results,
+                focus_keywords=focus_keywords,
+                _deadline=deadline,
+            )
         conn.send((True, response))
     except BaseException as exc:
         try:
@@ -122,6 +185,8 @@ def _call_topic_news_in_subprocess(
                     topic,
                     max_results,
                     focus_keywords,
+                    deadline if deadline is not None else time.monotonic() + wait_seconds,
+                    scheduled_news_search_only(),
                 ),
                 name="search-topic-news",
                 daemon=True,
@@ -243,6 +308,7 @@ class SearchResult:
     relevance_category: Optional[str] = None
     relevance_reasons: Optional[List[str]] = None
     retrieved_at: Optional[str] = None  # 首次实际检索完成时间（UTC）；缓存读取不刷新
+    publisher_published_at: Optional[str] = None  # Verified publisher timestamp, before date normalization.
     
     def to_text(self) -> str:
         """转换为文本格式"""
@@ -385,7 +451,7 @@ class BaseSearchProvider(ABC):
                 response.mark_retrieved()
                 self._record_success(api_key)
                 logger.info(f"[{self._name}] 搜索 '{query}' 成功，返回 {len(response.results)} 条结果，耗时 {response.search_time:.2f}s")
-            else:
+            elif response.error_message != TAVILY_BUDGET_ERROR:
                 self._record_error(api_key)
 
             return response
@@ -433,6 +499,25 @@ class TavilySearchProvider(BaseSearchProvider):
     def __init__(self, api_keys: List[str]):
         super().__init__(api_keys, "Tavily")
     
+    @staticmethod
+    def _record_usage(transport: str, response: object, started: float) -> None:
+        usage = response.get("usage") if isinstance(response, dict) else None
+        credits = usage.get("credits") if isinstance(usage, dict) else None
+        reported = credits if type(credits) in (int, float) and 0 <= credits <= 1_000_000 else None
+        success = isinstance(response, dict) and isinstance(response.get("results"), list)
+        # Tavily publishes a one-credit price for a basic search. Credit
+        # receipts alone can establish the actual provider-reported total.
+        estimated = 1 if success and reported is None else None
+        record_provider_run(
+            data_type="news_search_usage", provider="Tavily", operation=f"basic_{transport}_dispatch",
+            success=success, latency_ms=int((time.monotonic() - started) * 1000),
+            reported_credits=reported, estimated_credits=estimated,
+        )
+        logger.info(
+            "news_search_usage provider=tavily transport=%s response_decoded=%s reported_credits=%s estimated_credits=%s",
+            transport, success, reported, estimated,
+        )
+
     def _do_search(
         self,
         query: str,
@@ -440,41 +525,55 @@ class TavilySearchProvider(BaseSearchProvider):
         max_results: int,
         days: int = 7,
         topic: Optional[str] = None,
+        single_request: bool = False,
     ) -> SearchResponse:
         """执行 Tavily 搜索"""
-        try:
-            from tavily import TavilyClient
-        except ImportError:
+        if scheduled_news_search_only():
             return SearchResponse(
-                query=query,
-                results=[],
-                provider=self.name,
-                success=False,
-                error_message="tavily-python 未安装，请运行: pip install tavily-python"
+                query, [], self.name, success=False, error_message=TAVILY_BUDGET_ERROR,
             )
-        
+        transport = None
+        response = None
+        started = time.monotonic()
         try:
-            client = TavilyClient(api_key=api_key)
-            
-            # 执行搜索（优化：使用advanced深度、限制最近几天）
             search_kwargs: Dict[str, Any] = {
                 "query": query,
                 "search_depth": "basic",  # 为控制credit使用，将advanced修改成basic
                 "max_results": max_results,
                 "include_answer": False,
                 "include_raw_content": False,
+                "include_usage": True,
                 "days": days,  # 搜索最近天数的内容
             }
             if topic is not None:
                 search_kwargs["topic"] = topic
 
-            response = client.search(
-                **search_kwargs,
-            )
-            
-            # 记录原始响应到日志
-            logger.info(f"[Tavily] 搜索完成，query='{query}', 返回 {len(response.get('results', []))} 条结果")
-            logger.debug(f"[Tavily] 原始响应: {response}")
+            daily_limit = tavily_daily_limit()
+            if daily_limit is not None and not reserve_tavily_request(daily_limit):
+                return SearchResponse(query, [], self.name, success=False, error_message=TAVILY_BUDGET_ERROR)
+
+            if single_request or daily_limit is not None:
+                # The quota fallback uses exactly one basic HTTP request, independent of SDK retries.
+                transport = "http"
+                with requests.post(
+                    _TAVILY_SEARCH_ENDPOINT,
+                    headers={"Authorization": f"Bearer {api_key}"},
+                    json=search_kwargs,
+                    timeout=_TAVILY_FALLBACK_TIMEOUT,
+                    allow_redirects=False,
+                ) as upstream:
+                    upstream.raise_for_status()
+                    response = upstream.json()
+            else:
+                from tavily import TavilyClient
+
+                client = TavilyClient(api_key=api_key)
+                # The oldest supported SDK forwards unknown kwargs to a
+                # narrower method. Keep that caller functional without a retry.
+                if "include_usage" not in signature(client.search).parameters:
+                    search_kwargs.pop("include_usage")
+                transport = "sdk"
+                response = client.search(**search_kwargs)
             
             # 解析结果
             results = []
@@ -494,6 +593,11 @@ class TavilySearchProvider(BaseSearchProvider):
                 success=True,
             )
             
+        except ImportError:
+            return SearchResponse(
+                query=query, results=[], provider=self.name, success=False,
+                error_message="tavily-python 未安装，请运行: pip install tavily-python",
+            )
         except Exception as e:
             error_msg = str(e)
             # 检查是否是配额问题
@@ -507,6 +611,16 @@ class TavilySearchProvider(BaseSearchProvider):
                 success=False,
                 error_message=error_msg
             )
+        finally:
+            if transport is not None:
+                self._record_usage(transport, response, started)
+
+    def search_once(
+        self, query: str, max_results: int, *, days: int = 7, topic: Optional[str] = None,
+    ) -> SearchResponse:
+        return self._execute_search(
+            query, max_results=max_results, days=days, topic=topic, single_request=True,
+        )
 
     def search(
         self,
@@ -538,7 +652,7 @@ class TavilySearchProvider(BaseSearchProvider):
                 response.mark_retrieved()
                 self._record_success(api_key)
                 logger.info(f"[{self._name}] 搜索 '{query}' 成功，返回 {len(response.results)} 条结果，耗时 {response.search_time:.2f}s")
-            else:
+            elif response.error_message != TAVILY_BUDGET_ERROR:
                 self._record_error(api_key)
 
             return response
@@ -2505,7 +2619,13 @@ class SearchService:
             else:
                 logger.info("已启用 SearXNG 公共实例自动发现模式")
 
-        if not self._providers:
+        self.prefers_codex_web = codex_web_search_enabled()
+        if self.prefers_codex_web:
+            from src.services.codex_web_search import CodexWebSearchProvider
+
+            self._providers.append(CodexWebSearchProvider())
+
+        if not self.is_available:
             logger.warning("未配置任何搜索能力，新闻搜索功能将不可用")
 
         # In-memory search result cache: {cache_key: (timestamp, SearchResponse)}
@@ -2693,11 +2813,49 @@ class SearchService:
     @property
     def is_available(self) -> bool:
         """检查是否有可用的搜索引擎"""
+        if scheduled_news_search_only():
+            return any(p.is_available and p.name.lower() in _SCHEDULED_SEARCH_ORDER for p in self._providers)
         return any(p.is_available for p in self._providers)
+
+    def _search_providers(
+        self, *, tavily_only: bool = False, skip_tavily: bool = False, skip_codex: bool = False,
+    ):
+        providers = self._providers
+        if scheduled_news_search_only():
+            providers = sorted(
+                (provider for provider in providers if provider.name.lower() in _SCHEDULED_SEARCH_ORDER),
+                key=lambda provider: _SCHEDULED_SEARCH_ORDER[provider.name.lower()],
+            )
+        elif self.prefers_codex_web and not tavily_only:
+            order = {"searxng": 0, "codex_web": 1, "tavily": 3}
+            providers = sorted(providers, key=lambda provider: order.get(provider.name.lower(), 2))
+        budget = _SEARCH_BUDGET.get()
+        for provider in providers:
+            name = provider.name.lower()
+            is_tavily = name == "tavily"
+            if (
+                not provider.is_available or (tavily_only and not is_tavily)
+                or (skip_tavily and is_tavily) or (skip_codex and name == "codex_web")
+            ):
+                continue
+            if is_tavily and (self.prefers_codex_web or tavily_only) and budget and not budget.claim_tavily():
+                continue
+            yield provider
+
+    def _call_search_provider(
+        self, provider, query: str, *, max_results: int,
+        single_tavily: bool = False, deadline: Optional[float] = None, **kwargs,
+    ) -> SearchResponse:
+        if isinstance(provider, TavilySearchProvider) and (self.prefers_codex_web or single_tavily):
+            return provider.search_once(query, max_results=max_results, **kwargs)
+        if deadline is not None and provider.name.lower() == "codex_web":
+            kwargs["deadline"] = deadline - _CODEX_PROCESS_CLEANUP_SECONDS
+        return provider.search(query, max_results=max_results, **kwargs)
 
     def _cache_key(self, query: str, max_results: int, days: int) -> str:
         """Build a cache key from query parameters."""
-        return f"{query}|{max_results}|{days}"
+        route = "|scheduled" if scheduled_news_search_only() else ""
+        return f"{query}|{max_results}|{days}{route}"
 
     def _get_cached_locked(self, key: str) -> Optional['SearchResponse']:
         entry = self._cache.get(key)
@@ -3348,17 +3506,7 @@ class SearchService:
                 add_reason("未命中股票代码或公司全称，降级为背景新闻")
 
         score = max(0, min(100, score))
-        return SearchResult(
-            title=item.title,
-            snippet=item.snippet,
-            url=item.url,
-            source=item.source,
-            published_date=item.published_date,
-            relevance_score=score,
-            relevance_category=category,
-            relevance_reasons=reasons,
-            retrieved_at=item.retrieved_at,
-        )
+        return replace(item, relevance_score=score, relevance_category=category, relevance_reasons=reasons)
 
     @classmethod
     def _rank_news_response(
@@ -3710,19 +3858,7 @@ class SearchService:
             published = self._normalize_news_publish_date(item.published_date)
             if published is None:
                 if keep_unknown:
-                    filtered.append(
-                        SearchResult(
-                            title=item.title,
-                            snippet=item.snippet,
-                            url=item.url,
-                            source=item.source,
-                            published_date=item.published_date,
-                            relevance_score=item.relevance_score,
-                            relevance_category=item.relevance_category,
-                            relevance_reasons=item.relevance_reasons,
-                            retrieved_at=item.retrieved_at,
-                        )
-                    )
+                    filtered.append(replace(item))
                     if len(filtered) >= max_results:
                         break
                     continue
@@ -3735,19 +3871,7 @@ class SearchService:
                 dropped_future += 1
                 continue
 
-            filtered.append(
-                SearchResult(
-                    title=item.title,
-                    snippet=item.snippet,
-                    url=item.url,
-                    source=item.source,
-                    published_date=published.isoformat(),
-                    relevance_score=item.relevance_score,
-                    relevance_category=item.relevance_category,
-                    relevance_reasons=item.relevance_reasons,
-                    retrieved_at=item.retrieved_at,
-                )
-            )
+            filtered.append(replace(item, published_date=published.isoformat()))
             if len(filtered) >= max_results:
                 break
 
@@ -3787,21 +3911,9 @@ class SearchService:
         normalized_results: List[SearchResult] = []
         for item in response.results[:max_results]:
             normalized_date = self._normalize_news_publish_date(item.published_date)
-            normalized_results.append(
-                SearchResult(
-                    title=item.title,
-                    snippet=item.snippet,
-                    url=item.url,
-                    source=item.source,
-                    published_date=(
-                        normalized_date.isoformat() if normalized_date is not None else item.published_date
-                    ),
-                    relevance_score=item.relevance_score,
-                    relevance_category=item.relevance_category,
-                    relevance_reasons=item.relevance_reasons,
-                    retrieved_at=item.retrieved_at,
-                )
-            )
+            normalized_results.append(replace(
+                item, published_date=normalized_date.isoformat() if normalized_date is not None else item.published_date,
+            ))
 
         return SearchResponse(
             query=response.query,
@@ -3863,11 +3975,14 @@ class SearchService:
             record_count=record_count,
         )
 
+    @search_budget()
     def search_topic_news(
         self,
         topic: str,
         max_results: int = 5,
         focus_keywords: Optional[List[str]] = None,
+        *,
+        _deadline: Optional[float] = None,
     ) -> SearchResponse:
         """Search recent topic/sector news without applying single-stock identity filters."""
         topic_text = (topic or "").strip()
@@ -3892,9 +4007,7 @@ class SearchService:
 
         had_provider_success = False
         try:
-            for provider in self._providers:
-                if not provider.is_available:
-                    continue
+            for provider in self._search_providers():
                 search_kwargs: Dict[str, Any] = {}
                 if isinstance(provider, TavilySearchProvider):
                     search_kwargs["topic"] = "news"
@@ -3908,7 +4021,10 @@ class SearchService:
                         provider=provider.name,
                         operation="search_topic_news",
                     )
-                    response = provider.search(query, provider_max_results, days=search_days, **search_kwargs)
+                    response = self._call_search_provider(
+                        provider, query, max_results=provider_max_results, days=search_days,
+                        deadline=_deadline, **search_kwargs,
+                    )
                 except Exception as exc:
                     self._record_news_search_run(
                         provider=provider.name,
@@ -4018,12 +4134,29 @@ class SearchService:
             if cache_owner and cache_event is not None:
                 self._release_cache_fill(cache_key, cache_event)
 
+    def search_report_tavily_fallback(
+        self, stock_code: str, stock_name: str, max_results: int = 3,
+    ) -> Optional[SearchResponse]:
+        """Fill a report's remaining issuer evidence gap using one Tavily request."""
+        if scheduled_news_search_only():
+            return None
+        if not any(provider.name.lower() == "tavily" and provider.is_available for provider in self._providers):
+            return None
+        budget = _SEARCH_BUDGET.get()
+        if budget is not None and budget.tavily_used:
+            return None
+        return self.search_stock_news(stock_code, stock_name, max_results, _tavily_only=True)
+
+    @search_budget()
     def search_stock_news(
         self,
         stock_code: str,
         stock_name: str,
         max_results: int = 5,
-        focus_keywords: Optional[List[str]] = None
+        focus_keywords: Optional[List[str]] = None,
+        *,
+        _tavily_only: bool = False,
+        _after_codex: bool = False,
     ) -> SearchResponse:
         """
         搜索股票相关新闻
@@ -4105,6 +4238,8 @@ class SearchService:
             (
                 f"{query}|target={stock_code}:{stock_name}|"
                 f"news_pref={'zh' if prefer_chinese else 'default'}"
+                f"{'|route=report_tavily' if _tavily_only else ''}"
+                f"{'|route=after_codex' if _after_codex else ''}"
             ),
             max_results,
             search_days,
@@ -4133,9 +4268,7 @@ class SearchService:
             had_provider_success = False
             best_ranked_response: Optional[SearchResponse] = None
             best_ranked_stats: Optional[Dict[str, int]] = None
-            for provider in self._providers:
-                if not provider.is_available:
-                    continue
+            for provider in self._search_providers(tavily_only=_tavily_only, skip_codex=_after_codex):
 
                 search_kwargs: Dict[str, Any] = {}
                 if isinstance(provider, TavilySearchProvider):
@@ -4155,7 +4288,10 @@ class SearchService:
                         provider=provider.name,
                         operation="search_stock_news",
                     )
-                    response = provider.search(query, provider_max_results, days=search_days, **search_kwargs)
+                    response = self._call_search_provider(
+                        provider, query, max_results=provider_max_results, days=search_days,
+                        single_tavily=_tavily_only, **search_kwargs,
+                    )
                 except Exception as exc:
                     self._record_news_search_run(
                         provider=provider.name,
@@ -4191,6 +4327,18 @@ class SearchService:
                         ranked_response,
                         log_scope=f"{stock_code}:{provider.name}:stock_news",
                     )
+                    if _tavily_only or _after_codex:
+                        from src.services.report_news_evidence import public_report_news_url
+
+                        today = datetime.now(ZoneInfo("America/New_York")).date()
+                        earliest = today - timedelta(days=search_days - 1)
+                        admitted_response.results = [
+                            item for item in admitted_response.results
+                            if item.relevance_category == self._DIRECT_NEWS_CATEGORY
+                            and public_report_news_url(item.url)
+                            and (published := self._normalize_news_publish_date(item.published_date)) is not None
+                            and earliest <= published <= today
+                        ]
                     limited_response = self._limit_search_response(
                         admitted_response,
                         max_results=max_results,
@@ -4202,7 +4350,9 @@ class SearchService:
                         success=bool(limited_response.success and limited_response.results),
                         latency_ms=self._elapsed_ms(started_at),
                         record_count=admitted_count,
-                        error_type=None if admitted_count else "NoUsableNews",
+                        error_type=None if admitted_count else (
+                            "NewsFiltered" if response.results else "NoNewsResults"
+                        ),
                         error_message=None if admitted_count else (
                             response.error_message or "过滤后无有效新闻"
                         ),
@@ -4229,7 +4379,7 @@ class SearchService:
                         best_ranked_stats = stats
 
                     if stats["direct_count"] > 0 and (
-                        not prefer_chinese or stats["preferred_direct_count"] > 0
+                        self.prefers_codex_web or not prefer_chinese or stats["preferred_direct_count"] > 0
                     ):
                         logger.info(
                             "%s 搜索成功，识别到 %s 条直接个股新闻，优先返回",
@@ -4274,7 +4424,11 @@ class SearchService:
                         success=bool(filtered_response.success and filtered_response.results),
                         latency_ms=self._elapsed_ms(started_at),
                         record_count=filtered_count,
-                        error_type=None if filtered_count else "NoUsableNews",
+                        error_type=None if filtered_count else (
+                            "SearchFailed" if not response.success
+                            else "NewsFiltered" if response.results
+                            else "NoNewsResults"
+                        ),
                         error_message=None if filtered_count else (
                             response.error_message or "过滤后无有效新闻"
                         ),
@@ -4316,6 +4470,7 @@ class SearchService:
             if cache_owner and cache_event is not None:
                 self._release_cache_fill(cache_key, cache_event)
     
+    @search_budget()
     def search_stock_events(
         self,
         stock_code: str,
@@ -4363,13 +4518,10 @@ class SearchService:
         logger.info(f"搜索股票事件: {stock_name}({stock_code}) - {event_types}")
         
         # 依次尝试各个搜索引擎
-        for provider in self._providers:
-            if not provider.is_available:
-                continue
+        for provider in self._search_providers():
+            response = self._call_search_provider(provider, query, max_results=5)
             
-            response = provider.search(query, max_results=5)
-            
-            if response.success:
+            if response.success and (response.results or not self.prefers_codex_web):
                 self._put_cache(cache_key, response)
                 return response
         
@@ -4381,6 +4533,7 @@ class SearchService:
             error_message="事件搜索失败"
         )
     
+    @search_budget()
     def search_comprehensive_intel(
         self,
         stock_code: str,
@@ -4403,9 +4556,6 @@ class SearchService:
         Returns:
             {维度名称: SearchResponse} 字典
         """
-        results = {}
-        search_count = 0
-
         is_foreign = self._is_foreign_stock(stock_code)
         is_index_etf = self.is_index_or_etf(stock_code, stock_name)
 
@@ -4522,119 +4672,111 @@ class SearchService:
                 },
             ]
         
-        search_days = self._effective_news_window_days()
+        dimensions = search_dimensions[:max(0, max_searches)]
+        results = {}
+        if not dimensions:
+            return results
+
+        if not self.prefers_codex_web and not scheduled_news_search_only():
+            # Preserve the round-robin selection for existing deployments.
+            providers = [provider for provider in self._providers if provider.is_available]
+            if not providers:
+                return results
+            for index, dimension in enumerate(dimensions):
+                provider = providers[index % len(providers)]
+                response = self._search_intel_dimension(provider, dimension, stock_code, stock_name)
+                if response is not None:
+                    results[dimension["name"]] = response
+                    time.sleep(0.5)
+            return results
+
+        # Give every preferred source one chance before spending a paid credit.
+        # The remaining lookups share the requested multi-dimensional work budget.
+        providers = list(self._search_providers(skip_tavily=True))
+        attempt_limit = max(max_searches, len(providers))
+        attempted = 0
+        has_results = False
+        days = self._effective_news_window_days()
+        primary_cache_key = None
+        for dimension in dimensions:
+            cache_key = self._cache_key(
+                f"intel:{dimension['query']}|target={stock_code}:{stock_name}", 3, days,
+            )
+            if primary_cache_key is None:
+                primary_cache_key = cache_key
+            cached = self._get_cached(cache_key)
+            if cached is not None:
+                results[dimension["name"]] = cached
+                has_results = True
+                continue
+            for provider in providers:
+                if attempted >= attempt_limit:
+                    break
+                attempted += 1
+                response = self._search_intel_dimension(provider, dimension, stock_code, stock_name)
+                if response is not None:
+                    results[dimension["name"]] = response
+                if response and response.success and response.results:
+                    self._put_cache(cache_key, response)
+                    has_results = True
+                    break
+
+        if not has_results:
+            provider = next(self._search_providers(tavily_only=True), None)
+            if provider is not None:
+                primary = dimensions[0]
+                response = self._search_intel_dimension(provider, primary, stock_code, stock_name)
+                if response is not None:
+                    results[primary["name"]] = response
+                    if response.success and response.results:
+                        self._put_cache(primary_cache_key, response)
+        return results
+
+    def _search_intel_dimension(self, provider, dimension, stock_code, stock_name):
         target_per_dimension = 3
         provider_max_results = self._provider_request_size(target_per_dimension)
-
-        logger.info(
-            (
-                "开始多维度情报搜索: %s(%s), 时间范围: 近%s天 "
-                "(profile=%s, NEWS_MAX_AGE_DAYS=%s), 目标条数=%s, provider请求条数=%s"
-            ),
-            stock_name,
-            stock_code,
-            search_days,
-            self.news_strategy_profile,
-            self.news_max_age_days,
-            target_per_dimension,
-            provider_max_results,
+        search_days = self._effective_news_window_days()
+        analytical = dimension["name"] in self.ANALYTICAL_INTEL_DIMENSIONS
+        request_days = self.ANALYTICAL_INTEL_LOOKBACK_DAYS if analytical else search_days
+        log_scope = f"{stock_code}:{provider.name}:{dimension['name']}"
+        started_at = time.monotonic()
+        try:
+            params = {"days": request_days}
+            if isinstance(provider, TavilySearchProvider) and dimension["tavily_topic"]:
+                params["topic"] = dimension["tavily_topic"]
+            response = self._call_search_provider(
+                provider, dimension["query"], max_results=provider_max_results, **params,
+            )
+        except Exception:
+            self._record_news_search_run(
+                provider=provider.name, operation="search_comprehensive_intel", success=False,
+                latency_ms=self._elapsed_ms(started_at), error_type="SearchFailed",
+            )
+            return None
+        if dimension["strict_freshness"] or analytical:
+            filtered = self._filter_news_response(
+                response, search_days=request_days, max_results=provider_max_results,
+                keep_unknown=analytical, log_scope=log_scope,
+            )
+        else:
+            filtered = self._normalize_and_limit_response(response, max_results=provider_max_results)
+        ranked = self._rank_news_response(
+            filtered, stock_code=stock_code, stock_name=stock_name,
+            prefer_chinese=self._should_prefer_chinese_news(stock_code, stock_name),
+            max_results=provider_max_results, log_scope=f"{log_scope}:rank",
         )
-        
-        # 轮流使用不同的搜索引擎
-        provider_index = 0
-        
-        for dim in search_dimensions:
-            if search_count >= max_searches:
-                break
-            
-            # 选择搜索引擎（轮流使用）
-            available_providers = [p for p in self._providers if p.is_available]
-            if not available_providers:
-                break
-            
-            provider = available_providers[provider_index % len(available_providers)]
-            provider_index += 1
-            
-            request_days = (
-                self.ANALYTICAL_INTEL_LOOKBACK_DAYS
-                if dim['name'] in self.ANALYTICAL_INTEL_DIMENSIONS
-                else search_days
-            )
+        admitted = self._filter_ranked_news_for_context(ranked, log_scope=f"{log_scope}:admission")
+        limited = self._limit_search_response(admitted, max_results=target_per_dimension)
+        accepted_count = len(limited.results) if limited.success else 0
+        error_type = None
+        if not accepted_count:
+            error_type = "SearchFailed" if not response.success else ("NewsFiltered" if response.results else "NoNewsResults")
+        self._record_news_search_run(
+            provider=provider.name, operation="search_comprehensive_intel", success=bool(accepted_count),
+            latency_ms=self._elapsed_ms(started_at), record_count=accepted_count, error_type=error_type,
+        )
+        return limited
 
-            logger.info(
-                "[情报搜索] %s: 使用 %s，请求窗口: 近%s天",
-                dim['desc'],
-                provider.name,
-                request_days,
-            )
-
-            if isinstance(provider, TavilySearchProvider) and dim.get('tavily_topic'):
-                response = provider.search(
-                    dim['query'],
-                    max_results=provider_max_results,
-                    days=request_days,
-                    topic=dim['tavily_topic'],
-                )
-            else:
-                response = provider.search(
-                    dim['query'],
-                    max_results=provider_max_results,
-                    days=request_days,
-                )
-            if dim['strict_freshness']:
-                filtered_response = self._filter_news_response(
-                    response,
-                    search_days=search_days,
-                    max_results=provider_max_results,
-                    log_scope=f"{stock_code}:{provider.name}:{dim['name']}",
-                )
-            elif dim['name'] in self.ANALYTICAL_INTEL_DIMENSIONS:
-                filtered_response = self._filter_news_response(
-                    response,
-                    search_days=self.ANALYTICAL_INTEL_LOOKBACK_DAYS,
-                    max_results=provider_max_results,
-                    keep_unknown=True,
-                    log_scope=f"{stock_code}:{provider.name}:{dim['name']}",
-                )
-            else:
-                filtered_response = self._normalize_and_limit_response(
-                    response,
-                    max_results=provider_max_results,
-                )
-            filtered_response = self._rank_news_response(
-                filtered_response,
-                stock_code=stock_code,
-                stock_name=stock_name,
-                prefer_chinese=self._should_prefer_chinese_news(stock_code, stock_name),
-                max_results=provider_max_results,
-                log_scope=f"{stock_code}:{provider.name}:{dim['name']}:rank",
-            )
-            filtered_response = self._filter_ranked_news_for_context(
-                filtered_response,
-                log_scope=f"{stock_code}:{provider.name}:{dim['name']}:admission",
-            )
-            filtered_response = self._limit_search_response(
-                filtered_response,
-                max_results=target_per_dimension,
-            )
-            results[dim['name']] = filtered_response
-            search_count += 1
-            
-            if response.success:
-                logger.info(
-                    "[情报搜索] %s: 原始=%s条, 过滤后=%s条",
-                    dim['desc'],
-                    len(response.results),
-                    len(filtered_response.results),
-                )
-            else:
-                logger.warning(f"[情报搜索] {dim['desc']}: 搜索失败 - {response.error_message}")
-            
-            # 短暂延迟避免请求过快
-            time.sleep(0.5)
-        
-        return results
-    
     def format_intel_report(self, intel_results: Dict[str, SearchResponse], stock_name: str) -> str:
         """
         格式化情报搜索结果为报告
@@ -4723,6 +4865,7 @@ class SearchService:
         
         return results
 
+    @search_budget()
     def search_stock_price_fallback(
         self,
         stock_code: str,
@@ -4775,12 +4918,9 @@ class SearchService:
             logger.info(f"[增强搜索] 第 {i+1}/{max_attempts} 次搜索: {query}")
             
             # 依次尝试各个搜索引擎
-            for provider in self._providers:
-                if not provider.is_available:
-                    continue
-                
+            for provider in self._search_providers():
                 try:
-                    response = provider.search(query, max_results=3)
+                    response = self._call_search_provider(provider, query, max_results=3)
                     
                     if response.success and response.results:
                         # 去重并添加结果
@@ -4829,6 +4969,7 @@ class SearchService:
                 error_message="增强搜索未找到相关信息"
             )
 
+    @search_budget()
     def search_stock_with_enhanced_fallback(
         self,
         stock_code: str,

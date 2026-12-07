@@ -1,0 +1,1151 @@
+{
+  "observed_at": "2026-12-06T05:52:20.507955+00:00",
+  "issuers": {
+    "ARM": [
+      {
+        "symbol": "ARM",
+        "fiscal_year": 2027,
+        "fiscal_quarter": 2,
+        "period_start": "2026-07-01",
+        "period_end": "2026-09-30",
+        "published_date": "2026-11-04",
+        "published_at": null,
+        "known_by": "2026-11-05T05:00:00+00:00",
+        "source_url": "https://investors.arm.com/static-files/a1b373b8-0998-4f30-ad39-c16e66352c0b",
+        "source_label": "Arm Investor Relations",
+        "accounting_basis": "us_gaap",
+        "currency": "USD",
+        "metrics": {
+          "revenue": 1443000000,
+          "net_income": 130000000,
+          "gross_profit": 1401000000,
+          "operating_cash_flow": 207000000,
+          "gross_margin_pct": 97.09
+        },
+        "comparison_metrics": {},
+        "comparison_eps": {},
+        "metric_methods": {
+          "gross_margin_pct": "derived_ratio"
+        }
+      },
+      {
+        "symbol": "ARM",
+        "fiscal_year": 2027,
+        "fiscal_quarter": 1,
+        "period_start": "2026-04-01",
+        "period_end": "2026-06-30",
+        "published_date": "2026-07-29",
+        "published_at": null,
+        "known_by": "2026-07-30T04:00:00+00:00",
+        "source_url": "https://investors.arm.com/static-files/4c5116bc-1529-4385-8cd3-fe47a2edd176",
+        "source_label": "Arm Investor Relations",
+        "accounting_basis": "us_gaap",
+        "currency": "USD",
+        "metrics": {
+          "revenue": 1289000000,
+          "net_income": 270000000,
+          "gross_profit": 1253000000,
+          "operating_cash_flow": 902000000,
+          "gross_margin_pct": 97.21
+        },
+        "comparison_metrics": {},
+        "comparison_eps": {},
+        "metric_methods": {
+          "gross_margin_pct": "derived_ratio"
+        }
+      },
+      {
+        "symbol": "ARM",
+        "fiscal_year": 2026,
+        "fiscal_quarter": 4,
+        "period_start": "2026-01-01",
+        "period_end": "2026-03-31",
+        "published_date": "2026-05-06",
+        "published_at": null,
+        "known_by": "2026-05-07T04:00:00+00:00",
+        "source_url": "https://investors.arm.com/static-files/873c30b6-891d-4c23-a70d-4c364243d2f0",
+        "source_label": "Arm Investor Relations",
+        "accounting_basis": "us_gaap",
+        "currency": "USD",
+        "metrics": {
+          "revenue": 1490000000,
+          "net_income": 313000000,
+          "gross_profit": 1458000000,
+          "operating_cash_flow": 260000000,
+          "gross_margin_pct": 97.85
+        },
+        "comparison_metrics": {},
+        "comparison_eps": {},
+        "metric_methods": {
+          "gross_margin_pct": "derived_ratio"
+        }
+      },
+      {
+        "symbol": "ARM",
+        "fiscal_year": 2026,
+        "fiscal_quarter": 3,
+        "period_start": "2025-10-01",
+        "period_end": "2025-12-31",
+        "published_date": "2026-02-04",
+        "published_at": null,
+        "known_by": "2026-02-05T05:00:00+00:00",
+        "source_url": "https://investors.arm.com/static-files/b3441cf4-2e8f-413b-be15-c7fa273712ad",
+        "source_label": "Arm Investor Relations",
+        "accounting_basis": "us_gaap",
+        "currency": "USD",
+        "metrics": {
+          "revenue": 1242000000,
+          "net_income": 223000000,
+          "gross_profit": 1212000000,
+          "operating_cash_flow": 365000000,
+          "gross_margin_pct": 97.58
+        },
+        "comparison_metrics": {},
+        "comparison_eps": {},
+        "metric_methods": {
+          "gross_margin_pct": "derived_ratio"
+        }
+      },
+      {
+        "symbol": "ARM",
+        "fiscal_year": 2026,
+        "fiscal_quarter": 2,
+        "period_start": "2025-07-01",
+        "period_end": "2025-09-30",
+        "published_date": "2025-11-05",
+        "published_at": null,
+        "known_by": "2025-11-06T05:00:00+00:00",
+        "source_url": "https://investors.arm.com/static-files/6ab98469-2525-4f0b-878d-9a3ac5027c3e",
+        "source_label": "Arm Investor Relations",
+        "accounting_basis": "us_gaap",
+        "currency": "USD",
+        "metrics": {
+          "revenue": 1135000000,
+          "net_income": 238000000,
+          "gross_profit": 1106000000,
+          "operating_cash_flow": 567000000,
+          "gross_margin_pct": 97.44
+        },
+        "comparison_metrics": {},
+        "comparison_eps": {},
+        "metric_methods": {
+          "gross_margin_pct": "derived_ratio"
+        }
+      },
+      {
+        "symbol": "ARM",
+        "fiscal_year": 2026,
+        "fiscal_quarter": 1,
+        "period_start": "2025-04-01",
+        "period_end": "2025-06-30",
+        "published_date": "2025-07-30",
+        "published_at": null,
+        "known_by": "2025-07-31T04:00:00+00:00",
+        "source_url": "https://investors.arm.com/static-files/20cd8c6a-8222-4a8e-81e2-67f23a2b55d8",
+        "source_label": "Arm Investor Relations",
+        "accounting_basis": "us_gaap",
+        "currency": "USD",
+        "metrics": {
+          "revenue": 1053000000,
+          "net_income": 130000000,
+          "gross_profit": 1023000000,
+          "operating_cash_flow": 332000000,
+          "gross_margin_pct": 97.15
+        },
+        "comparison_metrics": {},
+        "comparison_eps": {},
+        "metric_methods": {
+          "gross_margin_pct": "derived_ratio"
+        }
+      },
+      {
+        "symbol": "ARM",
+        "fiscal_year": 2025,
+        "fiscal_quarter": 4,
+        "period_start": "2025-01-01",
+        "period_end": "2025-03-31",
+        "published_date": "2025-05-07",
+        "published_at": null,
+        "known_by": "2025-05-08T04:00:00+00:00",
+        "source_url": "https://investors.arm.com/static-files/cf68e35c-1e21-4a0b-8721-710618e21cf2",
+        "source_label": "Arm Investor Relations",
+        "accounting_basis": "us_gaap",
+        "currency": "USD",
+        "metrics": {
+          "revenue": 1241000000,
+          "net_income": 210000000,
+          "gross_profit": 1213000000,
+          "operating_cash_flow": 258000000,
+          "gross_margin_pct": 97.74
+        },
+        "comparison_metrics": {},
+        "comparison_eps": {},
+        "metric_methods": {
+          "gross_margin_pct": "derived_ratio"
+        }
+      },
+      {
+        "symbol": "ARM",
+        "fiscal_year": 2025,
+        "fiscal_quarter": 3,
+        "period_start": "2024-10-01",
+        "period_end": "2024-12-31",
+        "published_date": "2025-02-05",
+        "published_at": null,
+        "known_by": "2025-02-06T05:00:00+00:00",
+        "source_url": "https://investors.arm.com/static-files/c28ad729-7aab-417b-a0c2-91f34e93ca50",
+        "source_label": "Arm Investor Relations",
+        "accounting_basis": "us_gaap",
+        "currency": "USD",
+        "metrics": {
+          "revenue": 983000000,
+          "net_income": 252000000,
+          "gross_profit": 955000000,
+          "operating_cash_flow": 423000000,
+          "gross_margin_pct": 97.15
+        },
+        "comparison_metrics": {},
+        "comparison_eps": {},
+        "metric_methods": {
+          "gross_margin_pct": "derived_ratio"
+        }
+      },
+      {
+        "symbol": "ARM",
+        "fiscal_year": 2025,
+        "fiscal_quarter": 2,
+        "period_start": "2024-07-01",
+        "period_end": "2024-09-30",
+        "published_date": "2024-11-06",
+        "published_at": "2024-11-06T21:02:39+00:00",
+        "known_by": "2024-11-06T21:02:39+00:00",
+        "source_url": "https://www.sec.gov/Archives/edgar/data/1973239/000197323924000036/exhibit992fye25q230-sepx24.htm",
+        "source_label": "Arm Form 6-K, Exhibit 99.2",
+        "accounting_basis": "us_gaap",
+        "currency": "USD",
+        "metrics": {
+          "revenue": 844000000,
+          "gross_profit": 812000000,
+          "net_income": 107000000,
+          "diluted_eps": 0.1
+        },
+        "comparison_metrics": {
+          "2023-09-30": {
+            "diluted_eps": -0.11
+          }
+        },
+        "comparison_eps": {
+          "2023-09-30": -0.11
+        },
+        "metric_methods": {}
+      },
+      {
+        "symbol": "ARM",
+        "fiscal_year": 2025,
+        "fiscal_quarter": 1,
+        "period_start": "2024-04-01",
+        "period_end": "2024-06-30",
+        "published_date": "2024-07-31",
+        "published_at": "2024-07-31T20:01:34+00:00",
+        "known_by": "2024-07-31T20:01:34+00:00",
+        "source_url": "https://www.sec.gov/Archives/edgar/data/1973239/000197323924000017/exhibit992fye25q130-junx24.htm",
+        "source_label": "Arm Form 6-K, Exhibit 99.2",
+        "accounting_basis": "us_gaap",
+        "currency": "USD",
+        "metrics": {
+          "revenue": 939000000,
+          "gross_profit": 906000000,
+          "net_income": 223000000,
+          "diluted_eps": 0.21
+        },
+        "comparison_metrics": {
+          "2023-06-30": {
+            "diluted_eps": 0.1
+          }
+        },
+        "comparison_eps": {
+          "2023-06-30": 0.1
+        },
+        "metric_methods": {}
+      },
+      {
+        "symbol": "ARM",
+        "fiscal_year": 2024,
+        "fiscal_quarter": 4,
+        "period_start": "2024-01-01",
+        "period_end": "2024-03-31",
+        "published_date": "2024-05-08",
+        "published_at": null,
+        "known_by": "2024-05-09T04:00:00+00:00",
+        "source_url": "https://investors.arm.com/static-files/57517a77-0c6a-4e15-a6ad-a53e6c6b1b2d",
+        "source_label": "Arm Investor Relations",
+        "accounting_basis": "us_gaap",
+        "currency": "USD",
+        "metrics": {
+          "revenue": 928000000,
+          "net_income": 224000000,
+          "gross_profit": 887000000,
+          "operating_cash_flow": 667000000,
+          "gross_margin_pct": 95.58
+        },
+        "comparison_metrics": {},
+        "comparison_eps": {},
+        "metric_methods": {
+          "gross_margin_pct": "derived_ratio"
+        }
+      },
+      {
+        "symbol": "ARM",
+        "fiscal_year": 2024,
+        "fiscal_quarter": 3,
+        "period_start": "2023-10-01",
+        "period_end": "2023-12-31",
+        "published_date": "2024-02-07",
+        "published_at": null,
+        "known_by": "2024-02-08T05:00:00+00:00",
+        "source_url": "https://investors.arm.com/static-files/c0f4a271-24d7-45fa-a083-60cf67a88104",
+        "source_label": "Arm Investor Relations",
+        "accounting_basis": "us_gaap",
+        "currency": "USD",
+        "metrics": {
+          "revenue": 824000000,
+          "net_income": 87000000,
+          "gross_profit": 788000000,
+          "operating_cash_flow": 310000000,
+          "gross_margin_pct": 95.63
+        },
+        "comparison_metrics": {},
+        "comparison_eps": {},
+        "metric_methods": {
+          "gross_margin_pct": "derived_ratio"
+        }
+      }
+    ],
+    "NOK": [
+      {
+        "symbol": "NOK",
+        "fiscal_year": 2026,
+        "fiscal_quarter": 3,
+        "period_start": "2026-07-01",
+        "period_end": "2026-09-30",
+        "published_date": "2026-10-22",
+        "published_at": "2026-10-22T08:00:00+03:00",
+        "known_by": "2026-10-22T05:00:00+00:00",
+        "source_url": "https://www.nokia.com/newsroom/nokia-corporation-interim-report-for-q3-2026/",
+        "source_label": "Nokia Stock Exchange Release",
+        "accounting_basis": "ifrs",
+        "currency": "EUR",
+        "metrics": {
+          "revenue": 5154000000,
+          "gross_margin_pct": 42.2,
+          "net_income": 156000000
+        },
+        "comparison_metrics": {
+          "2025-09-30": {
+            "revenue": 4700000000,
+            "gross_margin_pct": 44.4,
+            "net_income": 80000000
+          }
+        },
+        "comparison_eps": {},
+        "metric_methods": {}
+      },
+      {
+        "symbol": "NOK",
+        "fiscal_year": 2026,
+        "fiscal_quarter": 2,
+        "period_start": "2026-04-01",
+        "period_end": "2026-06-30",
+        "published_date": "2026-07-23",
+        "published_at": "2026-07-23T08:00:00+03:00",
+        "known_by": "2026-07-23T05:00:00+00:00",
+        "source_url": "https://www.nokia.com/newsroom/nokia-corporation-report-for-q2-and-half-year-2026/",
+        "source_label": "Nokia Stock Exchange Release",
+        "accounting_basis": "ifrs",
+        "currency": "EUR",
+        "metrics": {
+          "revenue": 4815000000,
+          "gross_margin_pct": 44.6,
+          "net_income": 5000000,
+          "diluted_eps": 0.0
+        },
+        "comparison_metrics": {
+          "2025-06-30": {
+            "revenue": 4443000000,
+            "gross_margin_pct": 44.0,
+            "net_income": 96000000,
+            "diluted_eps": 0.02
+          }
+        },
+        "comparison_eps": {
+          "2025-06-30": 0.02
+        },
+        "metric_methods": {}
+      },
+      {
+        "symbol": "NOK",
+        "fiscal_year": 2026,
+        "fiscal_quarter": 1,
+        "period_start": "2026-01-01",
+        "period_end": "2026-03-31",
+        "published_date": "2026-04-23",
+        "published_at": "2026-04-23T08:00:00+03:00",
+        "known_by": "2026-04-23T05:00:00+00:00",
+        "source_url": "https://www.nokia.com/newsroom/nokia-corporation-interim-report-for-q1-2026/",
+        "source_label": "Nokia Stock Exchange Release",
+        "accounting_basis": "ifrs",
+        "currency": "EUR",
+        "metrics": {
+          "revenue": 4497000000,
+          "gross_margin_pct": 44.2,
+          "net_income": 87000000,
+          "diluted_eps": 0.02
+        },
+        "comparison_metrics": {
+          "2025-03-31": {
+            "revenue": 4390000000,
+            "gross_margin_pct": 41.5,
+            "net_income": -60000000,
+            "diluted_eps": -0.01
+          }
+        },
+        "comparison_eps": {
+          "2025-03-31": -0.01
+        },
+        "metric_methods": {}
+      },
+      {
+        "symbol": "NOK",
+        "fiscal_year": 2025,
+        "fiscal_quarter": 4,
+        "period_start": "2025-10-01",
+        "period_end": "2025-12-31",
+        "published_date": "2026-01-29",
+        "published_at": "2026-01-29T08:00:00+02:00",
+        "known_by": "2026-01-29T06:00:00+00:00",
+        "source_url": "https://www.nokia.com/newsroom/nokia-corporation-financial-report-for-q4-2025-and-full-year-2025/",
+        "source_label": "Nokia Stock Exchange Release",
+        "accounting_basis": "ifrs",
+        "currency": "EUR",
+        "metrics": {
+          "revenue": 6125000000,
+          "gross_margin_pct": 44.9,
+          "net_income": 544000000,
+          "diluted_eps": 0.1
+        },
+        "comparison_metrics": {
+          "2024-12-31": {
+            "revenue": 5983000000,
+            "gross_margin_pct": 46.1,
+            "net_income": 813000000,
+            "diluted_eps": 0.15
+          }
+        },
+        "comparison_eps": {
+          "2024-12-31": 0.15
+        },
+        "metric_methods": {}
+      },
+      {
+        "symbol": "NOK",
+        "fiscal_year": 2025,
+        "fiscal_quarter": 3,
+        "period_start": "2025-07-01",
+        "period_end": "2025-09-30",
+        "published_date": "2025-10-23",
+        "published_at": "2025-10-23T08:00:00+03:00",
+        "known_by": "2025-10-23T05:00:00+00:00",
+        "source_url": "https://www.nokia.com/newsroom/nokia-corporation-interim-report-for-q3-2025-789295/",
+        "source_label": "Nokia Stock Exchange Release",
+        "accounting_basis": "ifrs",
+        "currency": "EUR",
+        "metrics": {
+          "revenue": 4828000000,
+          "gross_margin_pct": 43.7,
+          "net_income": 80000000,
+          "diluted_eps": 0.01
+        },
+        "comparison_metrics": {
+          "2024-09-30": {
+            "revenue": 4326000000,
+            "gross_margin_pct": 45.2,
+            "net_income": 175000000,
+            "diluted_eps": 0.03
+          }
+        },
+        "comparison_eps": {
+          "2024-09-30": 0.03
+        },
+        "metric_methods": {}
+      },
+      {
+        "symbol": "NOK",
+        "fiscal_year": 2025,
+        "fiscal_quarter": 2,
+        "period_start": "2025-04-01",
+        "period_end": "2025-06-30",
+        "published_date": "2025-07-24",
+        "published_at": "2025-07-24T08:00:00+03:00",
+        "known_by": "2025-07-24T05:00:00+00:00",
+        "source_url": "https://www.nokia.com/newsroom/nokia-corporation-report-for-q2-and-half-year-2025/",
+        "source_label": "Nokia Stock Exchange Release",
+        "accounting_basis": "ifrs",
+        "currency": "EUR",
+        "metrics": {
+          "revenue": 4546000000,
+          "gross_margin_pct": 43.4,
+          "net_income": 96000000,
+          "diluted_eps": 0.02
+        },
+        "comparison_metrics": {
+          "2024-06-30": {
+            "revenue": 4466000000,
+            "gross_margin_pct": 43.3,
+            "net_income": -142000000,
+            "diluted_eps": -0.03
+          }
+        },
+        "comparison_eps": {
+          "2024-06-30": -0.03
+        },
+        "metric_methods": {}
+      },
+      {
+        "symbol": "NOK",
+        "fiscal_year": 2025,
+        "fiscal_quarter": 1,
+        "period_start": "2025-01-01",
+        "period_end": "2025-03-31",
+        "published_date": "2025-04-24",
+        "published_at": "2025-04-24T08:00:00+03:00",
+        "known_by": "2025-04-24T05:00:00+00:00",
+        "source_url": "https://www.nokia.com/newsroom/nokia-corporation-interim-report-for-q1-2025/",
+        "source_label": "Nokia Stock Exchange Release",
+        "accounting_basis": "ifrs",
+        "currency": "EUR",
+        "metrics": {
+          "revenue": 4390000000,
+          "gross_margin_pct": 41.5,
+          "net_income": -60000000,
+          "diluted_eps": -0.01
+        },
+        "comparison_metrics": {
+          "2024-03-31": {
+            "revenue": 4444000000,
+            "gross_margin_pct": 49.7,
+            "net_income": 438000000,
+            "diluted_eps": 0.08
+          }
+        },
+        "comparison_eps": {
+          "2024-03-31": 0.08
+        },
+        "metric_methods": {}
+      },
+      {
+        "symbol": "NOK",
+        "fiscal_year": 2024,
+        "fiscal_quarter": 4,
+        "period_start": "2024-10-01",
+        "period_end": "2024-12-31",
+        "published_date": "2025-01-30",
+        "published_at": "2025-01-30T08:00:00+02:00",
+        "known_by": "2025-01-30T06:00:00+00:00",
+        "source_url": "https://www.nokia.com/newsroom/nokia-corporation-financial-report-for-q4-and-full-year-2024/",
+        "source_label": "Nokia Stock Exchange Release",
+        "accounting_basis": "ifrs",
+        "currency": "EUR",
+        "metrics": {
+          "revenue": 5983000000,
+          "gross_margin_pct": 46.1,
+          "net_income": 813000000,
+          "diluted_eps": 0.15
+        },
+        "comparison_metrics": {
+          "2023-12-31": {
+            "revenue": 5416000000,
+            "gross_margin_pct": 43.3,
+            "net_income": -33000000,
+            "diluted_eps": -0.01
+          }
+        },
+        "comparison_eps": {
+          "2023-12-31": -0.01
+        },
+        "metric_methods": {}
+      },
+      {
+        "symbol": "NOK",
+        "fiscal_year": 2024,
+        "fiscal_quarter": 3,
+        "period_start": "2024-07-01",
+        "period_end": "2024-09-30",
+        "published_date": "2024-10-17",
+        "published_at": "2024-10-17T08:00:00+03:00",
+        "known_by": "2024-10-17T05:00:00+00:00",
+        "source_url": "https://www.nokia.com/newsroom/nokia-corporation-interim-report-for-q3-2024/",
+        "source_label": "Nokia Stock Exchange Release",
+        "accounting_basis": "ifrs",
+        "currency": "EUR",
+        "metrics": {
+          "revenue": 4326000000,
+          "gross_margin_pct": 45.2,
+          "net_income": 175000000,
+          "diluted_eps": 0.03
+        },
+        "comparison_metrics": {
+          "2023-09-30": {
+            "revenue": 4709000000,
+            "gross_margin_pct": 40.2,
+            "net_income": 133000000,
+            "diluted_eps": 0.02
+          }
+        },
+        "comparison_eps": {
+          "2023-09-30": 0.02
+        },
+        "metric_methods": {}
+      },
+      {
+        "symbol": "NOK",
+        "fiscal_year": 2024,
+        "fiscal_quarter": 2,
+        "period_start": "2024-04-01",
+        "period_end": "2024-06-30",
+        "published_date": "2024-07-18",
+        "published_at": "2024-07-18T08:00:00+03:00",
+        "known_by": "2024-07-18T05:00:00+00:00",
+        "source_url": "https://www.nokia.com/newsroom/nokia-corporation-report-for-q2-and-half-year-2024/",
+        "source_label": "Nokia Stock Exchange Release",
+        "accounting_basis": "ifrs",
+        "currency": "EUR",
+        "metrics": {
+          "revenue": 4466000000,
+          "gross_margin_pct": 43.3,
+          "net_income": -142000000,
+          "diluted_eps": -0.03
+        },
+        "comparison_metrics": {
+          "2023-06-30": {
+            "revenue": 5438000000,
+            "gross_margin_pct": 39.5,
+            "net_income": 289000000,
+            "diluted_eps": 0.05
+          }
+        },
+        "comparison_eps": {
+          "2023-06-30": 0.05
+        },
+        "metric_methods": {}
+      },
+      {
+        "symbol": "NOK",
+        "fiscal_year": 2024,
+        "fiscal_quarter": 1,
+        "period_start": "2024-01-01",
+        "period_end": "2024-03-31",
+        "published_date": "2024-04-18",
+        "published_at": "2024-04-18T08:00:00+03:00",
+        "known_by": "2024-04-18T05:00:00+00:00",
+        "source_url": "https://www.nokia.com/newsroom/nokia-corporation-interim-report-for-q1-2024/",
+        "source_label": "Nokia Stock Exchange Release",
+        "accounting_basis": "ifrs",
+        "currency": "EUR",
+        "metrics": {
+          "revenue": 4667000000,
+          "gross_margin_pct": 47.9,
+          "net_income": 438000000,
+          "diluted_eps": 0.08
+        },
+        "comparison_metrics": {
+          "2023-03-31": {
+            "revenue": 5859000000,
+            "gross_margin_pct": 37.5,
+            "net_income": 289000000,
+            "diluted_eps": 0.05
+          }
+        },
+        "comparison_eps": {
+          "2023-03-31": 0.05
+        },
+        "metric_methods": {}
+      },
+      {
+        "symbol": "NOK",
+        "fiscal_year": 2023,
+        "fiscal_quarter": 4,
+        "period_start": "2023-10-01",
+        "period_end": "2023-12-31",
+        "published_date": "2024-01-25",
+        "published_at": "2024-01-25T08:00:00+02:00",
+        "known_by": "2024-01-25T06:00:00+00:00",
+        "source_url": "https://www.nokia.com/newsroom/nokia-corporation-financial-report-for-q4-and-full-year-2023/",
+        "source_label": "Nokia Stock Exchange Release",
+        "accounting_basis": "ifrs",
+        "currency": "EUR",
+        "metrics": {
+          "revenue": 5707000000,
+          "gross_margin_pct": 41.8,
+          "net_income": -33000000,
+          "diluted_eps": -0.01
+        },
+        "comparison_metrics": {
+          "2022-12-31": {
+            "revenue": 7449000000,
+            "gross_margin_pct": 42.8,
+            "net_income": 3152000000,
+            "diluted_eps": 0.56
+          }
+        },
+        "comparison_eps": {
+          "2022-12-31": 0.56
+        },
+        "metric_methods": {}
+      }
+    ]
+  },
+  "metric_disclosures": {
+    "ARM": {
+      "2026-09-30": {
+        "currency": "USD",
+        "source_label": "Arm Form 6-K, Exhibit 99.2",
+        "source_url": "https://www.sec.gov/Archives/edgar/data/1973239/000197323926000141/exhibit992fye27q230-sepx26.htm",
+        "published_date": "2026-11-04",
+        "published_at": "2026-11-04T21:02:18+00:00",
+        "known_by": "2026-11-04T21:02:18+00:00",
+        "metrics": {
+          "diluted_eps": 0.12
+        },
+        "release_revenue": 1443000000,
+        "comparison_metrics": {
+          "2025-09-30": {
+            "diluted_eps": 0.22
+          }
+        }
+      },
+      "2026-06-30": {
+        "currency": "USD",
+        "source_label": "Arm Form 6-K, Exhibit 99.2",
+        "source_url": "https://www.sec.gov/Archives/edgar/data/1973239/000197323926000113/exhibit992fye27q130-junx26.htm",
+        "published_date": "2026-07-29",
+        "published_at": "2026-07-29T20:02:28+00:00",
+        "known_by": "2026-07-29T20:02:28+00:00",
+        "metrics": {
+          "diluted_eps": 0.25
+        },
+        "release_revenue": 1289000000,
+        "comparison_metrics": {
+          "2025-06-30": {
+            "diluted_eps": 0.12
+          }
+        }
+      },
+      "2026-03-31": {
+        "currency": "USD",
+        "source_label": "Arm Form 6-K, Exhibit 99.2",
+        "source_url": "https://www.sec.gov/Archives/edgar/data/1973239/000197323926000062/exhibit992fye26q431-marx26.htm",
+        "published_date": "2026-05-06",
+        "published_at": "2026-05-06T20:02:16+00:00",
+        "known_by": "2026-05-06T20:02:16+00:00",
+        "metrics": {
+          "diluted_eps": 0.29
+        },
+        "release_revenue": 1490000000,
+        "comparison_metrics": {
+          "2025-03-31": {
+            "diluted_eps": 0.2
+          }
+        }
+      },
+      "2025-12-31": {
+        "currency": "USD",
+        "source_label": "Arm Form 6-K, Exhibit 99.2",
+        "source_url": "https://www.sec.gov/Archives/edgar/data/1973239/000197323926000005/exhibit992fye26q331-decx25.htm",
+        "published_date": "2026-02-04",
+        "published_at": "2026-02-04T21:02:45+00:00",
+        "known_by": "2026-02-04T21:02:45+00:00",
+        "metrics": {
+          "diluted_eps": 0.21
+        },
+        "release_revenue": 1242000000,
+        "comparison_metrics": {
+          "2024-12-31": {
+            "diluted_eps": 0.24
+          }
+        }
+      },
+      "2025-09-30": {
+        "currency": "USD",
+        "source_label": "Arm Form 6-K, Exhibit 99.2",
+        "source_url": "https://www.sec.gov/Archives/edgar/data/1973239/000197323925000042/exhibit992fye26q230-sepx25.htm",
+        "published_date": "2025-11-05",
+        "published_at": "2025-11-05T21:02:20+00:00",
+        "known_by": "2025-11-05T21:02:20+00:00",
+        "metrics": {
+          "diluted_eps": 0.22
+        },
+        "release_revenue": 1135000000,
+        "comparison_metrics": {
+          "2024-09-30": {
+            "diluted_eps": 0.1
+          }
+        }
+      },
+      "2025-06-30": {
+        "currency": "USD",
+        "source_label": "Arm Form 6-K, Exhibit 99.2",
+        "source_url": "https://www.sec.gov/Archives/edgar/data/1973239/000197323925000023/exhibit992fye26q130-junx25.htm",
+        "published_date": "2025-07-30",
+        "published_at": "2025-07-30T20:02:22+00:00",
+        "known_by": "2025-07-30T20:02:22+00:00",
+        "metrics": {
+          "diluted_eps": 0.12
+        },
+        "release_revenue": 1053000000,
+        "comparison_metrics": {
+          "2024-06-30": {
+            "diluted_eps": 0.21
+          }
+        }
+      },
+      "2025-03-31": {
+        "currency": "USD",
+        "source_label": "Arm Form 6-K, Exhibit 99.2",
+        "source_url": "https://www.sec.gov/Archives/edgar/data/1973239/000197323925000010/exhibit992fye25q431-marx25.htm",
+        "published_date": "2025-05-07",
+        "published_at": "2025-05-07T20:01:46+00:00",
+        "known_by": "2025-05-07T20:01:46+00:00",
+        "metrics": {
+          "diluted_eps": 0.2
+        },
+        "release_revenue": 1241000000,
+        "comparison_metrics": {
+          "2024-03-31": {
+            "diluted_eps": 0.21
+          }
+        }
+      },
+      "2024-12-31": {
+        "currency": "USD",
+        "source_label": "Arm Form 6-K, Exhibit 99.2",
+        "source_url": "https://www.sec.gov/Archives/edgar/data/1973239/000197323925000006/exhibit992fye25q331-decx24.htm",
+        "published_date": "2025-02-05",
+        "published_at": "2025-02-05T21:02:27+00:00",
+        "known_by": "2025-02-05T21:02:27+00:00",
+        "metrics": {
+          "diluted_eps": 0.24
+        },
+        "release_revenue": 983000000,
+        "comparison_metrics": {
+          "2023-12-31": {
+            "diluted_eps": 0.08
+          }
+        }
+      },
+      "2024-09-30": {
+        "currency": "USD",
+        "source_label": "Arm Form 6-K, Exhibit 99.2",
+        "source_url": "https://www.sec.gov/Archives/edgar/data/1973239/000197323924000036/exhibit992fye25q230-sepx24.htm",
+        "published_date": "2024-11-06",
+        "published_at": "2024-11-06T21:02:39+00:00",
+        "known_by": "2024-11-06T21:02:39+00:00",
+        "comparison_metrics": {
+          "2023-09-30": {
+            "diluted_eps": -0.11,
+            "operating_cash_flow": 227000000
+          }
+        },
+        "metrics": {
+          "diluted_eps": 0.1,
+          "operating_cash_flow": 6000000
+        },
+        "release_revenue": 844000000
+      },
+      "2024-06-30": {
+        "currency": "USD",
+        "source_label": "Arm Form 6-K, Exhibit 99.2",
+        "source_url": "https://www.sec.gov/Archives/edgar/data/1973239/000197323924000017/exhibit992fye25q130-junx24.htm",
+        "published_date": "2024-07-31",
+        "published_at": "2024-07-31T20:01:34+00:00",
+        "known_by": "2024-07-31T20:01:34+00:00",
+        "comparison_metrics": {
+          "2023-06-30": {
+            "diluted_eps": 0.1,
+            "operating_cash_flow": -114000000
+          }
+        },
+        "metrics": {
+          "diluted_eps": 0.21,
+          "operating_cash_flow": -290000000
+        },
+        "release_revenue": 939000000
+      },
+      "2024-03-31": {
+        "currency": "USD",
+        "source_label": "Arm Form 6-K, Exhibit 99.2",
+        "source_url": "https://www.sec.gov/Archives/edgar/data/1973239/000197323924000007/exhibit992fye24q431-marx24.htm",
+        "published_date": "2024-05-08",
+        "published_at": "2024-05-08T20:06:45+00:00",
+        "known_by": "2024-05-08T20:06:45+00:00",
+        "metrics": {
+          "diluted_eps": 0.21
+        },
+        "release_revenue": 928000000,
+        "comparison_metrics": {
+          "2023-03-31": {
+            "diluted_eps": 0.0
+          }
+        }
+      },
+      "2023-12-31": {
+        "currency": "USD",
+        "source_label": "Arm Form 6-K, Exhibit 99.2",
+        "source_url": "https://www.sec.gov/Archives/edgar/data/1973239/000197323924000002/exhibit992fye24q331-decx23.htm",
+        "published_date": "2024-02-07",
+        "published_at": "2024-02-07T21:06:33+00:00",
+        "known_by": "2024-02-07T21:06:33+00:00",
+        "metrics": {
+          "diluted_eps": 0.08
+        },
+        "release_revenue": 824000000,
+        "comparison_metrics": {
+          "2022-12-31": {
+            "diluted_eps": 0.18
+          }
+        }
+      }
+    },
+    "NOK": {
+      "2026-09-30": {
+        "currency": "EUR",
+        "source_label": "Nokia Form 6-K",
+        "source_url": "https://www.sec.gov/Archives/edgar/data/924613/000110465926117972/tm2628115d1_6k.htm",
+        "published_date": "2026-10-22",
+        "published_at": "2026-10-22T11:51:03+00:00",
+        "known_by": "2026-10-22T11:51:03+00:00",
+        "metrics": {
+          "diluted_eps": 0.03,
+          "gross_profit": 2176000000,
+          "operating_cash_flow": 95000000
+        },
+        "comparison_metrics": {
+          "2025-09-30": {
+            "diluted_eps": 0.01,
+            "gross_profit": 2085000000,
+            "operating_cash_flow": 597000000
+          }
+        },
+        "release_revenue": 5154000000
+      },
+      "2026-06-30": {
+        "currency": "EUR",
+        "source_label": "Nokia Form 6-K",
+        "source_url": "https://www.sec.gov/Archives/edgar/data/924613/000110465926086081/tm2621179d1_6k.htm",
+        "published_date": "2026-07-23",
+        "published_at": "2026-07-23T11:50:42+00:00",
+        "known_by": "2026-07-23T11:50:42+00:00",
+        "release_revenue": 4815000000,
+        "metrics": {
+          "gross_profit": 2146000000,
+          "operating_cash_flow": -620000000
+        },
+        "comparison_metrics": {
+          "2025-06-30": {
+            "gross_profit": 1953000000,
+            "operating_cash_flow": 209000000
+          }
+        }
+      },
+      "2026-03-31": {
+        "currency": "EUR",
+        "source_label": "Nokia full interim financial report",
+        "source_url": "https://www.nokia.com/v3/assets/blte56b2b063d5f5560/blt5771263715ba5386/6ac8e55e94bd593867d8a096/nokia_results_2026_q1.pdf",
+        "published_date": "2026-04-23",
+        "published_at": null,
+        "known_by": "2026-04-23T21:00:00+00:00",
+        "release_revenue": 4497000000,
+        "metrics": {
+          "gross_profit": 1988000000,
+          "operating_cash_flow": 783000000
+        },
+        "comparison_metrics": {
+          "2025-03-31": {
+            "gross_profit": 1824000000,
+            "operating_cash_flow": 890000000
+          }
+        }
+      },
+      "2025-12-31": {
+        "currency": "EUR",
+        "source_label": "Nokia Form 6-K",
+        "source_url": "https://www.sec.gov/Archives/edgar/data/924613/000110465926007608/tm264427d1_6k.htm",
+        "published_date": "2026-01-29",
+        "published_at": "2026-01-29T11:04:43+00:00",
+        "known_by": "2026-01-29T11:04:43+00:00",
+        "release_revenue": 6125000000,
+        "metrics": {
+          "gross_profit": 2753000000,
+          "operating_cash_flow": 373000000
+        },
+        "comparison_metrics": {
+          "2024-12-31": {
+            "gross_profit": 2761000000,
+            "operating_cash_flow": 209000000
+          }
+        }
+      },
+      "2025-09-30": {
+        "currency": "EUR",
+        "source_label": "Nokia Form 6-K",
+        "source_url": "https://www.sec.gov/Archives/edgar/data/924613/000110465925101680/tm2529343d1_6k.htm",
+        "published_date": "2025-10-23",
+        "published_at": "2025-10-23T11:28:07+00:00",
+        "known_by": "2025-10-23T11:28:07+00:00",
+        "release_revenue": 4828000000,
+        "metrics": {
+          "gross_profit": 2110000000,
+          "operating_cash_flow": 597000000
+        },
+        "comparison_metrics": {
+          "2024-09-30": {
+            "gross_profit": 1957000000,
+            "operating_cash_flow": 728000000
+          }
+        }
+      },
+      "2025-06-30": {
+        "currency": "EUR",
+        "source_label": "Nokia Form 6-K",
+        "source_url": "https://www.sec.gov/Archives/edgar/data/924613/000110465925070159/tm2521634d1_6k.htm",
+        "published_date": "2025-07-24",
+        "published_at": "2025-07-24T10:02:31+00:00",
+        "known_by": "2025-07-24T10:02:31+00:00",
+        "release_revenue": 4546000000,
+        "metrics": {
+          "gross_profit": 1971000000,
+          "operating_cash_flow": 209000000
+        },
+        "comparison_metrics": {
+          "2024-06-30": {
+            "gross_profit": 1936000000,
+            "operating_cash_flow": 489000000
+          }
+        }
+      },
+      "2025-03-31": {
+        "currency": "EUR",
+        "source_label": "Nokia Form 6-K",
+        "source_url": "https://www.sec.gov/Archives/edgar/data/924613/000110465925038218/tm2513093d1_6k.htm",
+        "published_date": "2025-04-24",
+        "published_at": "2025-04-24T10:04:48+00:00",
+        "known_by": "2025-04-24T10:04:48+00:00",
+        "release_revenue": 4390000000,
+        "metrics": {
+          "gross_profit": 1824000000,
+          "operating_cash_flow": 890000000
+        },
+        "comparison_metrics": {
+          "2024-03-31": {
+            "gross_profit": 2210000000,
+            "operating_cash_flow": 1067000000
+          }
+        }
+      },
+      "2024-12-31": {
+        "currency": "EUR",
+        "source_label": "Nokia Form 6-K",
+        "source_url": "https://www.sec.gov/Archives/edgar/data/924613/000110465925007448/tm254922d1_6k.htm",
+        "published_date": "2025-01-30",
+        "published_at": "2025-01-30T15:02:17+00:00",
+        "known_by": "2025-01-30T15:02:17+00:00",
+        "release_revenue": 5983000000,
+        "metrics": {
+          "gross_profit": 2761000000,
+          "operating_cash_flow": 209000000
+        },
+        "comparison_metrics": {
+          "2023-12-31": {
+            "gross_profit": 2345000000,
+            "operating_cash_flow": 1870000000
+          }
+        }
+      },
+      "2024-09-30": {
+        "currency": "EUR",
+        "source_label": "Nokia full interim financial report",
+        "source_url": "https://www.nokia.com/v3/assets/blte56b2b063d5f5560/bltd63511aab2a8bf58/6ada00e0779e1b22d247d4ba/nokia_results_2024_q3.pdf",
+        "published_date": "2024-10-17",
+        "published_at": null,
+        "known_by": "2024-10-17T21:00:00+00:00",
+        "release_revenue": 4326000000,
+        "metrics": {
+          "gross_profit": 1957000000,
+          "operating_cash_flow": 728000000
+        },
+        "comparison_metrics": {
+          "2023-09-30": {
+            "gross_profit": 1892000000,
+            "operating_cash_flow": -303000000
+          }
+        }
+      },
+      "2024-06-30": {
+        "currency": "EUR",
+        "source_label": "Nokia Form 6-K",
+        "source_url": "https://www.sec.gov/Archives/edgar/data/924613/000110465924080645/tm2419758d1_6k.htm",
+        "published_date": "2024-07-18",
+        "published_at": "2024-07-18T10:02:53+00:00",
+        "known_by": "2024-07-18T10:02:53+00:00",
+        "release_revenue": 4466000000,
+        "metrics": {
+          "gross_profit": 1936000000,
+          "operating_cash_flow": 489000000
+        },
+        "comparison_metrics": {
+          "2023-06-30": {
+            "gross_profit": 2148000000,
+            "operating_cash_flow": -333000000
+          }
+        }
+      },
+      "2024-03-31": {
+        "currency": "EUR",
+        "source_label": "Nokia Form 6-K",
+        "source_url": "https://www.sec.gov/Archives/edgar/data/924613/000110465924048737/tm2412173d1_6k.htm",
+        "published_date": "2024-04-18",
+        "published_at": "2024-04-18T17:18:40+00:00",
+        "known_by": "2024-04-18T17:18:40+00:00",
+        "release_revenue": 4667000000,
+        "metrics": {
+          "gross_profit": 2235000000,
+          "operating_cash_flow": 1067000000
+        },
+        "comparison_metrics": {
+          "2023-03-31": {
+            "gross_profit": 2196000000,
+            "operating_cash_flow": 83000000
+          }
+        }
+      },
+      "2023-12-31": {
+        "currency": "EUR",
+        "source_label": "Nokia Form 6-K",
+        "source_url": "https://www.sec.gov/Archives/edgar/data/924613/000110465924006543/tm244123d1_6k.htm",
+        "published_date": "2024-01-25",
+        "published_at": "2024-01-25T15:43:34+00:00",
+        "known_by": "2024-01-25T15:43:34+00:00",
+        "release_revenue": 5707000000,
+        "metrics": {
+          "gross_profit": 2385000000,
+          "operating_cash_flow": 1870000000
+        },
+        "comparison_metrics": {
+          "2022-12-31": {
+            "gross_profit": 3187000000,
+            "operating_cash_flow": 567000000
+          }
+        }
+      }
+    }
+  }
+}

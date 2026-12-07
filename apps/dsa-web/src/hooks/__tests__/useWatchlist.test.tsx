@@ -20,12 +20,68 @@ vi.mock('../../api/systemConfig', () => ({
   },
 }));
 
+function deferredWatchlist() {
+  let resolve!: (value: string[]) => void;
+  let reject!: (reason: Error) => void;
+  const promise = new Promise<string[]>((resolvePromise, rejectPromise) => {
+    resolve = resolvePromise;
+    reject = rejectPromise;
+  });
+  return { promise, resolve, reject };
+}
+
 describe('useWatchlist', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mockGetWatchlist.mockResolvedValue([]);
     mockAddToWatchlist.mockResolvedValue([]);
     mockRemoveFromWatchlist.mockResolvedValue([]);
+  });
+
+  it('distinguishes a first failed load from a successfully loaded empty watchlist', async () => {
+    const initial = deferredWatchlist();
+    mockGetWatchlist.mockReturnValueOnce(initial.promise).mockResolvedValueOnce([]);
+    const { result } = renderHook(() => useWatchlist());
+
+    expect(result.current).toMatchObject({ isLoading: true, hasLoaded: false, refreshFailed: false });
+    await act(async () => initial.reject(new Error('offline')));
+    expect(result.current).toMatchObject({ isLoading: false, hasLoaded: false, refreshFailed: true });
+
+    await act(async () => result.current.refresh());
+    expect(result.current).toMatchObject({ watchlistCodes: [], isLoading: false, hasLoaded: true, refreshFailed: false });
+  });
+
+  it('keeps the last successful watchlist when refreshing fails', async () => {
+    mockGetWatchlist.mockResolvedValueOnce(['AAPL']).mockRejectedValueOnce(new Error('offline'));
+    const { result } = renderHook(() => useWatchlist());
+    await waitFor(() => expect(result.current.hasLoaded).toBe(true));
+
+    await act(async () => result.current.refresh());
+
+    expect(result.current).toMatchObject({ watchlistCodes: ['AAPL'], isLoading: false, hasLoaded: true, refreshFailed: true });
+  });
+
+  it('ignores failure from a refresh superseded by a newer successful refresh', async () => {
+    const initial = deferredWatchlist();
+    mockGetWatchlist.mockReturnValueOnce(initial.promise).mockResolvedValueOnce(['MSFT']);
+    const { result } = renderHook(() => useWatchlist());
+
+    await act(async () => result.current.refresh());
+    await act(async () => initial.reject(new Error('old request')));
+
+    expect(result.current).toMatchObject({ watchlistCodes: ['MSFT'], isLoading: false, hasLoaded: true, refreshFailed: false });
+  });
+
+  it('keeps the authoritative mutation response when an older refresh finishes later', async () => {
+    const older = deferredWatchlist();
+    mockGetWatchlist.mockReturnValueOnce(older.promise);
+    mockAddToWatchlist.mockResolvedValueOnce(['AAPL']);
+    const { result } = renderHook(() => useWatchlist());
+
+    await act(async () => result.current.addToWatchlist('AAPL'));
+    await act(async () => older.resolve([]));
+
+    expect(result.current).toMatchObject({ watchlistCodes: ['AAPL'], isLoading: false, hasLoaded: true, refreshFailed: false });
   });
 
   it('matches raw HK watchlist entries against prefixed and suffixed variants', async () => {

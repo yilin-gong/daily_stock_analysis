@@ -33,7 +33,11 @@ const TaskItem: React.FC<TaskItemProps> = ({ task, onOpenRunFlow }) => {
   const statusTone = isCancelRequested ? 'warning' : isProcessing ? 'info' : 'neutral';
   const progress = Math.max(0, Math.min(100, task.progress || 0));
   const traceId = (task.traceId || '').trim();
-  const requestedPhaseLabel = getRequestedPhaseLabel(task.analysisPhase, language);
+  const isMarketReview = task.stockCode === 'market_review';
+  const displayTitle = isMarketReview ? t('home.marketReview') : (task.stockName || task.stockCode);
+  const stage = isMarketReview && isProcessing ? task.marketReviewStage : null;
+  const displayMessage = stage ? t(`marketReview.stage.${stage}`) : task.message;
+  const requestedPhaseLabel = isMarketReview ? null : getRequestedPhaseLabel(task.analysisPhase, language);
   const requestedPhaseVariant = task.analysisPhase === 'auto' ? 'default' : 'info';
 
   return (
@@ -53,11 +57,11 @@ const TaskItem: React.FC<TaskItemProps> = ({ task, onOpenRunFlow }) => {
           <div className="min-w-0">
             <div className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-0.5">
               <span className="max-w-full truncate text-sm font-medium text-foreground">
-                {task.stockName || task.stockCode}
+                {displayTitle}
               </span>
-              <span className="shrink-0 text-xs text-muted-text">
+              {!isMarketReview && <span className="shrink-0 text-xs text-muted-text">
                 {task.stockCode}
-              </span>
+              </span>}
             </div>
           </div>
         </div>
@@ -76,7 +80,7 @@ const TaskItem: React.FC<TaskItemProps> = ({ task, onOpenRunFlow }) => {
                     onOpenRunFlow(task);
                   }}
                   aria-label={t('taskPanel.openRunFlowAria', {
-                    stock: task.stockName || task.stockCode,
+                    stock: displayTitle,
                   })}
                 >
                   <Workflow className="h-4 w-4" aria-hidden="true" />
@@ -95,9 +99,9 @@ const TaskItem: React.FC<TaskItemProps> = ({ task, onOpenRunFlow }) => {
         </div>
       </div>
 
-      {task.message ? (
-        <p className="min-w-0 truncate text-xs text-secondary-text">
-          {task.message}
+      {displayMessage ? (
+        <p role={stage ? 'status' : undefined} className={`min-w-0 text-xs text-secondary-text ${stage ? 'break-words' : 'truncate'}`}>
+          {displayMessage}
         </p>
       ) : null}
 
@@ -195,6 +199,9 @@ export const TaskPanel: React.FC<TaskPanelProps> = ({
   const pendingCount = activeTasks.filter((t) => t.status === 'pending').length;
   const processingCount = activeTasks.filter((t) => t.status === 'processing').length;
   const cancelRequestedCount = activeTasks.filter((t) => t.status === 'cancel_requested').length;
+  const marketReviewStage = activeTasks.find((task) => (
+    task.stockCode === 'market_review' && task.status === 'processing' && task.marketReviewStage
+  ))?.marketReviewStage;
   const averageProgress = processingCount > 0
     ? Math.round(
       activeTasks
@@ -282,6 +289,9 @@ export const TaskPanel: React.FC<TaskPanelProps> = ({
               <span>{t('taskPanel.averageProgress', { progress: averageProgress })}</span>
             ) : null}
           </div>
+          {marketReviewStage ? (
+            <p role="status" className="mt-1 text-secondary-text">{t(`marketReview.stage.${marketReviewStage}`)}</p>
+          ) : null}
         </div>
       ) : (
         <div id={contentId} className="max-h-64 overflow-y-auto border-t border-subtle p-2">

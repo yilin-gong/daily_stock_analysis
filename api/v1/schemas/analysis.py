@@ -18,6 +18,9 @@ from src.utils.analysis_metadata import SELECTION_SOURCE_PATTERN
 from src.utils.market_review_region import normalize_market_review_region_strict
 
 
+MarketReviewStage = Literal["fetch", "generate", "save", "notify"]
+
+
 class TaskStatusEnum(str, Enum):
     """任务状态枚举"""
     PENDING = "pending"
@@ -326,6 +329,8 @@ class TaskStatus(BaseModel):
         ge=0,
         le=100
     )
+    message: Optional[str] = Field(None, description="状态消息")
+    market_review_stage: Optional[MarketReviewStage] = Field(None, description="正在执行的大盘复盘阶段")
     result: Optional[AnalysisResultResponse] = Field(
         None, 
         description="分析结果（仅在 completed 时存在）"
@@ -390,6 +395,7 @@ class TaskInfo(BaseModel):
     status: TaskStatusEnum = Field(..., description="任务状态")
     progress: int = Field(0, description="进度百分比 (0-100)", ge=0, le=100)
     message: Optional[str] = Field(None, description="状态消息")
+    market_review_stage: Optional[MarketReviewStage] = Field(None, description="正在执行的大盘复盘阶段")
     report_type: str = Field("detailed", description="报告类型")
     created_at: str = Field(..., description="创建时间")
     started_at: Optional[str] = Field(None, description="开始执行时间")

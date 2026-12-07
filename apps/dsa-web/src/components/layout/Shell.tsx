@@ -1,7 +1,7 @@
 import type React from 'react';
 import { useEffect, useState } from 'react';
 import { Menu } from 'lucide-react';
-import { Outlet } from 'react-router-dom';
+import { Outlet, useMatch } from 'react-router-dom';
 import { Drawer } from '../common/Drawer';
 import { SidebarNav } from './SidebarNav';
 import { DesktopUpdateIndicator } from './DesktopUpdateIndicator';
@@ -18,6 +18,7 @@ export const Shell: React.FC<ShellProps> = ({ children }) => {
   const [mobileOpen, setMobileOpen] = useState(false);
   const collapsed = false;
   const { t } = useUiLanguage();
+  const onHomePage = Boolean(useMatch('/'));
 
   useEffect(() => {
     if (!mobileOpen) {
@@ -38,7 +39,10 @@ export const Shell: React.FC<ShellProps> = ({ children }) => {
 
   return (
     <div className="min-h-screen bg-background text-foreground">
-      <div className="pointer-events-none fixed inset-x-0 top-3 z-40 flex items-start justify-between px-3">
+      <div className={cn(
+        'fixed inset-x-0 z-40 flex items-start justify-between px-3',
+        onHomePage ? 'top-0 bg-background py-3 lg:pointer-events-none lg:top-3 lg:bg-transparent lg:py-0' : 'pointer-events-none top-3',
+      )}>
         <button
           type="button"
           onClick={(event) => {

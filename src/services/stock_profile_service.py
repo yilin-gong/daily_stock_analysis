@@ -414,6 +414,7 @@ class StockProfileService:
             "details": {
                 "news_content": detail.get("news_content"),
                 "empty_news_disclosure": detail.get("empty_news_disclosure"),
+                "news_search_status": detail.get("news_search_status"),
                 "analysis_context_pack_overview": context_overview,
                 "financial_report": detail.get("financial_report")
                 or extracted_fundamental.get("financial_report")

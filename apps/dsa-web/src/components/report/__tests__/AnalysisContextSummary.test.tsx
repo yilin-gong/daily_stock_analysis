@@ -141,7 +141,8 @@ describe('AnalysisContextSummary', () => {
     expect(screen.getByText('行情')).toBeInTheDocument();
     expect(screen.getByText('来源: mock_quote')).toBeVisible();
     expect(screen.getByText('告警:')).toBeInTheDocument();
-    expect(screen.getByText(/intraday_realtime_overlay/)).toBeInTheDocument();
+    expect(screen.getByText(/技术输入含盘中估算字段，指标可能随收盘行情调整/)).toBeInTheDocument();
+    expect(screen.queryByText(/intraday_realtime_overlay/)).not.toBeInTheDocument();
     expect(screen.getByText('数据限制:')).toBeInTheDocument();
     expect(screen.getByText(/基本面：抓取失败/)).toBeInTheDocument();
     expect(screen.getByText(/news_provider_timeout/)).toBeInTheDocument();
@@ -277,7 +278,34 @@ describe('AnalysisContextSummary', () => {
 
     expect(screen.getByText(/说明: 当前市场或标的不支持筹码数据，本次分析未使用该指标；请结合其他指标判断/)).toBeInTheDocument();
     expect(screen.getByText(/诊断码: chip_not_supported/)).toBeInTheDocument();
+    expect(screen.getByText('来源: 当前数据源不提供')).toBeVisible();
     expect(screen.queryByText(/^处理:/)).not.toBeInTheDocument();
+  });
+
+  it('attributes daily inputs and the verified technical overlay without duplicate warnings', () => {
+    const technicalOverview: AnalysisContextPackOverview = {
+      ...overview,
+      blocks: [
+        { key: 'daily_bars', label: '日线', status: 'available', source: 'YfinanceFetcher', warnings: [], missingReasons: [] },
+        {
+          key: 'technical',
+          label: '技术',
+          status: 'partial',
+          source: 'daily_bars:YfinanceFetcher + realtime:yfinance',
+          warnings: ['intraday_realtime_overlay'],
+          missingReasons: [],
+        },
+      ],
+      warnings: ['intraday_realtime_overlay'],
+    };
+    render(<AnalysisContextSummary overview={technicalOverview} />);
+
+    fireEvent.click(screen.getAllByText('输入数据块')[0]);
+
+    expect(screen.getByText('来源: Yahoo Finance')).toBeVisible();
+    expect(screen.getByText('来源: 日线: Yahoo Finance · 盘中报价: Yahoo Finance')).toBeVisible();
+    expect(screen.getByText('说明: 技术输入含盘中估算字段，指标可能随收盘行情调整。')).toBeVisible();
+    expect(screen.queryByText(/仅部分数据进入本次分析/)).not.toBeInTheDocument();
   });
 
   it('surfaces degraded non-zero states in the collapsed summary', () => {
@@ -365,6 +393,51 @@ describe('AnalysisContextSummary', () => {
   it('does not render without an overview', () => {
     const { container } = render(<AnalysisContextSummary overview={null} />);
     expect(container).toBeEmptyDOMElement();
+  });
+
+  it('describes missing provenance for historical reports without an input snapshot', () => {
+    render(<AnalysisContextSummary overview={null} historical />);
+
+    expect(screen.getByText('这份历史报告未保留可核实的输入来源。')).toBeInTheDocument();
+  });
+
+  it('shows the archived source scope, quote-derived valuations and recorded news channels', () => {
+    render(<AnalysisContextSummary historical overview={{
+      ...overview,
+      warnings: ['historical_provenance_incomplete'],
+      blocks: [
+        { ...overview.blocks[0], source: 'yfinance', status: 'partial', warnings: ['historical_quote_origin_incomplete'] },
+        { ...overview.blocks[1], source: 'Codex Web + Local intelligence', status: 'available', warnings: [], missingReasons: [] },
+        { ...overview.blocks[2], source: 'realtime_quote', status: 'available', warnings: [], missingReasons: [] },
+      ],
+    }} />);
+
+    expect(screen.getByText('历史报告仅显示可从原始快照核实的来源。')).toBeInTheDocument();
+    fireEvent.click(screen.getAllByText('输入数据块')[0]);
+    expect(screen.getByText('来源: Yahoo Finance')).toBeInTheDocument();
+    expect(screen.getByText(/历史快照没有完整记录行情切换过程/)).toBeInTheDocument();
+    expect(screen.queryByText(/本次分析使用备用行情/)).not.toBeInTheDocument();
+    expect(screen.getByText('来源: Codex Web Search · 本地资讯池')).toBeInTheDocument();
+    expect(screen.getByText('来源: 行情衍生估值')).toBeInTheDocument();
+  });
+
+  it('omits an unrelated legacy zero count when the report records available Codex evidence', () => {
+    const { rerender } = render(<AnalysisContextSummary historical overview={{
+      ...overview,
+      metadata: { ...overview.metadata, newsResultCount: 0 },
+      blocks: [{ ...overview.blocks[1], source: 'codex_web + searxng', status: 'available', warnings: [], missingReasons: [] }],
+    }} />);
+
+    fireEvent.click(screen.getAllByText('输入数据块')[0]);
+    expect(screen.getByText('来源: Codex Web Search · SearXNG')).toBeInTheDocument();
+    expect(screen.queryByText('新闻结果数: 0')).not.toBeInTheDocument();
+
+    rerender(<AnalysisContextSummary historical overview={{
+      ...overview,
+      metadata: { ...overview.metadata, newsResultCount: 0 },
+      blocks: [overview.blocks[1]],
+    }} />);
+    expect(screen.getAllByText('新闻结果数: 0').length).toBeGreaterThan(0);
   });
 
   it('does not render raw values or unexpected sensitive fields', () => {

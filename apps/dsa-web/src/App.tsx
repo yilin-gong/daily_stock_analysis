@@ -16,20 +16,27 @@ import { AuthProvider, useAuth } from './contexts/AuthContext';
 import { UiLanguageProvider, useUiLanguage } from './contexts/UiLanguageContext';
 import { useAgentChatStore } from './stores/agentChatStore';
 import { resolveLoginRedirect } from './utils/loginRedirect';
+import { RouteImportError } from './utils/routeChunkRecovery';
 import './App.css';
 
-const HomePage = lazy(() => import('./pages/HomePage'));
-const BacktestPage = lazy(() => import('./pages/BacktestPage'));
-const SettingsPage = lazy(() => import('./pages/SettingsPage'));
-const LoginPage = lazy(() => import('./pages/LoginPage'));
-const NotFoundPage = lazy(() => import('./pages/NotFoundPage'));
-const ChatPage = lazy(() => import('./pages/ChatPage'));
-const PortfolioPage = lazy(() => import('./pages/PortfolioPage'));
-const DecisionSignalsPage = lazy(() => import('./pages/DecisionSignalsPage'));
-const AlertsPage = lazy(() => import('./pages/AlertsPage'));
-const TokenUsagePage = lazy(() => import('./pages/TokenUsagePage'));
-const StockScreeningPage = lazy(() => import('./pages/StockScreeningPage'));
-const DataCenterPage = lazy(() => import('./pages/DataCenterPage'));
+function lazyRoute(load: () => Promise<{ default: React.ComponentType }>) {
+  return lazy(() => load().catch((error: unknown) => {
+    throw new RouteImportError(error);
+  }));
+}
+
+const HomePage = lazyRoute(() => import('./pages/HomePage'));
+const BacktestPage = lazyRoute(() => import('./pages/BacktestPage'));
+const SettingsPage = lazyRoute(() => import('./pages/SettingsPage'));
+const LoginPage = lazyRoute(() => import('./pages/LoginPage'));
+const NotFoundPage = lazyRoute(() => import('./pages/NotFoundPage'));
+const ChatPage = lazyRoute(() => import('./pages/ChatPage'));
+const PortfolioPage = lazyRoute(() => import('./pages/PortfolioPage'));
+const DecisionSignalsPage = lazyRoute(() => import('./pages/DecisionSignalsPage'));
+const AlertsPage = lazyRoute(() => import('./pages/AlertsPage'));
+const TokenUsagePage = lazyRoute(() => import('./pages/TokenUsagePage'));
+const StockScreeningPage = lazyRoute(() => import('./pages/StockScreeningPage'));
+const DataCenterPage = lazyRoute(() => import('./pages/DataCenterPage'));
 
 const AppContent: React.FC = () => {
   const location = useLocation();

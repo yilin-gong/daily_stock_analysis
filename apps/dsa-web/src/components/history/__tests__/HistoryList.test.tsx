@@ -73,8 +73,13 @@ describe('HistoryList', () => {
     fireEvent.click(screen.getByRole('button', { name: /贵州茅台/i }));
     expect(onItemClick).toHaveBeenCalledWith(1);
 
-    fireEvent.click(screen.getAllByRole('checkbox')[1]);
+    const selectReport = screen.getByRole('checkbox', { name: /选择 贵州茅台 600519 的.*报告/ });
+    expect(selectReport).toBeChecked();
+    selectReport.focus();
+    expect(selectReport).toHaveFocus();
+    fireEvent.click(selectReport);
     expect(onToggleItemSelection).toHaveBeenCalledWith(1);
+    expect(onItemClick).toHaveBeenCalledTimes(1);
   });
 
   it('uses structured action before legacy operation advice', () => {

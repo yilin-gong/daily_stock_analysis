@@ -64,12 +64,14 @@ export interface StockPoolState {
   selectedHistoryIds: number[];
   isDeletingHistory: boolean;
   isLoadingHistory: boolean;
+  historyLoadError: ParsedApiError | null;
   isLoadingMore: boolean;
   hasMore: boolean;
   currentPage: number;
   marketReviewHistoryItems: HistoryItem[];
   selectedMarketReviewHistoryIds: number[];
   isLoadingMarketReviewHistory: boolean;
+  marketReviewHistoryLoadError: ParsedApiError | null;
   isLoadingMoreMarketReviewHistory: boolean;
   isDeletingMarketReviewHistory: boolean;
   marketReviewHistoryHasMore: boolean;
@@ -137,12 +139,14 @@ const initialState = {
   selectedHistoryIds: [] as number[],
   isDeletingHistory: false,
   isLoadingHistory: false,
+  historyLoadError: null as ParsedApiError | null,
   isLoadingMore: false,
   hasMore: true,
   currentPage: 1,
   marketReviewHistoryItems: [] as HistoryItem[],
   selectedMarketReviewHistoryIds: [] as number[],
   isLoadingMarketReviewHistory: false,
+  marketReviewHistoryLoadError: null as ParsedApiError | null,
   isLoadingMoreMarketReviewHistory: false,
   isDeletingMarketReviewHistory: false,
   marketReviewHistoryHasMore: false,
@@ -475,6 +479,8 @@ async function fetchHistory(
     );
   }
   const requestId = ++historyRequestSeq;
+  const selectionSeqAtRequest = manualSelectionRequestSeq;
+  let listLoaded = false;
 
   if (!silent) {
     set(
@@ -486,9 +492,12 @@ async function fetchHistory(
 
   try {
     const response = await historyApi.getList(buildHistoryParams(page));
+    listLoaded = true;
     if (requestId !== historyRequestSeq) {
       return null;
     }
+    const { historyLoadError, error } = get();
+    set({ historyLoadError: null, ...(historyLoadError && error === historyLoadError ? { error: null } : {}) });
 
     if (silent && reset) {
       const existingIds = new Set(get().historyItems.map((item) => item.id));
@@ -523,7 +532,13 @@ async function fetchHistory(
       const selectedReport = get().selectedReport;
       if (latestCompletedTaskItem && latestCompletedTaskItem.id !== selectedReport?.meta.id) {
         await get().selectHistoryItem(latestCompletedTaskItem.id, false);
-      } else if (autoSelectFirst && response.items.length > 0 && !selectedReport) {
+      } else if (
+        autoSelectFirst
+        && response.items.length > 0
+        && !selectedReport
+        && manualSelectionRequestId === 0
+        && selectionSeqAtRequest === manualSelectionRequestSeq
+      ) {
         await get().selectHistoryItem(response.items[0].id, false);
       }
     }
@@ -533,7 +548,8 @@ async function fetchHistory(
     if (requestId !== historyRequestSeq) {
       return null;
     }
-    set({ error: getParsedApiError(error) });
+    const parsed = getParsedApiError(error);
+    set(listLoaded ? { error: parsed } : { error: parsed, historyLoadError: parsed });
     return null;
   } finally {
     if (requestId === historyRequestSeq) {
@@ -568,6 +584,8 @@ async function fetchMarketReviewHistory(
     if (requestId !== marketReviewHistoryRequestSeq) {
       return null;
     }
+    const { marketReviewHistoryLoadError, error } = get();
+    set({ marketReviewHistoryLoadError: null, ...(marketReviewHistoryLoadError && error === marketReviewHistoryLoadError ? { error: null } : {}) });
 
     if (silent && reset) {
       const existingIds = new Set(get().marketReviewHistoryItems.map((item) => item.id));
@@ -600,7 +618,8 @@ async function fetchMarketReviewHistory(
     if (requestId !== marketReviewHistoryRequestSeq) {
       return null;
     }
-    set({ error: getParsedApiError(error) });
+    const parsed = getParsedApiError(error);
+    set({ error: parsed, marketReviewHistoryLoadError: parsed });
     return null;
   } finally {
     if (requestId === marketReviewHistoryRequestSeq) {

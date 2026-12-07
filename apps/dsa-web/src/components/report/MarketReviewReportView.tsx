@@ -13,6 +13,7 @@ import { markdownToPlainText } from '../../utils/markdown';
 import { getReportText, normalizeReportLanguage } from '../../utils/reportLanguage';
 import { Card } from '../common';
 import { Tooltip } from '../common/Tooltip';
+import { MarketReviewUsSectorSummary } from './MarketReviewUsSectorSummary';
 import { ReportMarkdownBody } from './ReportMarkdownBody';
 import { ShareImageButton } from './ShareImageButton';
 
@@ -52,6 +53,16 @@ type StructuredMarketData = {
 
 const isMarketReviewPayload = (value: unknown): value is MarketReviewPayload =>
   Boolean(value && typeof value === 'object');
+
+function getUsSectorReview(payload?: MarketReviewPayload | null) {
+  const us = payload?.markets?.us ?? payload;
+  const review = us?.usSectorReview;
+  if (us?.region !== 'us' || us.usSectorSnapshot?.market !== 'us' || review?.version !== 1
+      || us.date !== review.sessionDate || us.usSectorSnapshot.asOfDate !== review.sessionDate
+      || !review.coverage || !review.breadth || !Array.isArray(review.strongest) || !Array.isArray(review.weakest)
+      || !Array.isArray(review.missingSymbols) || !Array.isArray(review.catalysts)) return null;
+  return review;
+}
 
 const TOP_HEADING_PATTERN = /^\s*#\s+(.+?)\s*(?:\n+|$)/;
 const SECTION_HEADING_PATTERN = /^(#{2,3})\s+(.+?)\s*$/gm;
@@ -159,9 +170,11 @@ const getPayloadSections = (payload?: MarketReviewPayload | null): MarketReviewS
   }
 
   const payloadTitle = normalizeHeading(payload.title || '');
+  const usSectorReview = getUsSectorReview(payload);
   return (payload.sections || [])
     .filter((section: MarketReviewPayloadSection) => section.markdown?.trim())
     .filter((section: MarketReviewPayloadSection) => normalizeHeading(section.title || '') !== payloadTitle)
+    .filter((section) => !usSectorReview || section.key !== 'us_sector_review')
     .map((section, index) => ({
       id: `${section.key || index}-${normalizeHeading(section.title).replace(/[^a-z0-9\u4e00-\u9fa5]+/g, '-') || 'section'}`,
       title: section.title || 'Review',
@@ -258,6 +271,8 @@ const formatMarketHighLow = (high: unknown, low: unknown): string => {
 };
 
 const MARKET_REVIEW_TEXT: Record<ReportLanguage, {
+  usSessionDate: string;
+  archivedAt: string;
   reviewSummary: string;
   noReviewSummary: string;
   noSentimentScore: string;
@@ -281,6 +296,8 @@ const MARKET_REVIEW_TEXT: Record<ReportLanguage, {
   lagging: string;
 }> = {
   zh: {
+    usSessionDate: '美东交易日',
+    archivedAt: '归档于',
     reviewSummary: '复盘摘要',
     noReviewSummary: '暂无摘要',
     noSentimentScore: '暂无评分',
@@ -304,6 +321,8 @@ const MARKET_REVIEW_TEXT: Record<ReportLanguage, {
     lagging: '领跌',
   },
   en: {
+    usSessionDate: 'New York trading session',
+    archivedAt: 'Archived',
     reviewSummary: 'Review Summary',
     noReviewSummary: 'No review summary yet',
     noSentimentScore: 'No score yet',
@@ -327,6 +346,8 @@ const MARKET_REVIEW_TEXT: Record<ReportLanguage, {
     lagging: 'Lagging',
   },
   ko: {
+    usSessionDate: '뉴욕 거래일',
+    archivedAt: '저장 시각',
     reviewSummary: '리뷰 요약',
     noReviewSummary: '요약 없음',
     noSentimentScore: '점수 없음',
@@ -380,12 +401,16 @@ export const MarketReviewReportView: React.FC<MarketReviewReportViewProps> = ({
   const meta = report?.meta;
   const contextPayload = report?.details?.contextSnapshot?.marketReviewPayload;
   const marketReviewPayload = providedPayload ?? (isMarketReviewPayload(contextPayload) ? contextPayload : null);
+  const usSectorReview = getUsSectorReview(marketReviewPayload);
   const loadedContent = loadedMarkdown && loadedMarkdown.recordId === recordId ? loadedMarkdown.content : '';
   const content = providedContent ?? marketReviewPayload?.markdownReport ?? loadedContent;
   const error = loadError && loadError.recordId === recordId ? loadError.message : null;
   const hasStructuredContent = Boolean(marketReviewPayload?.sections?.length || marketReviewPayload?.markets);
   const isLoading = Boolean(recordId && !providedContent && !hasStructuredContent && loadedMarkdown?.recordId !== recordId && !error);
   const displayTitle = marketReviewPayload?.rootTitle || marketReviewPayload?.title || meta?.stockName || 'Market Review';
+  const sectorSnapshot = marketReviewPayload?.usSectorSnapshot;
+  const sessionDate = marketReviewPayload?.region === 'us' && sectorSnapshot?.market === 'us'
+    && marketReviewPayload.date === sectorSnapshot.asOfDate ? sectorSnapshot.asOfDate : null;
   const structuredContent = useMemo(
     () => stripTopHeading(content, displayTitle),
     [content, displayTitle],
@@ -474,7 +499,7 @@ export const MarketReviewReportView: React.FC<MarketReviewReportViewProps> = ({
   return (
     <div className={`animate-fade-in space-y-4 pb-8 ${className}`}>
       <Card variant="gradient" padding="md" className="home-report-hero text-left">
-        <div className="flex items-start justify-between gap-3">
+        <div className="flex flex-col items-start gap-3 sm:flex-row sm:justify-between">
           <div className="min-w-0">
             <div className="mb-2 inline-flex items-center gap-2 text-xs font-semibold text-secondary-text">
               <BarChart3 className="h-4 w-4" aria-hidden="true" />
@@ -487,7 +512,15 @@ export const MarketReviewReportView: React.FC<MarketReviewReportViewProps> = ({
               {meta?.stockCode ? (
                 <span className="home-accent-chip px-2 py-0.5 font-mono">{meta.stockCode}</span>
               ) : null}
-              {meta?.createdAt ? <span>{new Date(meta.createdAt).toLocaleString()}</span> : null}
+              {sessionDate ? (
+                <span>{marketReviewText.usSessionDate} <time dateTime={sessionDate}>{sessionDate}</time></span>
+              ) : null}
+              {meta?.createdAt ? (
+                <span>
+                  {sessionDate ? `${marketReviewText.archivedAt} ` : ''}
+                  <time dateTime={meta.createdAt}>{new Date(meta.createdAt).toLocaleString()}</time>
+                </span>
+              ) : null}
             </div>
           </div>
 
@@ -552,6 +585,8 @@ export const MarketReviewReportView: React.FC<MarketReviewReportViewProps> = ({
           </div>
         </div>
       </Card>
+
+      {usSectorReview ? <MarketReviewUsSectorSummary review={usSectorReview} language={normalizedReportLanguage} /> : null}
 
       {summary ? (
         <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-4">

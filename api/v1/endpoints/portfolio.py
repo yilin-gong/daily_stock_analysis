@@ -38,6 +38,7 @@ from api.v1.schemas.portfolio import (
 from src.services.task_queue import get_task_queue
 from src.services.portfolio_import_service import PortfolioImportService
 from src.services.portfolio_risk_service import PortfolioRiskService
+from src.services.portfolio_signal_service import PortfolioSignalService
 from src.services.portfolio_service import (
     PortfolioBusyError,
     PortfolioConflictError,
@@ -244,6 +245,8 @@ def delete_trade(trade_id: int) -> PortfolioDeleteResponse:
         return PortfolioDeleteResponse(deleted=1)
     except PortfolioBusyError as exc:
         raise _conflict_error(error="portfolio_busy", message=str(exc))
+    except PortfolioOversellError as exc:
+        raise _conflict_error(error="portfolio_oversell", message=str(exc))
     except HTTPException:
         raise
     except Exception as exc:
@@ -351,6 +354,8 @@ def create_corporate_action(request: PortfolioCorporateActionCreateRequest) -> P
         return PortfolioEventCreatedResponse(**data)
     except PortfolioBusyError as exc:
         raise _conflict_error(error="portfolio_busy", message=str(exc))
+    except PortfolioOversellError as exc:
+        raise _conflict_error(error="portfolio_oversell", message=str(exc))
     except ValueError as exc:
         raise _bad_request(exc)
     except Exception as exc:
@@ -405,6 +410,8 @@ def delete_corporate_action(action_id: int) -> PortfolioDeleteResponse:
         return PortfolioDeleteResponse(deleted=1)
     except PortfolioBusyError as exc:
         raise _conflict_error(error="portfolio_busy", message=str(exc))
+    except PortfolioOversellError as exc:
+        raise _conflict_error(error="portfolio_oversell", message=str(exc))
     except HTTPException:
         raise
     except Exception as exc:
@@ -433,7 +440,9 @@ def get_snapshot(
             as_of=as_of,
             cost_method=cost_method,
             include_realtime=include_realtime,
+            read_only=as_of is not None and as_of != date.today(),
         )
+        PortfolioSignalService().attach(data, as_of=as_of)
         return PortfolioSnapshotResponse(**data)
     except ValueError as exc:
         raise _bad_request(exc)

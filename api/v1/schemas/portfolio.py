@@ -170,6 +170,9 @@ class PortfolioPositionItem(BaseModel):
     fx_available: bool = True
     data_quality: str = "ok"
     limitations: List[str] = Field(default_factory=list)
+    decision_signal_state: Optional[Literal["active", "historical", "none", "unavailable"]] = None
+    decision_signal: Optional[Dict[str, Any]] = None
+    holding_advice: Optional[str] = None
 
 
 class PortfolioPositionAnalysisRequest(BaseModel):
@@ -288,6 +291,29 @@ class PortfolioDecisionSignalRiskBlock(BaseModel):
     items: List[PortfolioDecisionSignalRiskItem] = Field(default_factory=list)
 
 
+class PortfolioSectorDailyPnlRow(BaseModel):
+    sector: Optional[str] = None
+    pnl_base: float
+    position_count: int
+
+
+class PortfolioSectorDailyPnlBlock(BaseModel):
+    status: Literal["available", "partial", "unavailable"]
+    reason: Optional[str] = None
+    refresh_pending: bool = False
+    market: Literal["us"] = "us"
+    currency: str
+    session_date: Optional[str] = None
+    reference_date: Optional[str] = None
+    price_source: Optional[Literal["yfinance_daily_close", "alpaca_daily_close"]] = None
+    total_pnl_base: Optional[float] = None
+    position_count: int = 0
+    priced_count: int = 0
+    classified_count: int = 0
+    rows: List[PortfolioSectorDailyPnlRow] = Field(default_factory=list)
+    exclusions: Dict[str, int] = Field(default_factory=dict)
+
+
 class PortfolioRiskResponse(BaseModel):
     as_of: str
     account_id: Optional[int] = None
@@ -296,6 +322,7 @@ class PortfolioRiskResponse(BaseModel):
     thresholds: Dict[str, Any] = Field(default_factory=dict)
     concentration: Dict[str, Any] = Field(default_factory=dict)
     sector_concentration: Dict[str, Any] = Field(default_factory=dict)
+    sector_daily_pnl: Optional[PortfolioSectorDailyPnlBlock] = None
     drawdown: Dict[str, Any] = Field(default_factory=dict)
     stop_loss: Dict[str, Any] = Field(default_factory=dict)
     decision_signal_risk: PortfolioDecisionSignalRiskBlock = Field(default_factory=PortfolioDecisionSignalRiskBlock)

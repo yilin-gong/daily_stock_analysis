@@ -11,14 +11,14 @@ import {
 } from 'recharts';
 import { EmptyState, InlineAlert } from '../common';
 import { useUiLanguage } from '../../contexts/UiLanguageContext';
-import type { UiLanguage, UiTextKey } from '../../i18n/uiText';
+import type { UiTextKey } from '../../i18n/uiText';
 import type { DecisionSignalItem, DecisionSignalStatus } from '../../types/decisionSignals';
 import { buildDecisionActionLabelMap, getDecisionActionLabel } from '../../utils/decisionAction';
 import { getDecisionSignalProfileLabel } from '../../utils/decisionSignalProfile';
 import {
   getDecisionSignalHorizonLabel,
 } from '../../utils/decisionSignalLabels';
-import { parseDecisionSignalDate } from '../../utils/decisionSignalTime';
+import { formatDecisionSignalTime } from '../../utils/decisionSignalTime';
 import { buildTimelineData, type TimelineDatum } from '../../utils/decisionSignalTimeline';
 
 const STATUS_LABEL_KEYS: Record<DecisionSignalStatus, UiTextKey> = {
@@ -29,11 +29,6 @@ const STATUS_LABEL_KEYS: Record<DecisionSignalStatus, UiTextKey> = {
   archived: 'decisionSignals.archived',
 };
 
-const LOCALE_BY_LANGUAGE: Record<UiLanguage, string> = {
-  zh: 'zh-CN',
-  en: 'en-US',
-};
-
 export type DecisionSignalTimelineProps = {
   items: DecisionSignalItem[];
   selectedId?: number | null;
@@ -42,17 +37,6 @@ export type DecisionSignalTimelineProps = {
   truncated?: boolean;
   onSelect: (item: DecisionSignalItem) => void;
 };
-
-function formatDateTime(value: string | null | undefined, language: UiLanguage): string {
-  const date = parseDecisionSignalDate(value);
-  if (!date) return '-';
-  return new Intl.DateTimeFormat(LOCALE_BY_LANGUAGE[language], {
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-  }).format(date);
-}
 
 function formatNumber(value: number | null | undefined): string {
   const number = finiteNumber(value);
@@ -161,7 +145,7 @@ export const TimelineTooltip: React.FC<TimelineTooltipProps> = ({ active, payloa
     <div className="rounded-xl border border-border/70 bg-card/95 px-3 py-2 text-xs shadow-card">
       <div className="font-semibold text-foreground">{item.stockName || item.stockCode}</div>
       <div className="mt-2 grid gap-1 text-secondary-text">
-        <span>{t('decisionSignals.createdAt')}: {formatDateTime(item.createdAt, language)}</span>
+        <span>{t('decisionSignals.createdAt')}: {formatDecisionSignalTime(item.createdAt, language)}</span>
         <span>{t('decisionSignals.action')}: {actionLabel}</span>
         <span>{t('decisionSignals.score')}: {formatNumber(item.score)}</span>
         <span>{t('decisionSignals.confidence')}: {formatConfidence(item.confidence)}</span>
@@ -233,7 +217,7 @@ export const DecisionSignalTimeline: React.FC<DecisionSignalTimelineProps> = ({
               dataKey="x"
               type="number"
               domain={['dataMin', 'dataMax']}
-              tickFormatter={(value) => formatDateTime(new Date(Number(value)).toISOString(), language)}
+              tickFormatter={(value) => formatDecisionSignalTime(new Date(Number(value)).toISOString(), language, false)}
               tick={{ fontSize: 11, fill: 'currentColor' }}
               stroke="rgba(148, 163, 184, 0.5)"
             />
@@ -284,7 +268,7 @@ export const DecisionSignalTimeline: React.FC<DecisionSignalTimelineProps> = ({
                 aria-pressed={selectedId === item.id}
                 onClick={() => onSelect(item)}
               >
-                <span>{formatDateTime(item.createdAt, language)} · {actionLabels[item.action]}</span>
+                <span>{formatDecisionSignalTime(item.createdAt, language)} · {actionLabels[item.action]}</span>
                 <span className="text-secondary-text">{t(STATUS_LABEL_KEYS[item.status])}</span>
               </button>
             </li>

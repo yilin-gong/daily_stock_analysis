@@ -14,7 +14,11 @@ from src.agent.memory import AgentMemory, AnalysisMemoryEntry, DecisionSignalRev
 from src.agent.protocols import AgentContext
 from src.agent.tools.registry import ToolRegistry
 from src.config import Config
-from src.services.decision_signal_outcome_service import DecisionSignalOutcomeService
+from src.core.trading_calendar import get_trading_dates
+from src.services.decision_signal_outcome_service import (
+    DECISION_SIGNAL_OUTCOME_ENGINE_VERSION,
+    DecisionSignalOutcomeService,
+)
 from src.storage import (
     DatabaseManager,
     DecisionSignalFeedbackRecord,
@@ -42,7 +46,11 @@ def isolated_db(tmp_path):
             os.environ["DATABASE_PATH"] = old_database_path
 
 
-def _seed_hit_outcomes(db: DatabaseManager, *, count: int, code: str = "600519") -> None:
+def _seed_hit_outcomes(
+    db: DatabaseManager, *, count: int, code: str = "600519", engine_version: str = DECISION_SIGNAL_OUTCOME_ENGINE_VERSION,
+) -> None:
+    sessions = get_trading_dates("cn", date(2024, 1, 2), date(2024, 6, 28))
+    anchors = sessions[::4]
     with db.session_scope() as session:
         for index in range(count):
             signal = DecisionSignalRecord(
@@ -68,12 +76,12 @@ def _seed_hit_outcomes(db: DatabaseManager, *, count: int, code: str = "600519")
             session.add(DecisionSignalOutcomeRecord(
                 signal_id=signal.id,
                 horizon="3d",
-                engine_version="decision-signal-v1",
+                engine_version=engine_version,
                 eval_status="completed",
                 outcome="hit",
                 direction_expected="up",
                 direction_correct=True,
-                anchor_date=date(2024, 1, 2),
+                anchor_date=anchors[index].date(),
                 eval_window_days=3,
                 start_price=100.0,
                 end_close=102.0,
@@ -122,9 +130,21 @@ def test_get_decision_signal_review_maps_service_payload(isolated_db) -> None:
     assert review.stock_code == "600519"
     assert review.sample_size == 12
     assert review.completed == 12
+    assert review.directional_sample_size == 12
     assert review.hit_rate_pct == 100.0
     assert review.confidence_adjustment == "upgrade"
     assert "not a trading signal" in review.notes
+
+
+def test_legacy_reviews_remain_queryable_without_feeding_agent_confidence(isolated_db) -> None:
+    _seed_hit_outcomes(isolated_db, count=12, engine_version="decision-signal-v1")
+    service = DecisionSignalOutcomeService(db_manager=isolated_db)
+    assert service.list_outcomes(engine_version="decision-signal-v1")["total"] == 12
+
+    review = AgentMemory(enabled=True).get_decision_signal_review("600519")
+    assert review is not None
+    assert review.sample_size == 0
+    assert review.confidence_adjustment == "observe"
 
 
 def test_get_decision_signal_review_missing_code_and_failure_degrade(isolated_db) -> None:
@@ -248,12 +268,12 @@ def _seed_missed_signal_with_feedback(
         session.add(DecisionSignalOutcomeRecord(
             signal_id=signal.id,
             horizon="3d",
-            engine_version="decision-signal-v1",
+            engine_version=DECISION_SIGNAL_OUTCOME_ENGINE_VERSION,
             eval_status="completed",
             outcome="miss",
             direction_expected="up",
             direction_correct=False,
-            anchor_date=date(2024, 1, 2),
+            anchor_date=date(2024, 6, 3),
             eval_window_days=3,
             start_price=100.0,
             end_close=98.0,

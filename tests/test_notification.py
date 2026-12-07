@@ -1530,6 +1530,20 @@ class TestNotificationServiceReportGeneration(unittest.TestCase):
         self.assertIn("Buy", out)
 
     @mock.patch("src.notification.get_config")
+    def test_missing_holder_advice_is_never_presented_as_an_order(self, mock_get_config):
+        mock_get_config.return_value = _make_config(report_renderer_enabled=False, report_language="en")
+        result = AnalysisResult(
+            code="AAPL", name="Apple", report_language="en",
+            sentiment_score=50, trend_prediction="Neutral", operation_advice="Watch",
+            analysis_summary="Wait for confirmation.",
+            dashboard={"core_conclusion": {"position_advice": {"no_position": "Wait for confirmation."}}},
+        )
+        service = NotificationService()
+        for report in (service.generate_dashboard_report([result]), service.generate_single_stock_report(result)):
+            self.assertIn("Data unavailable", report)
+            self.assertNotIn("Continue holding", report)
+
+    @mock.patch("src.notification.get_config")
     def test_generate_dashboard_report_localizes_english_no_dashboard_fallback(
         self, mock_get_config: mock.MagicMock
     ):

@@ -1,6 +1,6 @@
 import { create } from 'zustand';
-import { agentApi, decodeChatState, isAbortError } from '../api/agent';
-import type { ActiveStockContext, ChatSessionItem, ChatStateFields, ChatStreamRequest, DecodedChatState } from '../api/agent';
+import { agentApi, decodeChatState, decodeChatTurnMetrics, isAbortError } from '../api/agent';
+import type { ActiveStockContext, ChatSessionItem, ChatStateFields, ChatStreamRequest, ChatTurnMetrics, DecodedChatState } from '../api/agent';
 import {
   createParsedApiError,
   getParsedApiError,
@@ -45,6 +45,8 @@ export interface Message {
   skillName?: string;
   thinkingSteps?: ProgressStep[];
   backend?: string;
+  cliInvocationCount?: number;
+  metrics?: ChatTurnMetrics;
 }
 
 export interface StreamMeta {
@@ -55,7 +57,7 @@ export interface StreamMeta {
 
 export interface StreamAcceptedEvent extends ChatStateFields {
   type: 'accepted';
-  backend: 'litellm';
+  backend: 'litellm' | 'codex_cli';
   request_id: string;
   session_id: string;
   session_state?: { selected_skill_ids: string[] | null };
@@ -71,6 +73,8 @@ type StreamFailureEvent = {
   message?: unknown;
   backend?: string;
   error_code?: string;
+  total_steps?: unknown;
+  metrics?: unknown;
 };
 
 function getFirstMeaningfulStreamError(...candidates: Array<unknown>): unknown {
@@ -369,6 +373,8 @@ export const useAgentChatStore = create<AgentChatState & AgentChatActions>((set,
       let buf = '';
       let finalContent: string | null = null;
       let finalBackend: string | undefined;
+      let cliInvocationCount: number | undefined;
+      let metrics: ChatTurnMetrics | undefined;
       let receivedDoneEvent = false;
       let acceptedEvent: StreamAcceptedEvent | null = null;
       const currentProgressSteps: ProgressStep[] = [];
@@ -391,7 +397,7 @@ export const useAgentChatStore = create<AgentChatState & AgentChatActions>((set,
             throw protocolError('Agent stream emitted accepted more than once.');
           }
           if (
-            event.backend !== 'litellm'
+            (event.backend !== 'litellm' && event.backend !== 'codex_cli')
             || event.request_id !== requestId
             || event.session_id !== streamSessionId
           ) {
@@ -408,6 +414,7 @@ export const useAgentChatStore = create<AgentChatState & AgentChatActions>((set,
           finalBackend = acceptedEvent.backend;
           set((s) => ({
             ...statePatch,
+            progressSteps: [{ type: 'accepted', backend: event.backend }],
             messages: [...s.messages, { ...userMessage, backend: acceptedEvent!.backend }],
             sessions: s.sessions.some((x) => x.session_id === streamSessionId)
               ? s.sessions
@@ -449,6 +456,14 @@ export const useAgentChatStore = create<AgentChatState & AgentChatActions>((set,
             );
           }
           finalContent = doneEvent.content ?? '';
+          const completedCalls = doneEvent.total_steps;
+          if (acceptedEvent.backend === 'codex_cli' && doneEvent.backend === 'codex_cli' && doneEvent.success === true
+            && typeof completedCalls === 'number' && Number.isSafeInteger(completedCalls) && completedCalls > 0) {
+            cliInvocationCount = completedCalls;
+          }
+          if (acceptedEvent.backend === 'litellm' && doneEvent.backend === 'litellm' && doneEvent.success === true) {
+            metrics = decodeChatTurnMetrics(doneEvent.metrics);
+          }
           return;
         }
 
@@ -514,6 +529,8 @@ export const useAgentChatStore = create<AgentChatState & AgentChatActions>((set,
               skillName,
               thinkingSteps: [...currentProgressSteps],
               backend: finalBackend,
+              ...(cliInvocationCount === undefined ? {} : { cliInvocationCount }),
+              ...(metrics ? { metrics } : {}),
             },
           ],
         }));

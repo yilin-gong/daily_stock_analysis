@@ -9,7 +9,7 @@ Tools:
 
 import logging
 
-from src.agent.news_evidence import record_news_evidence
+from src.agent.news_evidence import get_current_news_evidence, record_news_evidence, record_news_response
 from src.agent.tools.execution import get_tool_stock_identity
 from src.agent.tools.registry import ToolParameter, ToolDefinition, ToolPolicy
 
@@ -84,6 +84,7 @@ def _persist_news_response(
         return
 
     code = _canonical_search_code(stock_code)
+    evidence = get_current_news_evidence()
     try:
         saved_count = _get_db().save_news_intel(
             code=code,
@@ -91,7 +92,7 @@ def _persist_news_response(
             dimension=dimension,
             query=response.query,
             response=response,
-            query_context=None,
+            query_context=evidence.query_context if evidence is not None else None,
         )
         logger.info(
             "Agent news intel persisted for %s (dimension=%s, new_records=%s)",
@@ -129,6 +130,7 @@ def _handle_search_stock_news(stock_code: str, stock_name: str) -> dict:
         }
 
     record_news_evidence(len(response.results))
+    record_news_response(query_code, response)
 
     _persist_news_response(
         stock_code=stock_code,
@@ -212,6 +214,7 @@ def _handle_search_comprehensive_intel(stock_code: str, stock_name: str) -> dict
     for dim_name, response in intel_results.items():
         if response and response.success:
             evidence_count += len(response.results)
+            record_news_response(query_code, response)
             _persist_news_response(
                 stock_code=stock_code,
                 stock_name=query_name,

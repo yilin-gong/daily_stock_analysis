@@ -211,6 +211,36 @@ def get_next_trading_date(market: str, check_date: date) -> Optional[date]:
         return None
 
 
+def get_trading_session_close(market: str, session_date: date) -> Optional[datetime]:
+    """Return the scheduled close of the given session as an aware timestamp."""
+    exchange = MARKET_EXCHANGE.get(market)
+    if not _XCALS_AVAILABLE or not exchange:
+        return None
+    try:
+        calendar = xcals.get_calendar(exchange)
+        if not calendar.is_session(session_date):
+            return None
+        return calendar.session_close(session_date).to_pydatetime()
+    except Exception as exc:
+        logger.warning("trading_calendar.get_trading_session_close unavailable: %s", exc)
+        return None
+
+
+def get_trading_session_open(market: str, session_date: date) -> Optional[datetime]:
+    """Return the scheduled regular open as an aware timestamp."""
+    exchange = MARKET_EXCHANGE.get(market)
+    if not _XCALS_AVAILABLE or not exchange:
+        return None
+    try:
+        calendar = xcals.get_calendar(exchange)
+        if not calendar.is_session(session_date):
+            return None
+        return calendar.session_open(session_date).to_pydatetime()
+    except Exception as exc:
+        logger.warning("trading_calendar.get_trading_session_open unavailable: %s", exc)
+        return None
+
+
 def get_market_now(
     market: Optional[str], current_time: Optional[datetime] = None
 ) -> datetime:

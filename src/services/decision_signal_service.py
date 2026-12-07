@@ -7,12 +7,12 @@ import json
 import logging
 import math
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import Any, Dict, List, Literal, Optional, Tuple, get_args
 
 from data_provider.base import canonical_stock_code, normalize_stock_code
 from src.services.stock_list_parser import ParseStatus, parse_analysis_target
-from src.core.trading_calendar import MarketPhase
+from src.core.trading_calendar import MarketPhase, get_trading_session_close
 from src.repositories.decision_signal_repo import (
     DecisionSignalCreateResult,
     DecisionSignalRepository,
@@ -32,7 +32,11 @@ from src.schemas.decision_profile import (
     normalize_decision_profile,
     normalize_decision_profile_filter,
 )
-from src.schemas.decision_scale import action_for_score, score_action_conflicts_without_guardrail
+from src.schemas.decision_scale import (
+    action_for_score,
+    extract_decision_guardrail_reason,
+    score_action_conflicts_without_guardrail,
+)
 from src.services.portfolio_service import VALID_MARKETS
 from src.storage import (
     AnalysisHistory,
@@ -458,7 +462,7 @@ class DecisionSignalService:
             context_snapshot = parse_json_field(getattr(record, "context_snapshot", None))
             if not isinstance(context_snapshot, dict):
                 context_snapshot = None
-            history_action, history_action_label = self._history_action_fields(
+            history_action, history_action_label, guardrail_reason = self._history_action_fields(
                 raw=raw,
                 record=record,
             )
@@ -483,6 +487,8 @@ class DecisionSignalService:
                 report_language=normalize_report_language(raw.get("report_language")),
                 action=history_action,
                 action_label=history_action_label,
+                decision_action_source=raw.get("decision_action_source"),
+                decision_initial_action=raw.get("decision_initial_action"),
                 dashboard=raw.get("dashboard") if isinstance(raw.get("dashboard"), dict) else None,
                 analysis_summary=raw.get("analysis_summary") or getattr(record, "analysis_summary", None) or "",
                 key_points=raw.get("key_points") or "",
@@ -503,6 +509,8 @@ class DecisionSignalService:
                     else None
                 ),
             )
+            if guardrail_reason:
+                result.guardrail_reason = guardrail_reason
             payload = build_decision_signal_payload_from_report(
                 result,
                 context_snapshot=context_snapshot,
@@ -528,7 +536,7 @@ class DecisionSignalService:
 
     @staticmethod
     def _history_has_decision_source(*, raw: Dict[str, Any], record: AnalysisHistory) -> bool:
-        action, _ = DecisionSignalService._history_action_fields(raw=raw, record=record)
+        action, _, _ = DecisionSignalService._history_action_fields(raw=raw, record=record)
         return action is not None
 
     @staticmethod
@@ -536,7 +544,7 @@ class DecisionSignalService:
         *,
         raw: Dict[str, Any],
         record: AnalysisHistory,
-    ) -> tuple[Optional[str], Optional[str]]:
+    ) -> tuple[Optional[str], Optional[str], Optional[str]]:
         raw_operation_advice = raw.get("operation_advice")
         normalized_operation_advice = str(raw_operation_advice).strip() if raw_operation_advice is not None else None
         if not normalized_operation_advice:
@@ -567,8 +575,9 @@ class DecisionSignalService:
             sentiment_score=score,
             guardrail_reason=guardrail_reason,
             align_with_score=True,
+            decision_action_source=raw.get("decision_action_source"),
         )
-        return action_fields["action"], action_fields["action_label"]
+        return action_fields["action"], action_fields["action_label"], guardrail_reason
 
     @staticmethod
     def _history_guardrail_reason(
@@ -578,25 +587,9 @@ class DecisionSignalService:
         score: Optional[int],
         raw_action: Optional[str],
     ) -> Optional[str]:
-        dashboard = raw.get("dashboard") if isinstance(raw.get("dashboard"), dict) else {}
-        calibration = (
-            dashboard.get("decision_score_calibration")
-            if isinstance(dashboard.get("decision_score_calibration"), dict)
-            else {}
-        )
-        stability = (
-            dashboard.get("decision_stability")
-            if isinstance(dashboard.get("decision_stability"), dict)
-            else {}
-        )
-        for candidate in (
-            calibration.get("guardrail_reason"),
-            stability.get("reason"),
-            raw.get("guardrail_reason"),
-        ):
-            text = str(candidate or "").strip()
-            if text:
-                return text
+        explicit_reason = extract_decision_guardrail_reason(raw)
+        if explicit_reason:
+            return explicit_reason
 
         if score_action_conflicts_without_guardrail(score=score, action=raw_action):
             candidates = [operation_advice]
@@ -686,6 +679,7 @@ class DecisionSignalService:
         if not isinstance(value, dict):
             return {}
         allowed_fields = (
+            "market",
             "phase",
             "session_date",
             "minutes_to_open",
@@ -702,13 +696,11 @@ class DecisionSignalService:
         if value.tzinfo is not None:
             return to_utc_naive_datetime(value)
 
-        local_tz = datetime.now().astimezone().tzinfo
-        if local_tz is None or local_tz.utcoffset(value) is None:
-            return to_utc_naive_datetime(value)
-
         try:
-            return value.replace(tzinfo=local_tz).astimezone(timezone.utc).replace(tzinfo=None)
-        except (OverflowError, OSError):
+            # A naïve AnalysisHistory timestamp is local to the application.
+            # Resolve its offset at that date, including the historical DST rule.
+            return value.astimezone(timezone.utc).replace(tzinfo=None)
+        except (OverflowError, OSError, ValueError):
             return to_utc_naive_datetime(value)
 
     def _invalidate_history_bound_if_superseded(self, signal_id: int) -> None:
@@ -832,6 +824,9 @@ class DecisionSignalService:
                 metadata=metadata,
             )
         created_at = self._parse_datetime(payload.get("_created_at_override"))
+        status = self._normalize_optional_enum(payload.get("status"), SIGNAL_STATUSES, "status") or "active"
+        if status == "active" and self._is_expired(expires_at):
+            status = "expired"
 
         fields: Dict[str, Any] = {
             "stock_code": stock_code,
@@ -860,7 +855,7 @@ class DecisionSignalService:
             "catalyst_summary": self._optional_signal_text(payload.get("catalyst_summary")),
             "evidence_json": self._json_dumps(payload.get("evidence")),
             "data_quality_summary_json": self._json_dumps(payload.get("data_quality_summary")),
-            "status": self._normalize_optional_enum(payload.get("status"), SIGNAL_STATUSES, "status") or "active",
+            "status": status,
             "expires_at": expires_at,
             "metadata_json": self._json_dumps(metadata),
         }
@@ -910,6 +905,21 @@ class DecisionSignalService:
         base: datetime,
     ) -> Optional[datetime]:
         if horizon == "intraday":
+            summary = metadata.get("market_phase_summary") if isinstance(metadata, dict) else None
+            if (
+                market == "us"
+                and isinstance(summary, dict)
+                and summary.get("market") in (None, "us")
+                and summary.get("phase") in INTRADAY_PHASES
+            ):
+                try:
+                    session = date.fromisoformat(str(summary.get("session_date") or ""))
+                except ValueError:
+                    session = None
+                close = get_trading_session_close(market, session) if session is not None else None
+                if close is not None:
+                    return to_utc_naive_datetime(close)
+
             minutes_to_close = cls._metadata_minutes(metadata, "minutes_to_close")
             if minutes_to_close is not None:
                 return base + timedelta(minutes=minutes_to_close)

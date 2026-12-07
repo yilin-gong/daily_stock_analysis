@@ -14,22 +14,27 @@ import logging
 import inspect
 import re
 from dataclasses import dataclass, field
-from datetime import datetime
-from typing import Any, Dict, Optional
+from datetime import date, datetime
+from typing import Any, Callable, Dict, Optional
 import uuid
 
 from src.config import get_config
 from src.notification import NotificationService
 from src.market_analyzer import MarketAnalyzer
 from src.report_language import normalize_report_language
-from src.search_service import SearchService
+from src.search_service import SearchService, scheduled_news_search_only, search_budget
 from src.analyzer import AnalysisResult, GeminiAnalyzer
 from src.llm.generation_backend import GenerationError
 from src.services.run_diagnostics import (
+    activate_run_diagnostic_context,
     current_diagnostic_snapshot,
+    get_current_diagnostic_context,
     record_history_run,
     record_notification_run,
+    record_provider_run,
+    reset_run_diagnostic_context,
 )
+from src.services.us_sector_snapshot import is_complete_us_sector_review_snapshot
 from src.schemas.market_light import MARKET_LIGHT_REGIONS
 from src.utils.market_review_region import (
     MARKET_REVIEW_REGION_ORDER,
@@ -60,7 +65,7 @@ class MarketReviewRunResult:
     market_review_payload: Dict[str, Any] = field(default_factory=dict)
 
 
-def _refresh_market_review_history_diagnostics(*, query_id: str) -> None:
+def _refresh_market_review_history_diagnostics(*, query_id: str, review_generated_at: Optional[str] = None) -> None:
     """Refresh persisted market-review diagnostics after late flow events are recorded."""
     diagnostic_snapshot = current_diagnostic_snapshot()
     if diagnostic_snapshot is None:
@@ -76,6 +81,7 @@ def _refresh_market_review_history_diagnostics(*, query_id: str) -> None:
                 query_id=query_id,
                 code=MARKET_REVIEW_HISTORY_CODE,
                 diagnostics=diagnostic_snapshot,
+                **({"expected_market_review_generated_at": review_generated_at} if review_generated_at else {}),
             )
     except Exception as exc:
         logger.warning("回写大盘复盘运行诊断失败（fail-open）: %s", exc)
@@ -89,6 +95,7 @@ def _record_market_review_notification_run(
     success: bool,
     attempts: int = 1,
     error_message: Optional[Any] = None,
+    review_generated_at: Optional[str] = None,
 ) -> None:
     record_notification_run(
         channel=channel,
@@ -97,7 +104,7 @@ def _record_market_review_notification_run(
         attempts=attempts,
         error_message=error_message,
     )
-    _refresh_market_review_history_diagnostics(query_id=query_id)
+    _refresh_market_review_history_diagnostics(query_id=query_id, review_generated_at=review_generated_at)
 
 
 def _collect_market_light_snapshot(
@@ -175,6 +182,7 @@ def _resolve_market_review_regions(raw_region: Optional[str]) -> list[str]:
     return normalized.split(",")
 
 
+@search_budget()
 def run_market_review(
     notifier: NotificationService,
     analyzer: Optional[GeminiAnalyzer] = None,
@@ -188,6 +196,9 @@ def run_market_review(
     save_report_file: bool = True,
     persist_history: bool = True,
     trigger_source: str = "cli",
+    expected_us_session: Optional[date] = None,
+    review_time: Optional[datetime] = None,
+    progress_callback: Optional[Callable[[int, str], None]] = None,
 ) -> Optional[str] | Optional[MarketReviewRunResult]:
     """
     执行大盘复盘分析
@@ -204,6 +215,9 @@ def run_market_review(
         save_report_file: 是否保存 Markdown 文件；上下文生成路径可关闭以避免多区域临时复盘互相覆盖
         persist_history: 是否写入 analysis_history；预热路径可关闭以避免覆盖用户可见的同日大盘复盘记录
         trigger_source: 触发来源，用于日志排障（cli/schedule/api/bot/service 等）
+        expected_us_session: 美股收盘复盘必须对应的交易日
+        review_time: 复盘观察时间，指定美股交易日时必须包含时区
+        progress_callback: 可选任务阶段观察回调，接收进度刻度及已进入的阶段
 
     Returns:
         复盘报告文本
@@ -218,6 +232,31 @@ def run_market_review(
     )
     run_markets = _resolve_market_review_regions(raw_region)
     persist_region = ','.join(run_markets) if len(run_markets) > 1 else run_markets[0]
+    us_review_options: Dict[str, Any] = {"scheduled": True} if trigger_source == "schedule" else {}
+    if expected_us_session is not None:
+        if persist_region != "us" or review_time is None or review_time.utcoffset() is None:
+            logger.warning("[MarketReview] Dated U.S. review requires a U.S. region and an aware review time")
+            return None
+        us_review_options.update(expected_us_session=expected_us_session, review_time=review_time)
+
+    def emit_progress(progress: int, stage: str) -> None:
+        if progress_callback is None:
+            return
+        try:
+            progress_callback(progress, stage)
+        except Exception as exc:
+            logger.debug("Market-review progress observer failed (%s)", type(exc).__name__)
+
+    def run_market(analyzer: MarketAnalyzer, market: str, index: int):
+        options = dict(us_review_options) if market == "us" else {}
+        if progress_callback is not None:
+            def market_progress(stage: str) -> None:
+                milestone = 10 if stage == "fetch" else 55
+                emit_progress(10 + (index * 75 + milestone) // len(run_markets), stage)
+
+            options["progress_callback"] = market_progress
+        return analyzer.run_daily_review_with_snapshot(**options)
+
     logger.info(
         "[MarketReview] component=market_review action=start trigger_source=%s query_id=%s region=%s",
         trigger_source,
@@ -225,7 +264,16 @@ def run_market_review(
         persist_region,
     )
 
+    diagnostic_token = None
+    if persist_history and get_current_diagnostic_context() is None:
+        diagnostic_token = activate_run_diagnostic_context(
+            query_id=history_query_id, stock_code=MARKET_REVIEW_HISTORY_CODE, trigger_source=trigger_source,
+        )
     try:
+        if persist_history and scheduled_news_search_only():
+            record_provider_run(
+                data_type="news_search_policy", provider="scheduler", operation="free_sources_only", success=True,
+            )
         if len(run_markets) > 1:
             # 多市场顺序执行，合并报告
             parts = []
@@ -248,7 +296,7 @@ def run_market_review(
                     region=mkt,
                     config=runtime_config,
                 )
-                review_result = mkt_analyzer.run_daily_review_with_snapshot()
+                review_result = run_market(mkt_analyzer, mkt, len(market_review_payloads))
                 mkt_report = review_result.report
                 _collect_market_light_snapshot(
                     market_light_snapshots,
@@ -286,7 +334,7 @@ def run_market_review(
                 region=run_region,
                 config=runtime_config,
             )
-            review_result = market_analyzer.run_daily_review_with_snapshot()
+            review_result = run_market(market_analyzer, run_region, 0)
             review_report = review_result.report
             market_light_snapshots = {}
             _collect_market_light_snapshot(
@@ -310,6 +358,13 @@ def run_market_review(
                 language=getattr(runtime_config, "report_language", "zh"),
                 root_title=review_text["root_title"],
             )
+            if expected_us_session is not None and not is_complete_us_sector_review_snapshot(
+                market_review_payload.get("us_sector_snapshot"), expected_us_session, review_time=review_time,
+                allow_partial=True,
+            ):
+                logger.info("[MarketReview] U.S. sector snapshot does not match the requested close for %s", expected_us_session)
+                return None
+            review_generated_at = market_review_payload.get("generated_at") if expected_us_session is not None else None
             markdown_report = _render_market_review_payload_markdown(
                 market_review_payload,
                 wrapper_title=review_text["root_title"],
@@ -318,9 +373,12 @@ def run_market_review(
                 market_review_payload,
                 review_report=review_report,
             )
+            if save_report_file or persist_history:
+                emit_progress(90, "save")
             if save_report_file:
                 # 保存报告到文件
-                date_str = datetime.now().strftime('%Y%m%d')
+                report_day = expected_us_session or datetime.now().date()
+                date_str = report_day.strftime('%Y%m%d')
                 report_filename = f"market_review_{date_str}.md"
                 filepath = notifier.save_report_to_file(
                     markdown_report,
@@ -344,6 +402,7 @@ def run_market_review(
                     query_id=history_query_id,
                     market_light_snapshots=market_light_snapshots,
                     market_review_payload=market_review_payload,
+                    **({"replace_existing_review": True} if expected_us_session is not None else {}),
                 )
             
             # 推送通知（合并模式下跳过，由 main 层统一发送）
@@ -361,8 +420,10 @@ def run_market_review(
                     status="skipped",
                     success=False,
                     attempts=0,
+                    review_generated_at=review_generated_at,
                 )
             elif send_notification and notifier.is_available():
+                emit_progress(95, "notify")
                 # 添加标题
                 report_content = _render_market_review_payload_markdown(
                     market_review_payload,
@@ -387,6 +448,7 @@ def run_market_review(
                     channel="report",
                     status="success" if success else "failed",
                     success=success,
+                    review_generated_at=review_generated_at,
                 )
                 if success:
                     logger.info(
@@ -418,6 +480,7 @@ def run_market_review(
                     status="skipped",
                     success=False,
                     attempts=0,
+                    review_generated_at=review_generated_at,
                 )
             else:
                 logger.info(
@@ -433,6 +496,7 @@ def run_market_review(
                     status="not_configured",
                     success=False,
                     attempts=0,
+                    review_generated_at=review_generated_at,
                 )
             
             if return_structured:
@@ -461,6 +525,8 @@ def run_market_review(
             history_query_id,
             persist_region,
         )
+    finally:
+        reset_run_diagnostic_context(diagnostic_token)
     
     return None
 
@@ -791,6 +857,7 @@ def _persist_market_review_history(
     query_id: Optional[str] = None,
     market_light_snapshots: Optional[Dict[str, Dict[str, Any]]] = None,
     market_review_payload: Optional[Dict[str, Any]] = None,
+    replace_existing_review: bool = False,
 ) -> int:
     """Persist market review output into the existing analysis history table."""
     try:
@@ -851,6 +918,7 @@ def _persist_market_review_history(
             news_content=review_report,
             context_snapshot=context_snapshot,
             save_snapshot=True,
+            **({"replace_existing_review": True} if replace_existing_review else {}),
         )
         valid_saved_history_id = (
             saved_history_id
@@ -866,7 +934,10 @@ def _persist_market_review_history(
             metadata_saved=bool(saved_history_id),
             analysis_history_id=valid_saved_history_id,
         )
-        _refresh_market_review_history_diagnostics(query_id=history_query_id)
+        _refresh_market_review_history_diagnostics(
+            query_id=history_query_id,
+            review_generated_at=(market_review_payload or {}).get("generated_at") if replace_existing_review else None,
+        )
         if saved_history_id:
             logger.info("大盘复盘历史记录已保存: query_id=%s", history_query_id)
         else:

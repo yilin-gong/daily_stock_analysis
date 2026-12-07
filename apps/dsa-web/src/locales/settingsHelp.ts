@@ -409,11 +409,11 @@ const settingsHelpZhCN: SettingsHelpMap = {
   },
   'settings.data_source.search_api_keys': {
     title: '搜索服务 API Key',
-    summary: '配置新闻与搜索增强所需的第三方搜索服务密钥。',
-    usage: '多 Key 字段使用英文逗号分隔；系统会按现有搜索优先级和可用性选择服务。',
+    summary: '可选。接入第三方搜索服务，用于获取新闻和网页资料。',
+    usage: '多个密钥使用英文逗号分隔。系统按使用场景和渠道可用性选择服务。',
     valueNotes: ['搜索结果用于补充新闻、公告和市场信息上下文。'],
     impact: ['影响新闻检索覆盖度、时效性和 Agent/报告中的外部信息。'],
-    notes: ['搜索服务可能有额度、限流和地区可用性差异。'],
+    notes: ['已启用的 Codex 网页搜索使用 Codex CLI 自带的搜索渠道。', '第三方搜索服务的额度、限流和地区可用性各不相同。'],
   },
   'settings.data_source.SEARXNG_BASE_URLS': {
     title: 'SearXNG 实例地址',
@@ -1084,10 +1084,10 @@ const settingsHelpZhCN: SettingsHelpMap = {
   'settings.backtest.eval_params': {
     title: '回测评估参数',
     summary: '控制回测评估窗口、最小记录年龄和中性回报带的参数组。',
-    usage: 'BACKTEST_EVAL_WINDOW_DAYS 设定评估窗口（交易日数）；BACKTEST_MIN_AGE_DAYS 仅评估创建时间超过此天数的记录；BACKTEST_NEUTRAL_BAND_PCT 设定中性回报带百分比。',
+    usage: 'BACKTEST_EVAL_WINDOW_DAYS 设定评估窗口的交易日数，BACKTEST_NEUTRAL_BAND_PCT 设定中性回报带百分比。',
     valueNotes: [
       '评估窗口越长，包含的交易日越多，结果越稳定但延迟越高。',
-      'BACKTEST_MIN_AGE_DAYS 用于排除过新的分析记录，等待足够后续走势数据。',
+      'BACKTEST_MIN_AGE_DAYS 设置自动回测和非美股手动回测的最小报告天龄。美股手动回测默认使用已收盘交易日判断窗口是否完整。',
       'BACKTEST_NEUTRAL_BAND_PCT 内的涨跌标记为中性，不判定为正确或错误。',
     ],
     impact: ['影响回测结果的判定标准、覆盖范围和策略权重计算。'],
@@ -1658,11 +1658,11 @@ const settingsHelpEnUS: SettingsHelpMap = {
   },
   'settings.data_source.search_api_keys': {
     title: 'Search API Keys',
-    summary: 'Configures third-party search services for news and web context.',
-    usage: 'Multi-key fields use English commas.',
+    summary: 'Optional credentials for third-party news and web search providers.',
+    usage: 'Separate multiple keys with commas. Provider selection depends on the workflow and availability.',
     valueNotes: ['Search results enrich news, announcements, and market context.'],
     impact: ['Affects news coverage and external information in reports or Agent flows.'],
-    notes: ['Search services can differ in quota, rate limits, and regional availability.'],
+    notes: ['When enabled, Codex web search uses the built-in Codex CLI search channel.', 'Third-party search providers have different quotas, rate limits, and regional availability.'],
   },
   'settings.data_source.SEARXNG_BASE_URLS': {
     title: 'SearXNG URLs',
@@ -2317,10 +2317,10 @@ const settingsHelpEnUS: SettingsHelpMap = {
   'settings.backtest.eval_params': {
     title: 'Backtest Evaluation Parameters',
     summary: 'Controls the evaluation window, minimum record age, and neutral return band.',
-    usage: 'BACKTEST_EVAL_WINDOW_DAYS sets the window in trading days; BACKTEST_MIN_AGE_DAYS only evaluates records older than this; BACKTEST_NEUTRAL_BAND_PCT sets the neutral return band percentage.',
+    usage: 'BACKTEST_EVAL_WINDOW_DAYS sets the window in trading days. BACKTEST_NEUTRAL_BAND_PCT sets the neutral return band percentage.',
     valueNotes: [
       'Longer evaluation windows include more trading days and produce more stable but delayed results.',
-      'BACKTEST_MIN_AGE_DAYS excludes very recent analysis records until enough follow-up price data is available.',
+      'BACKTEST_MIN_AGE_DAYS sets a minimum age for automatic backtests and manual non-US runs. Manual US runs use closed trading sessions by default.',
       'Returns within BACKTEST_NEUTRAL_BAND_PCT are labeled neutral, not judged as correct or incorrect.',
     ],
     impact: ['Affects backtest judgment criteria, coverage, and strategy weight calculations.'],

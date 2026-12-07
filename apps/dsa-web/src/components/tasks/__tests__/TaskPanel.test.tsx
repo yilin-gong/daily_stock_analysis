@@ -1,7 +1,9 @@
 import { fireEvent, render, screen } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import { TaskPanel } from '../TaskPanel';
+import { UiLanguageProvider } from '../../../contexts/UiLanguageContext';
 import type { TaskInfo } from '../../../types/analysis';
+import { UI_LANGUAGE_STORAGE_KEY } from '../../../utils/uiLanguage';
 
 const baseTask: TaskInfo = {
   taskId: 'task-1',
@@ -15,6 +17,35 @@ const baseTask: TaskInfo = {
 };
 
 describe('TaskPanel', () => {
+  it.each([
+    ['en', true, 'Saving the market review'],
+    ['zh', false, '正在保存大盘复盘'],
+  ] as const)('shows the server stage in %s with collapsed=%s', (language, collapsed, message) => {
+    const savedLocale = window.localStorage.getItem(UI_LANGUAGE_STORAGE_KEY);
+    const savedHtmlLanguage = document.documentElement.lang;
+    window.localStorage.setItem(UI_LANGUAGE_STORAGE_KEY, language);
+    const backendMessage = 'Provider language differs from the interface';
+    const reviewTask: TaskInfo = {
+      ...baseTask, stockCode: 'market_review', reportType: 'market_review', marketReviewStage: 'save',
+      message: backendMessage,
+    };
+    try {
+      const { rerender } = render(
+        <UiLanguageProvider><TaskPanel tasks={[reviewTask]} collapsed={collapsed} /></UiLanguageProvider>,
+      );
+      expect(screen.getByRole('status')).toHaveTextContent(message);
+      expect(screen.queryByText(backendMessage)).not.toBeInTheDocument();
+      rerender(
+        <UiLanguageProvider><TaskPanel tasks={[{ ...reviewTask, status: 'completed' }]} collapsed={collapsed} /></UiLanguageProvider>,
+      );
+      expect(screen.queryByText(message)).not.toBeInTheDocument();
+    } finally {
+      document.documentElement.lang = savedHtmlLanguage;
+      if (savedLocale !== null) window.localStorage.setItem(UI_LANGUAGE_STORAGE_KEY, savedLocale);
+      else window.localStorage.removeItem(UI_LANGUAGE_STORAGE_KEY);
+    }
+  });
+
   it('renders requested analysis phase badges for active tasks', () => {
     render(
       <TaskPanel

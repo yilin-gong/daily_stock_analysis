@@ -11,7 +11,7 @@ from src.config import (
     get_effective_agent_primary_model,
     get_configured_llm_models,
 )
-from src.llm.backend_registry import AUTO_AGENT_BACKEND_ID, GENERATION_ONLY_BACKEND_IDS
+from src.llm.backend_registry import AUTO_AGENT_BACKEND_ID, GENERATION_ONLY_BACKEND_IDS, LITELLM_BACKEND_ID, normalize_backend_id
 from src.llm.hermes import (
     build_route_provenance_map,
     filter_non_hermes_deployments,
@@ -27,6 +27,15 @@ class AgentLiteLLMRouteResolution:
     models_to_try: List[str] = field(default_factory=list)
     model_list: List[Dict[str, Any]] = field(default_factory=list)
     reason: str = ""
+
+
+def has_explicit_litellm_agent_route(config: Any) -> bool:
+    """Report generation-only setup keeps Agent tools only with an explicit LiteLLM route."""
+    backend = normalize_backend_id(getattr(config, "agent_generation_backend", None), default=AUTO_AGENT_BACKEND_ID)
+    explicit = backend == LITELLM_BACKEND_ID or (
+        backend == AUTO_AGENT_BACKEND_ID and bool((getattr(config, "agent_litellm_model", None) or "").strip())
+    )
+    return explicit and resolve_agent_litellm_route(config).available
 
 
 def _is_model_agent_safe(config: Any, model: str, provenance: Dict[str, Any]) -> bool:

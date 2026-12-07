@@ -8,8 +8,13 @@ import { Badge, Button, Card, ScoreGauge } from '../common';
 import { formatDateTime } from '../../utils/format';
 import { getMarketPhaseSummaryLabel, getPartialBarLabel } from '../../utils/marketPhase';
 import { getReportText, normalizeReportLanguage } from '../../utils/reportLanguage';
+import { hourTimestamp } from '../../utils/stockTechnicalTime';
 import { useUiLanguage } from '../../contexts/UiLanguageContext';
+import { StockEarningsHistoryReportButton } from '../earnings/StockEarningsHistory';
+import { getUsQuoteKey, US_INDEX_CODES } from '../watchlist/watchlistRowState';
 import { ShareImageButton } from './ShareImageButton';
+import { ReportTechnicalChart } from './ReportTechnicalChart';
+import { StockMarketStructureButton } from './StockMarketStructure';
 
 interface ReportOverviewProps {
   meta: ReportMeta;
@@ -171,6 +176,15 @@ export const ReportOverview: React.FC<ReportOverviewProps> = ({
   const { t } = useUiLanguage();
   const reportLanguage = normalizeReportLanguage(meta.reportLanguage);
   const text = getReportText(reportLanguage);
+  const earningsKey = getUsQuoteKey(meta.stockCode);
+  const reportMarket = (meta.marketPhaseSummary?.market || details?.analysisContextPackOverview?.subject.market)?.trim().toLowerCase();
+  const reportId = meta.id;
+  const reportCutoff = Math.min(...[hourTimestamp(meta.createdAt), hourTimestamp(meta.marketPhaseSummary?.marketLocalTime)].filter(Number.isFinite));
+  const showEarnings = reportId && Number.isSafeInteger(reportId) && reportId > 0 && earningsKey
+    && !US_INDEX_CODES.has(earningsKey) && meta.assetType !== 'index' && meta.reportType !== 'market_review'
+    && (!reportMarket || reportMarket === 'us' || reportMarket === 'unknown');
+  const researchScope = showEarnings ? { stockCode: meta.stockCode, reportId,
+    reportCutoff: Number.isFinite(reportCutoff) ? new Date(reportCutoff).toISOString() : null } : null;
   const marketPhaseLabel = getMarketPhaseSummaryLabel(meta.marketPhaseSummary, reportLanguage);
   const partialBarLabel = meta.marketPhaseSummary?.isPartialBar === true
     ? getPartialBarLabel(reportLanguage)
@@ -273,6 +287,11 @@ export const ReportOverview: React.FC<ReportOverviewProps> = ({
                   <span className="home-accent-chip px-2 py-0.5 font-mono text-xs">
                     {meta.stockCode}
                   </span>
+                  <ReportTechnicalChart meta={meta} />
+                  {researchScope ? <>
+                    <StockEarningsHistoryReportButton key={`${meta.stockCode}:${reportId}:earnings`} stockName={meta.stockName} language={reportLanguage} scope={researchScope} />
+                    <StockMarketStructureButton key={`${meta.stockCode}:${reportId}:structure`} stockName={meta.stockName} language={reportLanguage} scope={researchScope} />
+                  </> : null}
                   {marketPhaseLabel ? (
                     <Badge variant="info" className="shrink-0 gap-1.5 shadow-none" aria-label={marketPhaseLabel}>
                       {marketPhaseLabel}

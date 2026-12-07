@@ -70,7 +70,7 @@ class TestPipelinePrefetchBehavior(unittest.TestCase):
             pipeline.db.has_today_data.call_args_list,
             [
                 call("600519", date(2026, 3, 27)),
-                call("AAPL", date(2026, 3, 26)),
+                call("AAPL", date(2026, 3, 26), session_close=datetime(2026, 3, 26, 20, tzinfo=timezone.utc)),
             ],
         )
 

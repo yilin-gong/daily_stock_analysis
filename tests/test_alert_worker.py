@@ -3,33 +3,82 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import tempfile
 import unittest
-from datetime import date
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
+from zoneinfo import ZoneInfo
 
 import pandas as pd
 
+from src.agent.events import EventMonitor, VolumeAlert
 from src.config import Config
+from src.core.trading_calendar import get_trading_dates
 from src.notification import ChannelAttemptResult, NotificationDispatchResult
 from src.services.alert_indicators import (
     _calculate_rsi,
     compute_requested_days,
     compute_required_bars,
     evaluate_indicator_alert,
+    evaluate_volume_spike,
     normalize_indicator_parameters,
+    normalize_ohlcv,
 )
-from src.services.alert_service import AlertService
+from src.services.alert_service import PRICE_CROSS_SAMPLES, AlertService
 from src.services.alert_worker import AlertWorker
 from src.services.decision_signal_service import DecisionSignalService
 from src.storage import DatabaseManager
 
 
+_CN_VOLUME_NOW = datetime(2026, 5, 15, 15, 30, tzinfo=ZoneInfo("Asia/Shanghai"))
+
+
+def _volume_history(market: str, session: date) -> pd.DataFrame:
+    dates = get_trading_dates(market, session - timedelta(days=60), session)[-24:]
+    return pd.DataFrame({"date": dates, "volume": [100_000.0] * 3 + [1_000.0] * 20 + [5_000.0]})
+
+
 class AlertIndicatorHelperTestCase(unittest.TestCase):
+    def test_partial_same_day_rows_are_excluded_before_sorting_mixed_offsets(self) -> None:
+        frame = pd.DataFrame({
+            "date": ["2026-04-07T12:00:00+10:00", "2026-04-06T16:00:00+10:00", "2026-04-02T16:00:00+11:00"],
+            "close": [999.0, 12.0, 10.0],
+        })
+        earlier = normalize_ohlcv(frame, required_columns=("close",), now=datetime(2026, 4, 7, 15))
+        later = normalize_ohlcv(frame, required_columns=("close",), now=datetime(2026, 4, 7, 16))
+        self.assertEqual(earlier["close"].tolist(), [10.0, 12.0])
+        self.assertEqual(later["close"].tolist(), [10.0, 12.0, 999.0])
+        self.assertEqual(earlier["date"].dt.strftime("%Y-%m-%d").tolist(), ["2026-04-02", "2026-04-06"])
+
+    def test_volume_spike_requires_exact_finite_baseline_and_latest_completed_volume(self) -> None:
+        daily = _volume_history("cn", _CN_VOLUME_NOW.date())
+        cases = {
+            "short or missing session": daily.drop(index=[4]),
+            "infinite volume": daily.assign(volume=daily["volume"].mask(daily.index == 4, float("inf"))),
+            "missing volume": daily.assign(volume=daily["volume"].mask(daily.index == 4)),
+            "negative volume": daily.assign(volume=daily["volume"].mask(daily.index == 4, -3)),
+            "zero baseline": daily.assign(volume=daily["volume"].where(daily.index == 23, 0)),
+            "candidate unavailable": daily.iloc[:-1],
+            "conflicting duplicate": pd.concat([daily, daily.iloc[[4]].assign(volume=50_000)]),
+        }
+        for name, frame in cases.items():
+            with self.subTest(name=name):
+                outcome = evaluate_volume_spike("000858", 2.0, frame, now=_CN_VOLUME_NOW)
+                self.assertEqual(outcome.status, "degraded")
+                self.assertIsNone(outcome.threshold)
+        with_duplicate = pd.concat([daily, daily.iloc[[4]]]).sample(frac=1, random_state=11)
+        result = evaluate_volume_spike("000858", 2.0, with_duplicate, now=_CN_VOLUME_NOW)
+        self.assertEqual(result.status, "triggered")
+        self.assertEqual(result.threshold, 2000.0)
+        self.assertEqual(result.data_timestamp, datetime(2026, 5, 15))
+        at_threshold = evaluate_volume_spike("000858", 5.0, daily, now=_CN_VOLUME_NOW)
+        self.assertEqual(at_threshold.status, "not_triggered")
+
     def test_required_bars_and_requested_days_are_stable(self) -> None:
         cases = {
             "ma_price_cross": ({"window": 20, "direction": "above"}, 21),
@@ -223,6 +272,15 @@ class AlertIndicatorHelperTestCase(unittest.TestCase):
         self.assertEqual(result.data_timestamp, pd.Timestamp("2026-05-18").to_pydatetime())
 
 
+class _DeliveryTestAlertService(AlertService):
+    async def _evaluate_rule(self, rule, monitor, daily_cache=None):
+        # Most worker tests isolate notification, history and cooldown handling.
+        # Use simulated conditions so those tests provide a crossing on demand.
+        if daily_cache is not None:
+            daily_cache.pop(PRICE_CROSS_SAMPLES, None)
+        return await super()._evaluate_rule(rule, monitor, daily_cache=daily_cache)
+
+
 class AlertWorkerTestCase(unittest.TestCase):
     def setUp(self) -> None:
         self.temp_dir = tempfile.TemporaryDirectory()
@@ -243,7 +301,7 @@ class AlertWorkerTestCase(unittest.TestCase):
         os.environ["DATABASE_PATH"] = str(self.db_path)
         Config.reset_instance()
         DatabaseManager.reset_instance()
-        self.service = AlertService()
+        self.service = _DeliveryTestAlertService()
 
     def tearDown(self) -> None:
         DatabaseManager.reset_instance()
@@ -704,10 +762,10 @@ class AlertWorkerTestCase(unittest.TestCase):
         self.assertIn("No realtime quote", triggers[0]["diagnostics"])
         notifier.send_with_results.assert_not_called()
 
-    def test_price_cross_numeric_yyyymmdd_quote_date_writes_correct_timestamp(self) -> None:
+    def test_price_cross_numeric_yyyymmdd_quote_date_is_not_a_realtime_timestamp(self) -> None:
         rule = self._create_rule(target="600519")
         notifier = self._notifier()
-        worker = AlertWorker(config_provider=lambda: self._config(), service=self.service, notifier=notifier)
+        worker = AlertWorker(config_provider=lambda: self._config(), service=AlertService(), notifier=notifier)
 
         with patch(
             "src.agent.events.EventMonitor._get_realtime_quote",
@@ -715,31 +773,36 @@ class AlertWorkerTestCase(unittest.TestCase):
         ):
             stats = worker.run_once()
 
-        self.assertEqual(stats["triggered"], 1)
-        triggers = self._triggers(rule_id=rule["id"], status="triggered")
+        self.assertEqual(stats["triggered"], 0)
+        triggers = self._triggers(rule_id=rule["id"], status="skipped")
         self.assertEqual(len(triggers), 1)
-        self.assertEqual(triggers[0]["data_timestamp"], "2026-05-17T00:00:00")
+        self.assertIsNone(triggers[0]["data_timestamp"])
 
     def test_price_cross_space_separated_quote_time_writes_timestamp(self) -> None:
         rule = self._create_rule(target="600519")
         notifier = self._notifier()
-        worker = AlertWorker(config_provider=lambda: self._config(), service=self.service, notifier=notifier)
+        worker = AlertWorker(config_provider=lambda: self._config(), service=AlertService(), notifier=notifier)
+        quote_time = datetime.now(ZoneInfo("Asia/Shanghai")).replace(microsecond=0)
 
         with patch(
             "src.agent.events.EventMonitor._get_realtime_quote",
-            new=AsyncMock(return_value=SimpleNamespace(price=1810.0, quote_time="2026-05-17 15:00:00")),
+            new=AsyncMock(side_effect=[
+                SimpleNamespace(price=1790.0, quote_time=(quote_time - timedelta(seconds=1)).strftime("%F %T")),
+                SimpleNamespace(price=1810.0, quote_time=quote_time.strftime("%F %T")),
+            ]),
         ):
+            worker.run_once()
             stats = worker.run_once()
 
         self.assertEqual(stats["triggered"], 1)
         triggers = self._triggers(rule_id=rule["id"], status="triggered")
         self.assertEqual(len(triggers), 1)
-        self.assertEqual(triggers[0]["data_timestamp"], "2026-05-17T15:00:00")
+        self.assertEqual(triggers[0]["data_timestamp"], quote_time.astimezone(timezone.utc).isoformat())
 
     def test_ambiguous_numeric_quote_timestamp_is_not_written_as_epoch(self) -> None:
         rule = self._create_rule(target="600519")
         notifier = self._notifier()
-        worker = AlertWorker(config_provider=lambda: self._config(), service=self.service, notifier=notifier)
+        worker = AlertWorker(config_provider=lambda: self._config(), service=AlertService(), notifier=notifier)
 
         with patch(
             "src.agent.events.EventMonitor._get_realtime_quote",
@@ -747,10 +810,31 @@ class AlertWorkerTestCase(unittest.TestCase):
         ):
             stats = worker.run_once()
 
-        self.assertEqual(stats["triggered"], 1)
-        triggers = self._triggers(rule_id=rule["id"], status="triggered")
+        self.assertEqual(stats["triggered"], 0)
+        triggers = self._triggers(rule_id=rule["id"], status="skipped")
         self.assertEqual(len(triggers), 1)
         self.assertIsNone(triggers[0]["data_timestamp"])
+
+    def test_price_cross_requires_two_fresh_distinct_quotes_and_does_not_repeat(self) -> None:
+        rule = self._create_rule(target="AAPL", cooldown_policy={"cooldown_seconds": 0})
+        notifier = self._notifier()
+        worker = AlertWorker(config_provider=lambda: self._config(), service=AlertService(), notifier=notifier)
+        now = datetime.now(timezone.utc)
+        quotes = [
+            SimpleNamespace(price=1810.0, provider_timestamp=(now - timedelta(days=1)).isoformat(), is_stale=True),
+            SimpleNamespace(price=1790.0, provider_timestamp=(now - timedelta(milliseconds=10)).isoformat()),
+            SimpleNamespace(price=1810.0, provider_timestamp=now.isoformat()),
+            SimpleNamespace(price=1810.0, provider_timestamp=now.isoformat()),
+            SimpleNamespace(price=1820.0, provider_timestamp=(now + timedelta(milliseconds=10)).isoformat()),
+        ]
+        with patch("src.agent.events.EventMonitor._get_realtime_quote", new=AsyncMock(side_effect=quotes)):
+            cycles = [worker.run_once() for _ in quotes]
+
+        self.assertEqual([cycle["triggered"] for cycle in cycles], [0, 0, 1, 0, 0])
+        self.assertEqual(cycles[0]["skipped"], 1)
+        triggers = self._triggers(rule_id=rule["id"], status="triggered")
+        self.assertEqual([trigger["data_timestamp"] for trigger in triggers], [now.isoformat()])
+        notifier.send_with_results.assert_called_once()
 
     def test_service_test_rule_exception_uses_same_sanitized_reason_and_message(self) -> None:
         rule = self._create_rule(target="600519")
@@ -823,12 +907,7 @@ class AlertWorkerTestCase(unittest.TestCase):
             parameters={"multiplier": 2.0},
         )
         manager = MagicMock()
-        daily = pd.DataFrame(
-            {
-                "date": [date(2026, 5, 13), date(2026, 5, 14), date(2026, 5, 15)],
-                "volume": [1000, 1000, 5000],
-            }
-        )
+        daily = _volume_history("cn", _CN_VOLUME_NOW.date()).iloc[::-1]
         manager.get_daily_data.return_value = (daily, "test_source")
         notifier = self._notifier()
 
@@ -837,7 +916,8 @@ class AlertWorkerTestCase(unittest.TestCase):
 
         worker = AlertWorker(config_provider=lambda: self._config(), service=self.service, notifier=notifier)
         with patch("data_provider.DataFetcherManager", return_value=manager), \
-             patch("src.services.alert_service.asyncio.to_thread", new=_run_inline):
+             patch("src.services.alert_service.asyncio.to_thread", new=_run_inline), \
+             patch("src.services.alert_indicators.get_market_now", return_value=_CN_VOLUME_NOW):
             stats = worker.run_once()
 
         self.assertEqual(stats["triggered"], 1)
@@ -847,7 +927,7 @@ class AlertWorkerTestCase(unittest.TestCase):
         self.assertEqual(len(triggers), 1)
         self.assertEqual(triggers[0]["target"], "000858")
         self.assertEqual(triggers[0]["observed_value"], 5000.0)
-        self.assertAlmostEqual(triggers[0]["threshold"], 4666.666666666667)
+        self.assertEqual(triggers[0]["threshold"], 2000.0)
         self.assertEqual(triggers[0]["data_source"], "daily_data")
         self.assertEqual(triggers[0]["data_timestamp"], "2026-05-15T00:00:00")
         notifier.send_with_results.assert_called_once()
@@ -862,10 +942,7 @@ class AlertWorkerTestCase(unittest.TestCase):
         )
         manager = MagicMock()
         manager.get_daily_data.return_value = (
-            pd.DataFrame({
-                "date": [date(2026, 5, 13), date(2026, 5, 14), date(2026, 5, 15)],
-                "volume": [1000, 1000, 5000],
-            }),
+            _volume_history("cn", _CN_VOLUME_NOW.date()),
             "unit-test",
         )
         notifier = self._notifier()
@@ -875,7 +952,8 @@ class AlertWorkerTestCase(unittest.TestCase):
 
         worker = AlertWorker(config_provider=lambda: self._config(), service=self.service, notifier=notifier)
         with patch("data_provider.DataFetcherManager", return_value=manager), \
-             patch("src.services.alert_service.asyncio.to_thread", new=_run_inline):
+             patch("src.services.alert_service.asyncio.to_thread", new=_run_inline), \
+             patch("src.services.alert_indicators.get_market_now", return_value=_CN_VOLUME_NOW):
             first = worker.run_once()
             second = worker.run_once()
 
@@ -892,6 +970,35 @@ class AlertWorkerTestCase(unittest.TestCase):
         self.assertEqual(len(cooldown_attempts), 1)
         self.assertEqual(cooldown_attempts[0]["trigger_id"], triggers[0]["id"])
         notifier.send_with_results.assert_called_once()
+
+    def test_legacy_monitor_and_service_respect_nyse_early_close_with_out_of_order_data(self) -> None:
+        closed = datetime(2026, 11, 27, 13, tzinfo=ZoneInfo("America/New_York"))
+        rule = self._create_rule(target="AAPL", alert_type="volume_spike", parameters={"multiplier": 2.0})
+        daily = _volume_history("us", closed.date())
+        daily["date"] = [f"{day.date()}T00:00:00{'-04:00' if day.month == 10 else '-05:00'}" for day in daily["date"]]
+        daily.loc[24] = ["2026-11-30T00:00:00-05:00", 500_000.0]
+        manager = MagicMock()
+        manager.get_daily_data.return_value = (daily.iloc[::-1], "fake-provider")
+        monitor = EventMonitor()
+        monitor.add_alert(VolumeAlert(stock_code="AAPL", multiplier=2.0))
+
+        with patch("data_provider.DataFetcherManager", return_value=manager), \
+             patch("src.services.alert_indicators.get_market_now", return_value=closed - timedelta(seconds=1)):
+            before = self.service.test_rule(rule["id"])
+            before_legacy = asyncio.run(monitor.check_all())
+        self.assertFalse(before["triggered"])
+        self.assertEqual(before["data_timestamp"], "2026-11-25T00:00:00")
+        self.assertEqual(before_legacy, [])
+
+        with patch("data_provider.DataFetcherManager", return_value=manager), \
+             patch("src.services.alert_indicators.get_market_now", return_value=closed):
+            after = self.service.test_rule(rule["id"])
+            legacy, = asyncio.run(monitor.check_all())
+        self.assertTrue(after["triggered"])
+        self.assertEqual(after["data_timestamp"], "2026-11-27T00:00:00")
+        self.assertEqual(legacy.current_value, after["observed_value"])
+        self.assertIn("(5.0x avg)", after["message"])
+        self.assertIn("(5.0x avg)", legacy.message)
 
     def test_technical_indicator_rules_share_run_once_daily_cache(self) -> None:
         self._create_rule(

@@ -11,7 +11,7 @@
 
 import logging
 from datetime import date
-from typing import Optional, List, Dict, Any
+from typing import Optional, List, Dict, Any, Sequence
 
 import pandas as pd
 from sqlalchemy import and_, desc, select
@@ -158,6 +158,16 @@ class StockRepository:
                 .limit(1)
             ).scalar_one_or_none()
             return row
+
+    def get_daily_on_dates(self, *, code: str, dates: Sequence[date]) -> Dict[date, StockDaily]:
+        """Fetch the requested sessions together so stray bars do not replace a close."""
+        if not dates:
+            return {}
+        with self.db.get_session() as session:
+            rows = session.scalars(
+                select(StockDaily).where(StockDaily.code == code, StockDaily.date.in_(dates)),
+            ).all()
+            return {row.date: row for row in rows}
 
     def get_forward_bars(self, *, code: str, analysis_date: date, eval_window_days: int) -> List[StockDaily]:
         """Return forward daily bars after analysis_date, up to eval_window_days."""

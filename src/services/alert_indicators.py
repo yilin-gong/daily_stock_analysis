@@ -4,11 +4,14 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from datetime import datetime, time
+from datetime import datetime, time, timedelta
 from math import isfinite
+from statistics import mean
 from typing import Any, Dict, Optional
 
 import pandas as pd
+
+from src.core.trading_calendar import get_market_for_stock, get_market_now, get_trading_dates, get_trading_session_close
 
 
 TECHNICAL_ALERT_TYPES = frozenset({
@@ -22,6 +25,8 @@ TECHNICAL_ALERT_TYPES = frozenset({
 ABOVE_BELOW_DIRECTIONS = frozenset({"above", "below"})
 CROSS_DIRECTIONS = frozenset({"bullish_cross", "bearish_cross"})
 MAX_REQUESTED_DAYS = 365
+VOLUME_SPIKE_LOOKBACK_SESSIONS = 20
+VOLUME_SPIKE_REQUESTED_DAYS = 30
 
 
 @dataclass
@@ -39,6 +44,84 @@ class IndicatorEvaluation:
     threshold: Optional[float]
     message: str
     data_timestamp: Optional[datetime] = None
+
+
+def evaluate_volume_spike(
+    stock_code: str, multiplier: float, df: Any, *, now: Optional[datetime] = None,
+) -> IndicatorEvaluation:
+    """Compare the latest completed session with its exact preceding 20 sessions."""
+    if not isinstance(df, pd.DataFrame) or df.empty:
+        return IndicatorEvaluation("degraded", None, None, "No daily volume data available")
+    column = _find_column(df, "volume")
+    if column is None:
+        return IndicatorEvaluation("degraded", None, None, "Daily data missing volume column")
+    from data_provider.base import normalize_stock_code
+
+    market = get_market_for_stock(normalize_stock_code(stock_code))
+    if market is None:
+        return IndicatorEvaluation("degraded", None, None, "Trading calendar is not available")
+    market_now = get_market_now(market, current_time=now)
+    today = market_now.date()
+    sessions = get_trading_dates(market, today - timedelta(days=VOLUME_SPIKE_REQUESTED_DAYS * 2), today)
+    if sessions is None or sessions.empty:
+        return IndicatorEvaluation("degraded", None, None, "Trading calendar is not available")
+    if sessions[-1].date() == today:
+        close = get_trading_session_close(market, today)
+        if close is None:
+            return IndicatorEvaluation("degraded", None, None, "Trading session close is not available")
+        if market_now < close:
+            sessions = sessions[:-1]
+
+    required = VOLUME_SPIKE_LOOKBACK_SESSIONS + 1
+    if len(sessions) < required:
+        return IndicatorEvaluation("degraded", None, None, "Not enough completed trading sessions")
+    window = tuple(stamp.date() for stamp in sessions[-required:])
+    expected = set(window)
+    volumes = {}
+    for day, raw_volume in zip(_date_series(df).dt.date, df[column], strict=True):
+        if day not in expected:
+            continue
+        value = _nonnegative_volume(raw_volume)
+        # Repeated identical rows still represent one session. Conflicting
+        # rows cannot be resolved by preferring whichever the provider sent last.
+        if volumes.setdefault(day, value) != value:
+            volumes[day] = None
+
+    latest = volumes.get(window[-1])
+    if latest is None:
+        return IndicatorEvaluation("degraded", None, None, "Latest completed session volume is not available")
+    timestamp = datetime.combine(window[-1], time.min)
+    prior = [volumes.get(day) for day in window[:-1]]
+    if any(value is None for value in prior):
+        return IndicatorEvaluation(
+            "degraded", latest, None,
+            f"Volume history is incomplete for the prior {VOLUME_SPIKE_LOOKBACK_SESSIONS} sessions", timestamp,
+        )
+    average = mean(prior)
+    if average <= 0:
+        return IndicatorEvaluation("degraded", latest, None, "Average volume is not available", timestamp)
+    threshold = average * multiplier
+    ratio = latest / average
+    if not all(isfinite(value) for value in (threshold, ratio)) or threshold <= 0:
+        return IndicatorEvaluation("degraded", latest, None, "Volume threshold or ratio is not available", timestamp)
+    if latest > threshold:
+        return IndicatorEvaluation(
+            "triggered", latest, threshold, f"{stock_code} volume spike: {latest:,.0f} ({ratio:.1f}x avg)", timestamp,
+        )
+    return IndicatorEvaluation(
+        "not_triggered", latest, threshold,
+        f"{stock_code} volume ratio {ratio:.1f}x did not exceed {multiplier}x", timestamp,
+    )
+
+
+def _nonnegative_volume(value: Any) -> Optional[float]:
+    if pd.api.types.is_bool(value):
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return number if isfinite(number) and number >= 0 else None
 
 
 def normalize_indicator_parameters(alert_type: str, parameters: Dict[str, Any]) -> Dict[str, Any]:
@@ -478,27 +561,36 @@ def _find_column(df: pd.DataFrame, canonical: str) -> Optional[Any]:
 def _date_series(df: pd.DataFrame) -> pd.Series:
     date_column = _find_column(df, "date")
     if date_column is not None:
-        return pd.to_datetime(df[date_column], errors="coerce")
-    index = df.index
-    if isinstance(index, pd.DatetimeIndex):
-        return pd.Series(index.to_pydatetime(), index=df.index)
-    return pd.Series([pd.NaT] * len(df), index=df.index)
+        values = df[date_column]
+    elif isinstance(df.index, pd.DatetimeIndex):
+        values = pd.Series(df.index, index=df.index)
+    else:
+        return pd.Series(pd.NaT, index=df.index, dtype="datetime64[ns]")
+    if isinstance(values.dtype, pd.DatetimeTZDtype):
+        return values.dt.tz_localize(None)
+    if pd.api.types.is_datetime64_any_dtype(values.dtype):
+        return values
+    # Candle labels retain their wall date. A vectorized parse of mixed
+    # offsets or mixed date formats can silently discard valid rows in pandas.
+    return pd.to_datetime(values.map(_naive_candle_timestamp), errors="coerce")
+
+
+def _naive_candle_timestamp(value: Any) -> pd.Timestamp:
+    try:
+        stamp = pd.Timestamp(value)
+    except (TypeError, ValueError, OverflowError):
+        return pd.NaT
+    return stamp.tz_localize(None) if stamp.tzinfo is not None else stamp
 
 
 def _drop_partial_today(df: pd.DataFrame, *, now: Optional[datetime] = None) -> pd.DataFrame:
     current = now or datetime.now()
-    if current.time() >= time(16, 0):
+    if df.empty or current.time() >= time(16, 0):
         return df
-    try:
-        parsed = pd.to_datetime(df["date"].iloc[-1], errors="coerce")
-    except (KeyError, IndexError, TypeError, ValueError, OverflowError):
-        return df.iloc[:-1].copy()
-    if pd.isna(parsed):
-        return df.iloc[:-1].copy()
-    last_date = parsed.date()
-    if last_date == current.date():
-        return df.iloc[:-1].copy()
-    return df
+    if pd.isna(df["date"].iloc[-1]):
+        df = df.iloc[:-1]
+    dates = df["date"]
+    return df.loc[dates.isna() | (dates.dt.date != current.date())].copy()
 
 
 def _latest_timestamp(df: pd.DataFrame) -> Optional[datetime]:

@@ -154,11 +154,13 @@ def test_smoke_timeout_overrides_config_timeout_for_local_cli() -> None:
     )
 
     with patch("src.llm.local_cli_backend.shutil.which", return_value="/usr/bin/codex"), \
-         patch("src.llm.local_cli_backend.os.access", return_value=True):
+         patch("src.llm.local_cli_backend.os.access", return_value=True), \
+         patch("src.services.generation_backend_status_service.persist_llm_usage") as persist:
         payload = service.smoke_test(backend_id="codex_cli", mode="json", timeout_seconds=1)
 
     assert payload["success"] is True
     assert _CapturingAnalyzer.configs[-1].generation_backend_timeout_seconds == 1
+    persist.assert_called_once_with(None, "codex_cli", call_type="backend_smoke", attempt_kind="initial", backend="codex_cli")
 
 
 def test_litellm_smoke_timeout_reaches_final_completion_dispatch() -> None:

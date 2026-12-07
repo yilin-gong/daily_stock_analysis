@@ -1,0 +1,810 @@
+"""Attach original publisher coverage to a verified U.S. sector close."""
+
+from __future__ import annotations
+
+import json
+import logging
+import math
+import re
+import sqlite3
+from contextlib import closing
+from dataclasses import dataclass
+from datetime import date, datetime, timedelta, timezone
+from email.utils import parsedate_to_datetime
+from html import unescape
+from pathlib import Path
+from threading import Condition, Event, Lock, Thread
+from time import monotonic
+from urllib.parse import urljoin, urlsplit
+from zoneinfo import ZoneInfo
+
+import requests
+from lxml import etree, html
+from requests.utils import get_environ_proxies
+from sqlalchemy import select
+
+from src.core.trading_calendar import get_next_trading_date, get_trading_session_close
+from src.services.intelligence_service import IntelligenceService, IntelligenceServiceError
+from src.services.news_article_metadata import _page_article, _schema_articles
+from src.services.report_news_evidence import normalize_report_news_url, public_report_news_url
+from src.services.us_sector_snapshot import _SECTORS, _SSGA_URL, _close_price, _completed_window
+from src.storage import DatabaseManager, IntelligenceItem, IntelligenceSource
+
+logger = logging.getLogger(__name__)
+_EASTERN = ZoneInfo("America/New_York")
+_PUBLIC_FEEDS = {
+    "https://www.ft.com/us-equities?format=rss": ("Financial Times", "ft.com"),
+    "https://www.investors.com/feed/": ("Investor's Business Daily", "investors.com"),
+    "https://www.benzinga.com/feed": ("Benzinga", "benzinga.com"),
+}
+_AP_HUB = "https://apnews.com/hub/financial-markets"
+_AP_MARKET_ARTICLE = re.compile(r"^/article/(?:stocks?-markets?|wall-street)[\w-]*-[0-9a-f]{32}$")
+_SAVED_FEEDS = {
+    **_PUBLIC_FEEDS,
+    "https://feeds.content.dowjones.io/public/rss/mw_topstories": ("MarketWatch", "marketwatch.com"),
+    "https://www.ft.com/markets?format=rss": ("Financial Times", "ft.com"),
+    "https://feeds.a.dj.com/rss/RSSMarketsMain.xml": ("The Wall Street Journal", "wsj.com"),
+}
+_VERIFIED_PUBLISHERS = {
+    "reuters.com": "Reuters", "apnews.com": "Associated Press", "cnbc.com": "CNBC",
+    "marketwatch.com": "MarketWatch", "ft.com": "Financial Times", "wsj.com": "The Wall Street Journal",
+    "barrons.com": "Barron's", "bloomberg.com": "Bloomberg", "investors.com": "Investor's Business Daily",
+    "benzinga.com": "Benzinga", "finance.yahoo.com": "Yahoo Finance",
+}
+_SECTOR_TERMS = {
+    "communication_services": ("XLC|communication services (?:stocks|shares|sector)", "telecom(?:s|munications)? (?:stocks|shares|sector)"),
+    "consumer_discretionary": ("XLY|consumer discretionary (?:stocks|shares|sector)", "retail(?:er)?s? (?:stocks|shares|sector)|automaker stocks"),
+    "consumer_staples": ("XLP|consumer staples (?:stocks|shares|sector)", "(?:food|beverage|household products) stocks"),
+    "energy": ("XLE|energy (?:stocks|sector)|(?:U\\.?S\\.? )energy shares", "oil(?: and gas)? (?:stocks|shares|producers)|crude oil (?:price|prices|futures)"),
+    "financials": ("XLF|financial (?:stocks|shares|sector)", "(?:bank|banking|insurance) (?:stocks|shares|sector)"),
+    "health_care": ("XLV|health ?care (?:stocks|shares|sector)", "(?:biotech|pharma|drugmaker) (?:stocks|shares|sector)"),
+    "industrials": ("XLI|industrial(?:s)? (?:stocks|shares|sector)", "(?:defense|aerospace|transportation) (?:stocks|shares|sector)"),
+    "information_technology": ("XLK|(?:information technology|technology|tech) (?:stocks|shares|sector)", "Big Tech|(?:chip|chipmaker|semiconductor|software|AI) (?:stocks|shares|sector)|tech sell[- ]off|stocks tied to the artificial intelligence industry"),
+    "materials": ("XLB|materials (?:stocks|shares|sector)", "(?:metal|mining|steel|chemical) (?:stocks|shares|sector)"),
+    "real_estate": ("XLRE|real estate (?:stocks|shares|sector)", "REITs|(?:property|real estate investment trust) (?:stocks|shares|sector)"),
+    "utilities": ("XLU|utilit(?:y|ies) (?:stocks|shares|sector)", "(?:electric|power|water) utilit(?:y|ies)"),
+}
+_SECTOR_CONTEXT = {
+    sector: re.compile(rf"\b(?:{terms}|{related})\b", re.IGNORECASE)
+    for sector, (terms, related) in _SECTOR_TERMS.items()
+}
+_UP = r"(?:rise|rises|rose|gain|gains|gained|rally|rallies|rallied|climb|climbs|climbed|jump|jumps|jumped|surge|surges|surged|advance|advances|advanced)"
+_DOWN = r"(?:fall|falls|fell|drop|drops|dropped|slip|slips|slipped|slide|slides|slid|sink|sinks|sank|decline|declines|declined|plunge|plunges|plunged)"
+_CATALYST = (
+    r"(?:because (?:of )?|due to |driven by |buoyed by |lifted by |weighed down by |as a result of "
+    r"|on (?!\d|(?:Monday|Tuesday|Wednesday|Thursday|Friday|Wall Street)\b)"
+    r"(?=[^.!?]*\b(?:earnings|results|guidance|rates|yields|inflation|data|reports?|demand|supply|tariffs?|policy|forecast|prices)\b))"
+)
+_MARKET_SUBJECT_PREFIX = r"(?:(?:U\.?S\.?|the)\s+)*(?:S&P 500(?:'s|’s)\s+)?"
+_ATTRIBUTION = {
+    sector: {
+        direction: re.compile(
+            rf"^{_MARKET_SUBJECT_PREFIX}(?:{terms})(?:\s+ETF)?\s+{move}\b"
+            rf"(?:\s+\d+(?:\.\d+)?%)?\s+{_CATALYST}\S",
+            re.IGNORECASE,
+        )
+        for direction, move in ((1, _UP), (-1, _DOWN))
+    }
+    for sector, (terms, _) in _SECTOR_TERMS.items()
+}
+_SESSION_MOVEMENT = {
+    sector: re.compile(rf"^{_MARKET_SUBJECT_PREFIX}(?:{terms})(?:\s+ETF)?\s+(?:{_UP}|{_DOWN})\b", re.IGNORECASE)
+    for sector, (terms, _) in _SECTOR_TERMS.items()
+}
+_EXTENDED_SESSION = re.compile(r"\b(?:after[- ]hours|extended trading|premarket trading|stock futures|next session|tomorrow)\b", re.IGNORECASE)
+_RELATED_MOVE = re.compile(rf"\b(?:{_UP}|{_DOWN}|drops?|losses|sell[- ]off)\b", re.IGNORECASE)
+
+_CACHE_INTERVAL = 30 * 60
+_FEED_TIMEOUT = 2.5
+_FEED_MAX_BYTES = 600 * 1024
+_NATIVE_PENDING_SECONDS = 70
+_CODEX_LIMIT = 4
+_cache_lock = Lock()
+_native_complete = Condition(_cache_lock)
+_refresh_done = Event()
+_refresh_done.set()
+_last_started: float | None = None
+_feeds_available = False
+_native_checks: dict[str, float] = {}
+_native_active: set[str] = set()
+
+
+@dataclass(frozen=True)
+class _Article:
+    title: str
+    url: str
+    publisher: str
+    published_at: datetime
+    summary: str
+    updated_at: datetime | None = None
+
+
+_feed_articles: tuple[_Article, ...] = ()
+
+
+def _utc_now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _clean(value: object, limit: int) -> str:
+    return " ".join(re.sub(r"<[^>]+>", " ", unescape(value)).split())[:limit] if isinstance(value, str) else ""
+
+
+def _original_article(title, link, stamp, summary, publisher: str, domain: str) -> _Article | None:
+    url = public_report_news_url(link)
+    parsed = urlsplit(url)
+    host = (parsed.hostname or "").lower()
+    title = _clean(title, 240)
+    if (
+        not title or not isinstance(stamp, datetime) or stamp.utcoffset() is None
+        or host not in {domain, f"www.{domain}"} or parsed.scheme != "https" or parsed.path in {"", "/"}
+    ):
+        return None
+    return _Article(title, url, publisher, stamp, _clean(summary, 2200))
+
+
+def _parse_publisher_rss(content: bytes, publisher: str, domain: str) -> tuple[_Article, ...]:
+    root = etree.fromstring(content, parser=etree.XMLParser(no_network=True, resolve_entities=False))
+    if root.tag != "rss" or root.find("channel") is None:
+        raise ValueError("Expected publisher RSS")
+    articles = []
+    for item in root.findall("./channel/item")[:50]:
+        try:
+            stamp = parsedate_to_datetime(item.findtext("pubDate") or "")
+        except (ValueError, TypeError):
+            continue
+        article = _original_article(item.findtext("title"), item.findtext("link"), stamp, item.findtext("description"), publisher, domain)
+        if article:
+            articles.append(article)
+    return tuple(articles)
+
+
+def _read_publisher_page(url: str, *, accept: str, max_bytes: int) -> bytes:
+    deadline = monotonic() + 2 * _FEED_TIMEOUT
+    with requests.Session() as session:
+        session.trust_env = False
+        with IntelligenceService._get_with_validated_dns(
+            url, session=session, timeout=_FEED_TIMEOUT, stream=True, allow_redirects=False,
+            headers={"User-Agent": "daily-stock-analysis-intel/1.0", "Accept": accept},
+            proxies=get_environ_proxies(url),
+        ) as response:
+            if response.status_code != 200:
+                raise ValueError("Publisher RSS request failed")
+            content = bytearray()
+            for chunk in response.iter_content(chunk_size=8192):
+                content.extend(chunk)
+                if len(content) > max_bytes or monotonic() >= deadline:
+                    raise ValueError("Publisher RSS budget exceeded")
+    return bytes(content)
+
+
+def _fetch_publisher_feed(url: str, publisher: str, domain: str) -> tuple[_Article, ...]:
+    content = _read_publisher_page(url, accept="application/rss+xml, application/xml, text/xml", max_bytes=_FEED_MAX_BYTES)
+    return _parse_publisher_rss(content, publisher, domain)
+
+
+def _ap_market_article_link(content: bytes) -> str:
+    document = html.fromstring(content)
+    for value in document.xpath("//a/@href"):
+        href = public_report_news_url(urljoin(_AP_HUB, value))
+        parsed = urlsplit(href)
+        if parsed.scheme == "https" and parsed.hostname == "apnews.com" and _AP_MARKET_ARTICLE.fullmatch(parsed.path):
+            return f"https://apnews.com{parsed.path}"
+    return ""
+
+
+def _parse_ap_market_article(content: bytes, url: str) -> _Article | None:
+    document = html.fromstring(content)
+    nodes = []
+    for script in document.xpath('//script[@type="application/ld+json"]')[:20]:
+        try:
+            nodes.extend(_schema_articles(json.loads(script.text or "")))
+        except (ValueError, RecursionError):
+            continue
+    article = _page_article(nodes, url)
+    try:
+        stamp = datetime.fromisoformat(article.get("datePublished") or "")
+        updated = datetime.fromisoformat(article.get("dateModified") or article.get("datePublished") or "")
+    except (TypeError, ValueError):
+        return None
+    if stamp.utcoffset() is None or updated.utcoffset() is None or updated < stamp:
+        return None
+    paragraphs = document.xpath('//*[contains(concat(" ", normalize-space(@class), " "), " RichTextStoryBody ")]//p')
+    text = " ".join(_clean(node.text_content(), 450) for node in paragraphs[:15])
+    base = _original_article(article.get("headline"), url, stamp, text or article.get("description"), "Associated Press", "apnews.com")
+    return _Article(base.title, base.url, base.publisher, base.published_at, base.summary, updated) if base else None
+
+
+def _fetch_ap_market_recap() -> _Article | None:
+    hub = _read_publisher_page(_AP_HUB, accept="text/html", max_bytes=1600 * 1024)
+    link = _ap_market_article_link(hub)
+    if not link:
+        return None
+    page = _read_publisher_page(link, accept="text/html", max_bytes=1600 * 1024)
+    return _parse_ap_market_article(page, link)
+
+
+def _refresh_public_feeds() -> None:
+    global _feed_articles, _feeds_available
+    articles = []
+    succeeded = False
+    try:
+        for url, (publisher, domain) in _PUBLIC_FEEDS.items():
+            try:
+                articles.extend(_fetch_publisher_feed(url, publisher, domain))
+                succeeded = True
+            except (ValueError, OSError, etree.LxmlError, requests.RequestException, IntelligenceServiceError) as exc:
+                logger.info("U.S. sector RSS unavailable for %s (%s)", publisher, type(exc).__name__)
+        try:
+            recap = _fetch_ap_market_recap()
+            if recap:
+                articles.append(recap)
+                succeeded = True
+        except (ValueError, OSError, etree.LxmlError, requests.RequestException, IntelligenceServiceError) as exc:
+            logger.info("U.S. market recap unavailable from Associated Press (%s)", type(exc).__name__)
+    finally:
+        with _cache_lock:
+            if succeeded:
+                # Keep recent articles that rolled off a publisher's small RSS page.
+                cutoff = _utc_now() - timedelta(days=8)
+                unique = {normalize_report_news_url(article.url): article for article in (*_feed_articles, *articles)
+                          if article.published_at >= cutoff}
+                _feed_articles = tuple(sorted(unique.values(), key=lambda item: item.published_at, reverse=True)[:200])
+            _feeds_available = succeeded
+            _refresh_done.set()
+
+
+def schedule_us_sector_news_refresh(snapshot: dict | None = None) -> None:
+    """Coalesce free feed refreshes and optionally schedule one native session lookup."""
+    global _last_started
+    day = snapshot.get("as_of_date") if snapshot and snapshot.get("market") == "us" else None
+    eligible = day and isinstance(day, str) and _native_sector_query(snapshot, day)
+    with _cache_lock:
+        started = monotonic()
+        if _refresh_done.is_set() and (_last_started is None or started - _last_started >= _CACHE_INTERVAL):
+            _last_started = started
+            _refresh_done.clear()
+            try:
+                Thread(target=_refresh_public_feeds, name="us-sector-rss", daemon=True).start()
+            except RuntimeError:
+                _refresh_done.set()
+        if eligible and day not in _native_active:
+            if day in _native_checks and started - _native_checks[day] < _CACHE_INTERVAL:
+                return
+            _native_checks.clear()
+            _native_checks[day] = started
+            _native_active.add(day)
+            try:
+                Thread(target=_refresh_native_coverage, args=(snapshot, day), name="us-sector-codex", daemon=True).start()
+            except RuntimeError:
+                _native_active.discard(day)
+
+
+def prefetch_us_sector_news(wait_seconds: float = 4.0) -> None:
+    """Allow a scheduled report a short wait; the homepage only schedules refresh."""
+    schedule_us_sector_news_refresh()
+    _refresh_done.wait(timeout=max(0.0, min(wait_seconds, 4.0)))
+
+
+def wait_for_us_sector_news(snapshot: dict, wait_seconds: float) -> None:
+    """Give a scheduled report a bounded chance to include the already-running work."""
+    delay = max(0.0, min(wait_seconds, 40.0))
+    deadline = monotonic() + delay
+    _refresh_done.wait(timeout=delay)
+    day = snapshot.get("as_of_date")
+    with _native_complete:
+        _native_complete.wait_for(lambda: day not in _native_active, timeout=max(0.0, deadline - monotonic()))
+    # The durable receipt can belong to another worker process.
+    while isinstance(day, str) and monotonic() < deadline and _read_native_day(day)[0] == "pending":
+        with _native_complete:
+            _native_complete.wait(timeout=max(0.0, min(0.5, deadline - monotonic())))
+
+
+def _load_saved_news(db_manager: DatabaseManager | None, since: datetime, through: datetime) -> tuple[_Article, ...]:
+    db = db_manager if db_manager is not None else DatabaseManager.get_instance()
+    with db.get_session() as session:
+        rows = session.execute(
+            select(IntelligenceItem.title, IntelligenceItem.url, IntelligenceItem.published_at,
+                   IntelligenceItem.summary, IntelligenceSource.url)
+            .join(IntelligenceSource, IntelligenceItem.source_id == IntelligenceSource.id)
+            .where(IntelligenceSource.enabled.is_(True), IntelligenceSource.url.in_(_SAVED_FEEDS),
+                   IntelligenceItem.source_type == "rss", IntelligenceItem.market.in_(("us", "global")),
+                   IntelligenceItem.published_at > since.astimezone(timezone.utc).replace(tzinfo=None),
+                   IntelligenceItem.published_at <= through.astimezone(timezone.utc).replace(tzinfo=None))
+            .order_by(IntelligenceItem.published_at.desc()).limit(100)
+        ).all()
+    articles = []
+    for title, url, stamp, summary, feed_url in rows:
+        # These fixed publisher RSS feeds use timezone-qualified pubDate. The
+        # intelligence store normalizes those source times to naive UTC.
+        article = _original_article(title, url, stamp.replace(tzinfo=timezone.utc), summary, *_SAVED_FEEDS[feed_url])
+        if article:
+            articles.append(article)
+    return tuple(articles)
+
+
+def _article_evidence(article: _Article, sector: str, change: float, close: datetime) -> tuple[str, str | None] | None:
+    matches = _SECTOR_CONTEXT.get(sector)
+    if matches is None:
+        return None
+    context = None
+    passages = [article.title, *re.split(r"(?<=[.!?])\s+(?=[A-Z0-9])", article.summary)]
+    for index, text in enumerate(passages):
+        if not matches.search(text) or (index and re.match(r"^The post .+ appeared first on\b", text, re.IGNORECASE)):
+            continue
+        excerpt = text[:260] if index else None
+        extended_session = _EXTENDED_SESSION.search(article.title) or _EXTENDED_SESSION.search(text)
+        if change and not extended_session and _ATTRIBUTION[sector][1 if change > 0 else -1].search(text):
+            return "reported_explanation", excerpt
+        # Only closing recaps that describe a sector move can follow the close.
+        same_session_move = _SESSION_MOVEMENT[sector].search(text) or (
+            article.publisher == "Associated Press" and article.updated_at and _RELATED_MOVE.search(text)
+        )
+        if (context is None or (context[1] is None and excerpt)) and (
+            (article.updated_at or article.published_at) <= close or (not extended_session and same_session_move)
+        ):
+            context = "context", excerpt
+    return context
+
+
+def _verified_market_news(report_news: list[dict] | None) -> tuple[_Article, ...]:
+    """Reuse native results after their original publisher metadata was verified."""
+    articles = []
+    for item in (report_news or [])[:12]:
+        if not isinstance(item, dict) or item.get("source_metadata_verified") is not True:
+            continue
+        url = public_report_news_url(item.get("url"))
+        domain = (urlsplit(url).hostname or "").lower().removeprefix("www.")
+        publisher = _VERIFIED_PUBLISHERS.get(domain)
+        if not publisher:
+            continue
+        try:
+            stamp = datetime.fromisoformat(item.get("published_date") or "")
+        except (ValueError, TypeError):
+            continue
+        article = _original_article(item.get("title"), url, stamp, item.get("snippet"), publisher, domain)
+        if article:
+            articles.append(article)
+    return tuple(articles)
+
+
+def _priced_change(row: dict, session_date: str) -> float | None:
+    change = row.get("change_pct")
+    if row.get("status") != "available" or row.get("as_of_date") != session_date:
+        return None
+    if isinstance(change, bool) or not isinstance(change, (int, float)) or not math.isfinite(change):
+        return None
+    return change
+
+
+def _native_cache_path() -> Path:
+    from src.config import get_config
+
+    db_path = Path(get_config().database_path)
+    return db_path.with_name(f"{db_path.name}.us-sector-news.sqlite3")
+
+
+def _read_native_day(day: str) -> tuple[str | None, list[dict]]:
+    try:
+        path = _native_cache_path().resolve()
+        if not path.is_file():
+            return None, []
+        with closing(sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True, timeout=0.05)) as db:
+            row = db.execute("SELECT status, started_at, articles FROM sector_search WHERE session_date = ?", (day,)).fetchone()
+        if row is not None:
+            status, started, body = row
+            if status == "pending" and _utc_now().timestamp() - started > _NATIVE_PENDING_SECONDS:
+                status = "failed"
+            articles = json.loads(body)
+            return status, articles if isinstance(articles, list) else []
+    except (OSError, ValueError, sqlite3.Error) as exc:
+        logger.debug("U.S. sector native cache read unavailable (%s)", type(exc).__name__)
+    return None, []
+
+
+def _claim_native_day(day: str) -> bool:
+    """Commit a single claim before calling the model, including on a later crash."""
+    path = _native_cache_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with closing(sqlite3.connect(path, timeout=1.0)) as db, db:
+        db.execute("CREATE TABLE IF NOT EXISTS sector_search (session_date TEXT PRIMARY KEY, "
+                   "status TEXT NOT NULL, started_at REAL NOT NULL, articles TEXT NOT NULL)")
+        return db.execute("INSERT OR IGNORE INTO sector_search VALUES (?, 'pending', ?, '[]')",
+                          (day, _utc_now().timestamp())).rowcount == 1
+
+
+def _store_native_day(day: str, status: str, articles: list[dict]) -> None:
+    with closing(sqlite3.connect(_native_cache_path(), timeout=1.0)) as db, db:
+        db.execute("UPDATE sector_search SET status = ?, articles = ? WHERE session_date = ?",
+                   (status, json.dumps(articles, ensure_ascii=False), day))
+
+
+def _get_native_provider():
+    from src.services.codex_web_search import CodexWebSearchProvider
+
+    return CodexWebSearchProvider()
+
+
+def _native_sector_query(snapshot: dict, day: str) -> str:
+    rows = [(value, row) for row in snapshot.get("sectors", []) if (value := _priced_change(row, day)) is not None]
+    sectors = "; ".join(f"{_clean(row.get('name'), 50)} ({_clean(row.get('symbol'), 10)}, {move:+.2f}%)"
+                        for move, row in sorted(rows, key=lambda item: abs(item[0]), reverse=True))
+    if not sectors:
+        return ""
+    return (f"U.S. stock market regular cash session on the Eastern trading date {day}. Find original dated closing "
+            f"market recaps and publisher reports explaining sector or related industry moves for: {sectors}. "
+            "Favor Reuters, AP, CNBC, Yahoo Finance original reporting, FT, WSJ, Bloomberg, or MarketWatch. "
+            "Prefer articles with an explicit sector or industry group, direction, and reported catalyst in the "
+            "publisher headline or description. Prefer multi-sector recaps and cover as many queried sectors as the evidence allows. "
+            "Open the originals. Skip predictions, futures, individual stock "
+            "reports without sector coverage, and later sessions.")
+
+
+def _refresh_native_coverage(snapshot: dict, day: str) -> None:
+    try:
+        close = get_trading_session_close("us", date.fromisoformat(day))
+        now = _utc_now()
+        if close is None or not timedelta(0) < now - close < timedelta(days=4) or _read_native_day(day)[0] is not None:
+            return
+        provider = _get_native_provider()
+        if not provider.is_available:
+            return
+        _refresh_done.wait(timeout=12)
+        enriched = add_us_sector_news(snapshot)
+        uncovered = [row for row in enriched["sectors"] if not any(
+            item["relationship"] == "reported_explanation" or (row.get("change_pct") == 0 and item["relationship"] == "context")
+            for item in row["news_evidence"]
+        )]
+        query = _native_sector_query({**snapshot, "sectors": uncovered}, day)
+        if not query:
+            return
+        if not _claim_native_day(day):
+            return
+        articles = []
+        state = "failed"
+        try:
+            response = provider.search(query, max_results=_CODEX_LIMIT, days=5, deadline=monotonic() + 28)
+            if response.success and response.provider == "codex_web":
+                for item in response.results[:_CODEX_LIMIT]:
+                    if item.publisher_published_at:
+                        articles.append({"title": item.title, "url": item.url, "published_date": item.publisher_published_at,
+                                         "snippet": item.snippet, "source_metadata_verified": True})
+                state = "complete"
+        finally:
+            _store_native_day(day, state, articles)
+    except Exception as exc:
+        logger.info("U.S. sector native web search unavailable (%s)", type(exc).__name__)
+    finally:
+        with _native_complete:
+            _native_active.discard(day)
+            _native_complete.notify_all()
+
+
+def add_us_sector_news(snapshot: dict, *, db_manager: DatabaseManager | None = None,
+                       report_news: list[dict] | None = None, review_time: datetime | None = None) -> dict:
+    """Enrich priced sectors from saved or already-fetched articles; never fetch on the request."""
+    if snapshot.get("market") != "us" or not snapshot.get("sectors"):
+        return snapshot
+    rows = [{**row, "news_status": "unavailable", "news_evidence": []} for row in snapshot["sectors"]]
+    snapshot = {**snapshot, "sectors": rows}
+    try:
+        day = date.fromisoformat(snapshot["as_of_date"])
+        previous_day = date.fromisoformat(snapshot["previous_session_date"])
+        close = get_trading_session_close("us", day)
+        since = get_trading_session_close("us", previous_day)
+    except (KeyError, TypeError, ValueError):
+        return snapshot
+    if since is None or close is None or since >= close:
+        return snapshot
+
+    # Allow a short window for newly filed closing recaps with explicit attribution.
+    through = min(close + timedelta(hours=4), _utc_now())
+    if review_time is not None and review_time.utcoffset() is not None:
+        through = min(through, review_time)
+    try:
+        saved = _load_saved_news(db_manager, since, through)
+    except Exception as exc:
+        logger.info("Saved U.S. sector news unavailable (%s)", type(exc).__name__)
+        saved = ()
+    native_state, cached_native = _read_native_day(day.isoformat())
+    native = _verified_market_news([*(report_news or []), *cached_native])
+    report_links = {normalize_report_news_url(url) for item in (report_news or [])[:12]
+                    if isinstance(item, dict) and (url := public_report_news_url(item.get("url")))}
+    with _cache_lock:
+        available = _feeds_available or bool(saved) or bool(native) or native_state == "complete"
+        pending = not _refresh_done.is_set() or day.isoformat() in _native_active or native_state == "pending"
+        articles = (*native, *saved, *_feed_articles)
+    unique = {normalize_report_news_url(article.url): article for article in articles
+              if since < article.published_at <= (article.updated_at or article.published_at) <= through}
+
+    for row in rows:
+        change = _priced_change(row, day.isoformat())
+        if change is None:
+            continue
+        evidence = []
+        for article in unique.values():
+            matched = _article_evidence(article, row.get("sector_id"), change, close)
+            if matched:
+                evidence.append((*matched, article))
+        evidence.sort(key=lambda pair: (pair[0] == "reported_explanation",
+                                        normalize_report_news_url(pair[2].url) in report_links,
+                                        pair[2].updated_at or pair[2].published_at), reverse=True)
+        row["news_evidence"] = [
+            {"title": article.title, "url": article.url, "publisher": article.publisher,
+             "published_at": article.published_at.astimezone(_EASTERN).isoformat(),
+             **({"updated_at": article.updated_at.astimezone(_EASTERN).isoformat()} if article.updated_at else {}),
+             "relationship": relationship, "summary": excerpt}
+            for relationship, excerpt, article in evidence[:2]
+        ]
+        if pending and not any(relationship == "reported_explanation" for relationship, _, _ in evidence):
+            row["news_status"] = "pending"
+        else:
+            row["news_status"] = "linked_context" if evidence else "no_verified_news" if available else "unavailable"
+    return snapshot
+
+
+def _markdown_text(value: object) -> str:
+    return re.sub(r"([\\`*_[\]|<>])", r"\\\1", _clean(value, 280))
+
+
+def _markdown_link(label: object, raw_url: object) -> str:
+    url = public_report_news_url(raw_url)
+    return f"[{_markdown_text(label)}](<{url}>)" if url and not re.search(r"[<>]", url) else _markdown_text(label)
+
+
+def _review_dates(snapshot: dict) -> tuple[date | None, date | None]:
+    try:
+        day = date.fromisoformat(snapshot["as_of_date"])
+        previous = date.fromisoformat(snapshot["previous_session_date"])
+    except (KeyError, TypeError, ValueError):
+        return None, None
+    return (day, previous) if previous < day else (None, None)
+
+
+def _evidence_timestamp(item: dict, field: str) -> datetime | None:
+    try:
+        stamp = datetime.fromisoformat(item.get(field) or "")
+    except (TypeError, ValueError):
+        return None
+    return stamp.astimezone(_EASTERN) if stamp.utcoffset() is not None else None
+
+
+def complete_us_sector_review_snapshot(snapshot: dict) -> dict:
+    """Freeze one record per GICS sector, including those without a verified price or driver."""
+    if snapshot.get("market") != "us":
+        return snapshot
+    day, _ = _review_dates(snapshot)
+    session_date = day.isoformat() if day else None
+    supplied = {(row.get("sector_id"), row.get("symbol")): row for row in snapshot.get("sectors") or []
+                if isinstance(row, dict) and isinstance(row.get("symbol"), str) and isinstance(row.get("sector_id"), str)}
+    rows = []
+    for sector_id, name, symbol, slug, name_zh in _SECTORS:
+        observed = supplied.get((sector_id, symbol), {})
+        priced = session_date is not None and _priced_change(observed, session_date) is not None
+        evidence = [item for item in (observed.get("news_evidence") or []) if isinstance(item, dict)
+                    and item.get("relationship") in {"reported_explanation", "context"} and _clean(item.get("title"), 280)
+                    and _evidence_timestamp(item, "published_at") and public_report_news_url(item.get("url"))][:2] if priced else []
+        news_status = observed.get("news_status")
+        if not priced:
+            news_status = "unavailable"
+        elif news_status != "pending":
+            news_status = "linked_context" if evidence else "no_verified_news" if news_status == "no_verified_news" else "unavailable"
+        rows.append({
+            **observed, "sector_id": sector_id, "name": name, "name_zh": name_zh, "symbol": symbol,
+            "source_url": _SSGA_URL.format(slug, symbol.lower()), "as_of_date": session_date,
+            "status": "available" if priced else "missing",
+            "change_pct": observed.get("change_pct") if priced else None,
+            "previous_close": observed.get("previous_close") if priced else None,
+            "close": observed.get("close") if priced else None,
+            "provider": observed.get("provider") if priced else None,
+            "price_source_url": observed.get("price_source_url") if priced else None,
+            "news_status": news_status, "news_evidence": evidence,
+        })
+    missing = {row["symbol"] for row in rows if row["status"] == "missing"}
+    missing_symbols = list(dict.fromkeys([symbol for symbol in snapshot.get("missing_symbols") or [] if symbol in missing]
+                                        + [row["symbol"] for row in rows if row["symbol"] in missing]))
+    coverage = {
+        "total_sectors": len(rows), "priced_sectors": len(rows) - len(missing),
+        "sectors_with_news": sum(bool(row["news_evidence"]) for row in rows),
+        "sectors_with_reported_explanations": sum(any(item["relationship"] == "reported_explanation"
+            for item in row["news_evidence"]) for row in rows),
+    }
+    status = "ready" if not missing else "unavailable" if len(missing) == len(rows) else "partial"
+    return {**snapshot, "status": status, "missing_symbols": missing_symbols, "sectors": rows, "coverage": coverage}
+
+
+def build_us_sector_review(snapshot: dict, *, review_time: datetime | None = None) -> dict | None:
+    """Summarize comparable closes and source links frozen in a U.S. review."""
+    day, previous = _review_dates(snapshot)
+    captured_close = _evidence_timestamp(snapshot, "as_of")
+    if snapshot.get("market") != "us" or day is None or previous is None or captured_close is None:
+        return None
+    window = _completed_window(captured_close)
+    if window is None or (window.latest, window.previous, window.latest_close) != (day, previous, captured_close):
+        return None
+    since = get_trading_session_close("us", previous)
+    through = captured_close + timedelta(hours=4)
+    if review_time is not None and review_time.utcoffset() is not None:
+        through = min(through, review_time)
+
+    session_date = day.isoformat()
+    rows = {(row["sector_id"], row["symbol"]): row for row in complete_us_sector_review_snapshot(snapshot)["sectors"]}
+    comparable = []
+    stories = []
+    missing = []
+    for sector_id, _, symbol, _, _ in _SECTORS:
+        row = rows[sector_id, symbol]
+        change = _priced_change(row, session_date)
+        close, previous_close = _close_price(row.get("close")), _close_price(row.get("previous_close"))
+        if (change is None or close is None or previous_close is None or not row.get("provider")
+                or abs(change - (close / previous_close - 1) * 100) > 0.001):
+            missing.append(symbol)
+            continue
+        comparable.append({"symbol": symbol, "change_pct": change})
+        if since is None:
+            continue
+        for source in row["news_evidence"]:
+            published = _evidence_timestamp(source, "published_at")
+            updated = _evidence_timestamp(source, "updated_at") or published
+            if published is None or not since < published <= updated <= through:
+                continue
+            url = public_report_news_url(source["url"])
+            domain = (urlsplit(url).hostname or "").lower().removeprefix("www.")
+            if domain not in _VERIFIED_PUBLISHERS:
+                continue
+            stories.append({
+                "symbol": symbol, "relationship": source["relationship"],
+                "title": _clean(source["title"], 280), "url": url,
+                "publisher": _VERIFIED_PUBLISHERS[domain], "published_at": published.isoformat(),
+            })
+
+    changes = [row["change_pct"] for row in comparable]
+    up = sum(change > 0 for change in changes)
+    down = sum(change < 0 for change in changes)
+    flat = len(changes) - up - down
+    high, low = max(changes, default=0), min(changes, default=0)
+    spread = round(high - low, 6) if len(changes) >= 2 else None
+    strongest = [row for row in comparable if row["change_pct"] == high] if spread else []
+    weakest = [row for row in comparable if row["change_pct"] == low] if spread else []
+    news_symbols = {item["symbol"] for item in stories}
+    attributed_symbols = {item["symbol"] for item in stories if item["relationship"] == "reported_explanation"}
+    stories.sort(key=lambda item: item["relationship"] != "reported_explanation")
+    next_session = get_next_trading_date("us", day)
+    return {
+        "version": 1, "session_date": session_date, "previous_session_date": previous.isoformat(),
+        "next_session_date": next_session.isoformat() if next_session else None,
+        "coverage": {
+            "priced": len(changes), "total": len(_SECTORS), "attributed": len(attributed_symbols),
+            "context_only": len(news_symbols - attributed_symbols), "without_news": len(changes) - len(news_symbols),
+        },
+        "breadth": {"up": up, "down": down, "flat": flat}, "spread_pp": spread,
+        "strongest": strongest, "weakest": weakest, "missing_symbols": missing, "catalysts": stories,
+    }
+
+
+def us_sector_review_heading(language: str) -> str:
+    return {
+        "en": "U.S. sector divergence and next session",
+        "ko": "미국 섹터 차별화와 다음 거래일",
+    }.get(language, "美股板块分化与下一交易日")
+
+
+def format_us_sector_review(review: dict, language: str) -> str:
+    """Render fixed observations and conditional checks for text/notifications."""
+    coverage, breadth = review["coverage"], review["breadth"]
+    priced, total = coverage["priced"], coverage["total"]
+    up, down, flat = breadth["up"], breadth["down"], breadth["flat"]
+    strongest = ", ".join(row["symbol"] for row in review["strongest"])
+    weakest = ", ".join(row["symbol"] for row in review["weakest"])
+    spread = review["spread_pp"]
+    next_session = review["next_session_date"]
+    gaps = ", ".join(review["missing_symbols"])
+    attributed, context, missing_news = coverage["attributed"], coverage["context_only"], coverage["without_news"]
+    if language == "en":
+        summary = f"Price coverage: {priced}/{total} sector ETFs."
+        if priced:
+            summary += f" {up} up, {down} down, {flat} flat."
+        dispersion = f"Strongest {strongest}; weakest {weakest}. Spread: {spread:.2f} percentage points." if spread else (
+            "All observed changes were equal." if spread == 0 else "Too few confirmed closes to compare sector returns.")
+        sources = f"Publisher attribution: {attributed}; context only: {context}; no verified story saved: {missing_news}."
+        watch = f"Next trading session: {next_session}." if next_session else ""
+        if next_session and spread:
+            watch += f" Check whether {strongest} continues to outperform {weakest}."
+        pending = f"Recheck missing closes for {gaps} before judging the full sector universe." if gaps else ""
+    elif language == "ko":
+        summary = f"섹터 ETF {priced}/{total}개의 종가를 비교했습니다."
+        if priced:
+            summary += f" 상승 {up}, 하락 {down}, 보합 {flat}."
+        dispersion = f"상위 {strongest}, 하위 {weakest}. 수익률 격차 {spread:.2f}%p." if spread else (
+            "관측된 등락률이 모두 같았습니다." if spread == 0 else "섹터 수익률 비교에 필요한 종가가 부족합니다.")
+        sources = f"매체가 원인을 명시한 섹터 {attributed}개, 관련 기사만 확인된 섹터 {context}개, 기사 미확인 {missing_news}개."
+        watch = f"다음 거래일은 {next_session}입니다." if next_session else ""
+        if next_session and spread:
+            watch += f" {strongest}가 {weakest}보다 계속 강한지 확인합니다."
+        pending = f"누락된 {gaps} 종가를 확인한 후 전체 섹터를 비교합니다." if gaps else ""
+    else:
+        summary = f"{priced}/{total} 只板块 ETF 有可比收盘价。"
+        if priced:
+            summary += f"上涨 {up}、下跌 {down}、持平 {flat}。"
+        dispersion = f"最强 {strongest}，最弱 {weakest}，涨跌幅相差 {spread:.2f} 个百分点。" if spread else (
+            "已取得行情的板块涨跌幅相同。" if spread == 0 else "可比收盘价不足，暂无法衡量分化。")
+        sources = f"媒体明确归因 {attributed} 个板块，仅有相关报道 {context} 个，未保存核实报道 {missing_news} 个。"
+        watch = f"下一交易日为 {next_session}。" if next_session else ""
+        if next_session and spread:
+            watch += f"观察 {strongest} 相对 {weakest} 的强势是否延续。"
+        pending = f"补齐 {gaps} 的收盘价后再判断全板块表现。" if gaps else ""
+    return "\n\n".join(line for line in (f"### {us_sector_review_heading(language)}", summary, dispersion, sources, watch, pending) if line)
+
+
+def format_us_sector_snapshot(snapshot: dict, language: str = "zh") -> str:
+    """Render all eleven sector prices, representative sources and coverage."""
+    if snapshot.get("market") != "us":
+        return ""
+    snapshot = complete_us_sector_review_snapshot(snapshot)
+    zh = not language.lower().startswith("en")
+    heading = "### 美股板块 ETF 收盘表现" if zh else "### U.S. sector ETF closes"
+    day, previous = _review_dates(snapshot)
+    dates = (
+        (f"美东交易日 {day} 收盘，相比上一交易日 {previous} 收盘。" if zh else
+         f"U.S. session close on {day}, compared with the prior trading session close on {previous}.")
+        if day else ("美东交易日或板块 ETF 收盘价暂无法核实。" if zh else "The U.S. trading sessions or sector ETF closes could not be verified.")
+    )
+
+    coverage = snapshot["coverage"]
+    priced, total = coverage["priced_sectors"], coverage["total_sectors"]
+    linked, explained = coverage["sectors_with_news"], coverage["sectors_with_reported_explanations"]
+    coverage_text = (
+        f"行情覆盖 {priced}/{total}；有同期报道 {linked}/{total}；媒体明确归因 {explained}/{total}。以 11 只行业 ETF 代表标普 500 板块。"
+        if zh else f"Prices: {priced}/{total}. Linked coverage: {linked}/{total}. Publisher attribution: {explained}/{total}. "
+        "Eleven S&P 500 sector ETFs serve as proxies."
+    )
+    columns = "| 板块 ETF | 涨跌幅 | 行情来源 | 解释覆盖 |" if zh else "| Sector ETF | Change | Price source | Explanation coverage |"
+    news_labels = {
+        "explained": "媒体报道的解释" if zh else "Publisher-attributed explanation",
+        "linked_context": "同期报道" if zh else "Contemporaneous coverage",
+        "no_verified_news": "未找到已核实报道" if zh else "No verified coverage",
+        "pending": "保存时待核实" if zh else "Verification pending at save",
+        "unavailable": "报道暂不可用" if zh else "Coverage unavailable",
+        "missing_price": "缺少行情" if zh else "Missing price",
+    }
+    price_rows = []
+    news_rows = []
+    for row in snapshot["sectors"]:
+        symbol = _markdown_text(row["symbol"])
+        issuer_link = _markdown_link(symbol, row["source_url"])
+        name = _markdown_text(row["name_zh"] if zh else row["name"])
+        change = row["change_pct"]
+        if change is None:
+            price_rows.append(f"| {name} ({issuer_link}) | — | — | {news_labels['missing_price']} |")
+            continue
+        provider = row["provider"]
+        provider = {"alpaca": "Alpaca", "alpaca_sip": "Alpaca SIP", "yfinance": "Yahoo Finance", "yahoo": "Yahoo Finance"}.get(provider, provider)
+        price_link = _markdown_link(provider or ("未记录来源" if zh else "Source unavailable"), row["price_source_url"])
+        attributed = any(item["relationship"] == "reported_explanation" for item in row["news_evidence"])
+        status = news_labels["explained" if attributed else "linked_context" if row["news_evidence"] else row["news_status"]]
+        if row["news_evidence"] and row["news_status"] == "pending" and not attributed:
+            status += f" · {news_labels['pending']}"
+        price_rows.append(f"| {name} ({issuer_link}) | {change:+.2f}% | {price_link} | {status} |")
+        for item in row["news_evidence"]:
+            kind = news_labels["explained" if item["relationship"] == "reported_explanation" else "linked_context"]
+            timestamp = _evidence_timestamp(item, "published_at").strftime("%Y-%m-%d %H:%M %Z")
+            updated_at = _evidence_timestamp(item, "updated_at")
+            if updated_at:
+                updated = updated_at.strftime("%H:%M %Z")
+                timestamp += f"，更新于 {updated}" if zh else f", updated {updated}"
+            citation = _markdown_link(item["title"], item["url"])
+            excerpt = _markdown_text(item.get("summary"))
+            excerpt_text = f" · “{excerpt}”" if excerpt else ""
+            news_rows.append(f"- **{symbol} · {kind}** · {_markdown_text(item.get('publisher'))} · {timestamp}{excerpt_text} · {citation}")
+
+    lines = [heading, "", dates, "", coverage_text, "", columns, "| --- | ---: | --- | --- |", *price_rows]
+    if not priced:
+        lines.extend(["", "暂未取得可核实的板块 ETF 收盘数据。" if zh else "No sector ETF closing prices could be verified."])
+    if snapshot["missing_symbols"]:
+        missing = ", ".join(_markdown_text(symbol) for symbol in snapshot["missing_symbols"])
+        lines.extend(["", f"缺少行情的 ETF：{missing}。" if zh else f"Missing ETF prices for {missing}."])
+    if news_rows:
+        lines.extend(["", "#### 板块相关新闻" if zh else "#### Linked sector coverage", "", *news_rows])
+        if not explained:
+            lines.extend(["", "同期报道用于对照，尚无媒体明确归因。" if zh else "Linked stories provide context. No publisher attributed the move directly."])
+    return "\n".join(lines)

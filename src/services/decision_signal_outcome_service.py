@@ -4,7 +4,7 @@
 from __future__ import annotations
 
 from collections import Counter, defaultdict
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 import json
 import logging
 import math
@@ -13,6 +13,7 @@ import re
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 from src.core.backtest_engine import BacktestEngine, EvaluationConfig
+from src.core.trading_calendar import get_trading_dates
 from src.repositories.decision_signal_outcome_repo import (
     DecisionSignalOutcomeRepository,
     OutcomeStatsRow,
@@ -29,6 +30,8 @@ from src.services.decision_signal_service import (
     DecisionSignalService,
 )
 from src.services.decision_signal_us_prices import UsSignalOutcomePrices
+from src.services.stock_code_utils import normalize_code
+from src.services.stock_daily_window_resolver import us_daily_price_window_reason
 from src.storage import (
     DatabaseManager,
     DecisionSignalFeedbackRecord,
@@ -40,7 +43,7 @@ from src.utils.sanitize import sanitize_decision_signal_text
 
 logger = logging.getLogger(__name__)
 
-DECISION_SIGNAL_OUTCOME_ENGINE_VERSION = "decision-signal-v1"
+DECISION_SIGNAL_OUTCOME_ENGINE_VERSION = "decision-signal-v3"
 SUPPORTED_OUTCOME_HORIZONS = {
     "1d": 1,
     "3d": 3,
@@ -59,6 +62,9 @@ RETRYABLE_UNABLE_REASONS = frozenset({
     "insufficient_forward_bars",
     "missing_end_close",
     "invalid_end_close",
+    "invalid_price_window",
+    "inconsistent_price_basis",
+    "incomplete_daily_bar",
     "trading_calendar_unavailable",
     "window_not_due",
 })
@@ -159,12 +165,10 @@ class DecisionSignalOutcomeService:
         created_count = 0
         updated_count = 0
         skipped_count = 0
-        us_prices = (
-            UsSignalOutcomePrices()
-            if os.getenv("DSA_US_SIGNAL_OUTCOME_REFILL_ENABLED", "").strip().lower() == "true"
-            and any(signal.market == "us" for signal in signals)
-            else None
-        )
+        us_prices = None
+        if any(signal.market == "us" for signal in signals):
+            allow_refill = os.getenv("DSA_US_SIGNAL_OUTCOME_REFILL_ENABLED", "").strip().lower() == "true"
+            us_prices = UsSignalOutcomePrices(allow_refill=allow_refill)
 
         for signal in signals:
             for horizon in self._horizons_for_signal(signal, horizons_norm):
@@ -418,6 +422,9 @@ class DecisionSignalOutcomeService:
         )
         rows = [stats_row.outcome for stats_row in stats_rows]
         aggregate = self._aggregate(rows)
+        evidence_rows = self._distinct_evidence_rows(stats_rows, self._window_end_dates(stats_rows))
+        evidence = self._aggregate(evidence_rows)
+        directional_sample_size = evidence["hit"] + evidence["miss"]
         if stats_rows:
             # Echo the stored identity of the aggregated data, so alias inputs
             # (e.g. "00700") report the same canonical code as every other
@@ -431,14 +438,16 @@ class DecisionSignalOutcomeService:
         completed = int(aggregate["completed"])
         unable = int(aggregate["unable"])
         unable_rate_pct = round(unable / sample_size * 100, 2) if sample_size else 0.0
-        dominant_quality = self._dominant_data_quality_level(rows)
+        dominant_quality = self._dominant_data_quality_level(
+            [row for row in evidence_rows if row.eval_status == "completed"],
+        )
 
         adjustment = "observe"
         if sample_size == 0:
             notes = "no decision-signal outcome data for this stock yet"
-        elif completed < MIN_REVIEW_SAMPLE_SIZE:
+        elif directional_sample_size < MIN_REVIEW_SAMPLE_SIZE:
             notes = (
-                f"insufficient sample: {completed} completed outcomes "
+                f"insufficient sample: {directional_sample_size} distinct directional outcomes "
                 f"(< {MIN_REVIEW_SAMPLE_SIZE}); observation only"
             )
         elif unable_rate_pct > REVIEW_MAX_UNABLE_RATE_PCT:
@@ -449,7 +458,7 @@ class DecisionSignalOutcomeService:
         elif dominant_quality in REVIEW_WEAK_DATA_QUALITY_LEVELS:
             notes = f"weak data quality (dominant level: {dominant_quality}); observation only"
         else:
-            hit_rate_pct = aggregate["hit_rate_pct"]
+            hit_rate_pct = evidence["hit_rate_pct"]
             if hit_rate_pct is not None and hit_rate_pct >= REVIEW_UPGRADE_HIT_RATE_PCT:
                 adjustment = "upgrade"
             elif hit_rate_pct is not None and hit_rate_pct <= REVIEW_DOWNGRADE_HIT_RATE_PCT:
@@ -457,7 +466,7 @@ class DecisionSignalOutcomeService:
             else:
                 adjustment = "neutral"
             notes = (
-                f"{completed} completed outcomes, hit_rate={hit_rate_pct}%; "
+                f"{directional_sample_size} distinct directional outcomes, hit_rate={hit_rate_pct}%; "
                 "observation only, not a trading signal"
             )
 
@@ -466,8 +475,9 @@ class DecisionSignalOutcomeService:
             "scope": "stock",
             "sample_size": sample_size,
             "completed": completed,
-            "hit_rate_pct": aggregate["hit_rate_pct"],
-            "avg_return_pct": aggregate["avg_stock_return_pct"],
+            "directional_sample_size": directional_sample_size,
+            "hit_rate_pct": evidence["hit_rate_pct"],
+            "avg_return_pct": evidence["avg_stock_return_pct"],
             "common_miss_reasons": self._common_miss_reasons(rows, aggregate),
             "confidence_adjustment": adjustment,
             "notes": notes,
@@ -586,29 +596,28 @@ class DecisionSignalOutcomeService:
                     eval_window_days=eval_days,
                 )
 
-        start_bar = self.stock_repo.get_daily_on_date(code=signal.stock_code, target_date=anchor_date)
-        start_price = getattr(start_bar, "close", None)
-        forward_bars = (
-            self.stock_repo.get_forward_bars(
-                code=signal.stock_code, analysis_date=anchor_date, eval_window_days=eval_days,
-            )
-            if expected_dates or self._is_positive_finite(start_price)
-            else []
-        )
-        if expected_dates:
-            # Do not shift a missing session forward, or use a partial bar or unrelated later bar.
-            local_bars = {bar.date: bar for bar in forward_bars}
+        if us_prices is not None and expected_dates:
+            local_bars = self.stock_repo.get_daily_on_dates(code=signal.stock_code, dates=expected_dates)
+            start_bar = local_bars.get(anchor_date)
+            start_price = getattr(start_bar, "close", None)
             forward_bars = [local_bars[session] for session in expected_dates[1:] if session in local_bars]
-            needs_history = (
-                not self._is_positive_finite(start_price)
-                or len(forward_bars) < eval_days
-                or not self._is_positive_finite(forward_bars[-1].close)
-            )
-            if needs_history and us_prices is not None:
-                # An entire adjusted window from one vendor avoids joining unlike price bases.
+            price_reason = self._local_us_price_window_reason(start_bar, forward_bars, eval_days)
+            if price_reason:
                 downloaded = us_prices.missing_window(signal.stock_code, expected_dates)
                 if downloaded:
                     start_price, forward_bars = downloaded[0].close, downloaded[1:]
+                else:
+                    return self._unable_fields(
+                        base, reason=price_reason, direction_expected=direction,
+                        anchor_date=anchor_date, eval_window_days=eval_days,
+                    )
+        else:
+            start_bar = self.stock_repo.get_daily_on_date(code=signal.stock_code, target_date=anchor_date)
+            start_price = getattr(start_bar, "close", None)
+            forward_bars = (
+                self.stock_repo.get_forward_bars(code=signal.stock_code, analysis_date=anchor_date, eval_window_days=eval_days)
+                if self._is_positive_finite(start_price) else []
+            )
         if start_price is None:
             return self._unable_fields(
                 base,
@@ -653,6 +662,23 @@ class DecisionSignalOutcomeService:
             "min_low": evaluation.get("min_low"),
             "stock_return_pct": evaluation.get("stock_return_pct"),
         }
+
+    @classmethod
+    def _local_us_price_window_reason(cls, start_bar, forward_bars, eval_days: int) -> Optional[str]:
+        if start_bar is None or start_bar.close is None:
+            return "missing_anchor_price"
+        if not cls._is_positive_finite(start_bar.close):
+            return "invalid_anchor_price"
+        if len(forward_bars) < eval_days:
+            return "insufficient_forward_bars"
+        if forward_bars[-1].close is None:
+            return "missing_end_close"
+        if not cls._is_positive_finite(forward_bars[-1].close):
+            return "invalid_end_close"
+        if any(not cls._is_positive_finite(bar.close) for bar in forward_bars[:-1]):
+            return "invalid_price_window"
+
+        return us_daily_price_window_reason((start_bar, *forward_bars), sources={"YfinanceFetcher"})
 
     @staticmethod
     def _direction_for_action(action: Optional[str]) -> Optional[str]:
@@ -904,11 +930,12 @@ class DecisionSignalOutcomeService:
         }
 
     def _profile_calibration(self, stats_rows: List[OutcomeStatsRow]) -> Dict[str, Any]:
+        window_end_dates = self._window_end_dates(stats_rows)
         samples: List[Dict[str, Any]] = []
         for stats_row in stats_rows:
             outcome = stats_row.outcome
             samples.append({
-                "outcome": outcome,
+                "stats_row": stats_row,
                 "decision_profile": self._profile_dimension(stats_row.decision_profile),
                 "action": str(outcome.action or "unknown"),
                 "horizon": str(outcome.horizon or "unknown"),
@@ -917,7 +944,7 @@ class DecisionSignalOutcomeService:
                 "profile_source": self._profile_source(stats_row.metadata_json),
             })
         breakdowns = {
-            name: self._profile_calibration_breakdown(samples, dimensions)
+            name: self._profile_calibration_breakdown(samples, dimensions, window_end_dates)
             for name, dimensions in PROFILE_CALIBRATION_BREAKDOWN_DIMENSIONS
         }
         return {
@@ -929,16 +956,17 @@ class DecisionSignalOutcomeService:
         self,
         samples: List[Dict[str, Any]],
         dimensions: Tuple[str, ...],
+        window_end_dates: Dict[Tuple[str, date, int], date],
     ) -> List[Dict[str, Any]]:
-        grouped: Dict[Tuple[str, ...], List[DecisionSignalOutcomeRecord]] = defaultdict(list)
+        grouped: Dict[Tuple[str, ...], List[OutcomeStatsRow]] = defaultdict(list)
         for sample in samples:
             key = tuple(str(sample.get(dimension) or "unknown") for dimension in dimensions)
-            grouped[key].append(sample["outcome"])
+            grouped[key].append(sample["stats_row"])
 
         buckets = [
             {
                 "dimensions": dict(zip(dimensions, values)),
-                **self._profile_calibration_aggregate(rows),
+                **self._profile_calibration_aggregate(rows, window_end_dates),
             }
             for values, rows in grouped.items()
         ]
@@ -952,15 +980,18 @@ class DecisionSignalOutcomeService:
 
     def _profile_calibration_aggregate(
         self,
-        rows: List[DecisionSignalOutcomeRecord],
+        rows: List[OutcomeStatsRow],
+        window_end_dates: Dict[Tuple[str, date, int], date],
     ) -> Dict[str, Any]:
-        aggregate = self._aggregate(rows)
-        sample_sufficient = int(aggregate["completed"]) >= MIN_PROFILE_CALIBRATION_SAMPLE_SIZE
-        direction_denominator = int(aggregate["hit"]) + int(aggregate["miss"])
+        aggregate = self._aggregate([row.outcome for row in rows])
+        evidence_rows = self._distinct_evidence_rows(rows, window_end_dates)
+        evidence = self._aggregate(evidence_rows)
+        direction_denominator = evidence["hit"] + evidence["miss"]
+        sample_sufficient = direction_denominator >= MIN_PROFILE_CALIBRATION_SAMPLE_SIZE
         adverse_excursions = [
             value
-            for row in rows
-            if (value := self._row_max_adverse_excursion_pct(row)) is not None
+            for row in evidence_rows
+            if row.eval_status == "completed" and (value := self._row_max_adverse_excursion_pct(row)) is not None
         ]
         return {
             "total": aggregate["total"],
@@ -969,11 +1000,12 @@ class DecisionSignalOutcomeService:
             "hit": aggregate["hit"],
             "miss": aggregate["miss"],
             "neutral": aggregate["neutral"],
+            "directional_sample_size": direction_denominator,
             "sample_sufficient": sample_sufficient,
-            "hit_rate_pct": aggregate["hit_rate_pct"] if sample_sufficient else None,
-            "avg_stock_return_pct": aggregate["avg_stock_return_pct"] if sample_sufficient else None,
+            "hit_rate_pct": evidence["hit_rate_pct"] if sample_sufficient else None,
+            "avg_stock_return_pct": evidence["avg_stock_return_pct"] if sample_sufficient else None,
             "miss_rate_pct": (
-                round(int(aggregate["miss"]) / direction_denominator * 100, 2)
+                round(evidence["miss"] / direction_denominator * 100, 2)
                 if sample_sufficient and direction_denominator
                 else None
             ),
@@ -988,6 +1020,59 @@ class DecisionSignalOutcomeService:
                 else None
             ),
         }
+
+    @staticmethod
+    def _window_end_dates(rows: List[OutcomeStatsRow]) -> Dict[Tuple[str, date, int], date]:
+        windows_by_market: Dict[str, set[Tuple[date, int]]] = defaultdict(set)
+        for stats_row in rows:
+            row = stats_row.outcome
+            if row.market and row.anchor_date and row.eval_window_days:
+                windows_by_market[row.market].add((row.anchor_date, row.eval_window_days))
+
+        ends: Dict[Tuple[str, date, int], date] = {}
+        for market, windows in windows_by_market.items():
+            first = min(anchor for anchor, _ in windows)
+            last = max(anchor + timedelta(days=days * 3 + 7) for anchor, days in windows)
+            sessions = get_trading_dates(market, first, last)
+            if sessions is None:
+                continue
+            dates = [session.date() for session in sessions]
+            indices = {session: index for index, session in enumerate(dates)}
+            for anchor, days in windows:
+                index = indices.get(anchor)
+                if index is not None and index + days < len(dates):
+                    ends[market, anchor, days] = dates[index + days]
+        return ends
+
+    @staticmethod
+    def _distinct_evidence_rows(
+        rows: List[OutcomeStatsRow], window_end_dates: Dict[Tuple[str, date, int], date],
+    ) -> List[DecisionSignalOutcomeRecord]:
+        """Take one deterministic forecast per instrument without overlapping return intervals."""
+        by_stock: Dict[Tuple[str, str], List[DecisionSignalOutcomeRecord]] = defaultdict(list)
+        for stats_row in rows:
+            row = stats_row.outcome
+            if not row.market or not row.anchor_date or not row.eval_window_days or not stats_row.stock_code:
+                continue
+            raw_code = stats_row.stock_code.strip().upper()
+            code = normalize_code(raw_code) or raw_code
+            if row.market == "us":
+                code = code.removesuffix(".US").replace("-", ".")
+            by_stock[row.market, code].append(row)
+
+        distinct = []
+        for (market, _), outcomes in by_stock.items():
+            available_from = date.min
+            last_anchor = None
+            for row in sorted(outcomes, key=lambda item: (item.anchor_date, item.signal_id, item.eval_window_days)):
+                if row.anchor_date == last_anchor or row.anchor_date < available_from:
+                    continue
+                distinct.append(row)
+                last_anchor = row.anchor_date
+                # If the session calendar cannot establish the end, at most
+                # one such interval per ticker can serve as separate evidence.
+                available_from = window_end_dates.get((market, row.anchor_date, row.eval_window_days), date.max)
+        return distinct
 
     @classmethod
     def _row_max_adverse_excursion_pct(

@@ -1,14 +1,16 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type { ScreeningHotspotDetail } from '../../api/screening';
+import type { ScreeningHotspotDetail, ScreeningSelectionResponse } from '../../api/screening';
 import { UiLanguageProvider } from '../../contexts/UiLanguageContext';
 import { UiLanguageToggle } from '../../components/i18n/UiLanguageToggle';
 import StockScreeningPage from '../StockScreeningPage';
 
 const {
+  actOnSelection,
   enableScreening,
   getHistory,
   getRun,
+  getRunScorecard,
   getScreeningStatus,
   getHotspotDetail,
   getHotspots,
@@ -45,9 +47,11 @@ const {
     };
   });
   return {
+    actOnSelection: vi.fn(),
     enableScreening: vi.fn(),
     getHistory: vi.fn(),
     getRun: vi.fn(),
+    getRunScorecard: vi.fn(),
     getScreeningStatus: vi.fn(),
     getHotspotDetail: vi.fn(),
     getHotspots: vi.fn(),
@@ -72,12 +76,14 @@ vi.mock('react-router-dom', async () => {
 
 vi.mock('../../api/screening', () => ({
   screeningApi: {
+    actOnSelection: (runId: string, action: string, codes: string[]) => actOnSelection(runId, action, codes),
     enable: () => enableScreening(),
     getStatus: () => getScreeningStatus(),
     getHotspotDetail: (payload: unknown) => getHotspotDetail(payload),
     getHotspots: (payload: unknown) => getHotspots(payload),
     getHistory: (payload: unknown) => getHistory(payload),
     getRun: (runId: string) => getRun(runId),
+    getRunScorecard: (runId: string, signal?: AbortSignal) => getRunScorecard(runId, signal),
     getStrategies: () => getStrategies(),
     getScreenTask: (taskId: string) => getScreenTask(taskId),
     screen: (payload: unknown) => screenStocks(payload),
@@ -114,9 +120,11 @@ function createDeferred<T>() {
 
 describe('StockScreeningPage', () => {
   beforeEach(() => {
+    actOnSelection.mockReset();
     enableScreening.mockReset();
     getHistory.mockReset();
     getRun.mockReset();
+    getRunScorecard.mockReset();
     getScreeningStatus.mockReset();
     getHotspotDetail.mockReset();
     getHotspots.mockReset();
@@ -1102,11 +1110,15 @@ describe('StockScreeningPage', () => {
     });
     screenStocks.mockResolvedValueOnce({
       enabled: true,
+      market: 'us',
+      runId: 'us-saved-run',
       candidates: [{
         rank: 1,
         code: 'AAPL',
         name: 'Apple',
         price: 185,
+        score: 86,
+        riskLevel: 'medium',
         changePct: 0,
         reason: '',
         raw: {},
@@ -1124,7 +1136,13 @@ describe('StockScreeningPage', () => {
       snapshotCount: 55,
       snapshotAsOf: '2026-12-03',
       snapshotUniverseCount: 60,
+      riskEnabled: false,
       dsaEnrichment: { enabled: false },
+    });
+    getRunScorecard.mockResolvedValueOnce({
+      runId: 'us-saved-run', market: 'us',
+      comparison: { status: 'unavailable', reason: 'no_previous_run', changes: [] },
+      performance: { benchmark: 'SPY', windows: [] },
     });
 
     render(<StockScreeningPage />);
@@ -1136,13 +1154,17 @@ describe('StockScreeningPage', () => {
     expect(screen.queryByRole('heading', { name: '热点题材' })).not.toBeInTheDocument();
     expect(getHotspots).not.toHaveBeenCalled();
 
-    fireEvent.click(screen.getByRole('button', { name: /运行选股/ }));
+    fireEvent.click(screen.getByRole('button', { name: '运行美股选股' }));
     expect(await screen.findByText('行情日期（美东）：2026-12-03')).toBeInTheDocument();
+    expect(await screen.findByText('还没有更早的同策略美股记录。')).toBeInTheDocument();
+    expect(getRunScorecard).toHaveBeenCalledExactlyOnceWith('us-saved-run', expect.any(AbortSignal));
     expect(screen.getByText('取得行情：55 / 60 只')).toBeVisible();
     expect(screen.getByText('本次扫描范围：60 只')).toBeInTheDocument();
     expect(screen.getByText('2026-12-03 美东已收盘。复权收盘价 185.00 美元，较上一个交易日 0.00%，估算成交额 2.20 亿 美元。')).toBeVisible();
     expect(screen.getByText('来源：Yahoo Finance 日线 · 质量：收盘行情')).toBeVisible();
     expect(screen.getAllByText('本次选股未检索')).toHaveLength(2);
+    expect(screen.getAllByText('本次未评估')).toHaveLength(2);
+    expect(screen.getByRole('cell', { name: '86.00' })).toHaveClass('whitespace-nowrap');
     const collapse = screen.getByRole('button', { name: '收起' });
     expect(collapse).toHaveAccessibleDescription('AAPL');
     expect(collapse).toHaveAttribute('aria-expanded', 'true');
@@ -1155,6 +1177,7 @@ describe('StockScreeningPage', () => {
     expect(screen.getByLabelText('策略')).toHaveValue('dual_low');
     expect(screen.queryByRole('option', { name: '美股动量与流动性' })).not.toBeInTheDocument();
     expect(screen.queryByText('本次扫描范围：60 只')).not.toBeInTheDocument();
+    expect(screen.queryByRole('heading', { name: '历史成绩单' })).not.toBeInTheDocument();
     expect(screen.getByRole('heading', { name: '热点题材' })).toBeInTheDocument();
   });
 
@@ -1496,6 +1519,98 @@ describe('StockScreeningPage', () => {
     // 结果区上下文同步为该历史 run 的策略与市场
     expect(await screen.findByText(/自定义策略 \(capital_heat\) · A 股/)).toBeInTheDocument();
     expect(getRun).toHaveBeenCalledWith('run-1');
+    expect(getRunScorecard).not.toHaveBeenCalled();
+  });
+
+  it('loads the exact saved U.S. scorecard when viewing an older history record', async () => {
+    getScreeningStatus.mockResolvedValue({ enabled: true, available: true });
+    getHistory.mockResolvedValue({
+      runs: [{ runId: 'us-archive', strategy: 'us_momentum_liquidity', market: 'us', candidateCount: 1, createdAt: '2026-11-20T21:05:00Z' }],
+    });
+    getRun.mockResolvedValue({
+      runId: 'us-archive', strategy: 'us_momentum_liquidity', market: 'us',
+      result: { enabled: true, candidates: [{ rank: 1, code: 'MSFT', name: 'Microsoft', raw: {} }], candidateCount: 1 },
+    });
+    getRunScorecard.mockResolvedValue({
+      runId: 'us-archive', market: 'us',
+      comparison: { status: 'unavailable', reason: 'no_comparable_run', changes: [] },
+      performance: { benchmark: 'SPY', windows: [] },
+    });
+
+    render(<StockScreeningPage />);
+    fireEvent.click(await screen.findByRole('button', { name: /返回 1 只/ }));
+
+    expect(await screen.findByText('暂无筛选口径可比的往期记录。')).toBeInTheDocument();
+    expect(getRunScorecard).toHaveBeenCalledExactlyOnceWith('us-archive', expect.any(AbortSignal));
+    expect(startScreenTask).not.toHaveBeenCalled();
+  });
+
+  it('adds and queues only chosen candidates from the saved U.S. run as separate actions', async () => {
+    getScreeningStatus.mockResolvedValue({ enabled: true, available: true });
+    const run = { runId: 'saved-us', strategy: 'us_momentum_liquidity', market: 'us', candidateCount: 4 };
+    getHistory.mockResolvedValue({ runs: [run] });
+    getRun.mockResolvedValue({ ...run, result: {
+      enabled: true, candidateCount: 4, candidates: [
+        { code: 'AAPL', price: 272.2, changePct: 0.54 },
+        { code: 'BRK-B', price: 1572.55, changePct: -12.34 },
+        { code: 'NVDA', price: 82.79, changePct: 1.25 },
+        { code: '^VIX', price: 21.1, changePct: 0 },
+      ].map((row, index) => ({ ...row, rank: index + 1, name: row.code, raw: {} })),
+    } });
+    actOnSelection.mockResolvedValueOnce({ runId: 'saved-us', items: [
+      { code: 'AAPL', status: 'added' }, { code: 'BRK.B', status: 'already_present' },
+    ] }).mockResolvedValueOnce({ runId: 'saved-us', items: [
+      { code: 'AAPL', status: 'queued', taskId: 'task-1' }, { code: 'BRK.B', status: 'already_running', taskId: 'task-2' },
+    ] });
+
+    render(<StockScreeningPage />);
+    fireEvent.click(await screen.findByRole('button', { name: /返回 4 只/ }));
+    const group = within(await screen.findByRole('group', { name: '候选股批量操作' }));
+    const promote = group.getByRole('button', { name: '加入自选' });
+    const queue = group.getByRole('button', { name: '分析所选' });
+    expect(promote).toBeDisabled();
+    expect(queue).toBeDisabled();
+    expect(group.getByText(/可能消耗模型额度/)).toBeVisible();
+    const results = within(screen.getByRole('table', { name: '选股结果' }));
+    for (const [price, change] of [['272.20', '+0.54%'], ['1572.55', '-12.34%'], ['82.79', '+1.25%']]) {
+      const quote = results.getByText(price).closest('td') as HTMLTableCellElement;
+      expect(quote).toHaveClass('whitespace-nowrap', 'tabular-nums');
+      expect(within(quote).getByText(change)).toBeVisible();
+    }
+    expect(screen.queryByRole('checkbox', { name: '选择 ^VIX' })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('checkbox', { name: '选择 AAPL' }));
+    fireEvent.click(screen.getByRole('checkbox', { name: '选择 BRK-B' }));
+    fireEvent.click(promote);
+    expect(await group.findByText('已加入自选 1 · 已在自选 1')).toBeVisible();
+    expect(actOnSelection).toHaveBeenCalledExactlyOnceWith('saved-us', 'promote-watchlist', ['AAPL', 'BRK.B']);
+    fireEvent.click(queue);
+    expect(await group.findByText('已提交分析 1 · 已有分析任务 1')).toBeVisible();
+    expect(actOnSelection).toHaveBeenLastCalledWith('saved-us', 'analyze-selected', ['AAPL', 'BRK.B']);
+    expect(startScreenTask).not.toHaveBeenCalled();
+  });
+
+  it('clears selection on history switch and discards a late receipt for the previous result', async () => {
+    getScreeningStatus.mockResolvedValue({ enabled: true, available: true });
+    const first = { runId: 'old-us', strategy: 'older-strategy', market: 'us', candidateCount: 1 };
+    const second = { runId: 'new-us', strategy: 'newer-strategy', market: 'us', candidateCount: 1 };
+    getHistory.mockResolvedValue({ runs: [first, second] });
+    getRun.mockImplementation(async (runId: string) => ({
+      ...(runId === first.runId ? first : second),
+      result: { enabled: true, candidateCount: 1, candidates: [{ rank: 1, code: runId === first.runId ? 'AAPL' : 'NVDA', raw: {} }] },
+    }));
+    const previous = createDeferred<ScreeningSelectionResponse>();
+    actOnSelection.mockReturnValueOnce(previous.promise);
+
+    render(<StockScreeningPage />);
+    fireEvent.click(await screen.findByText('older-strategy'));
+    fireEvent.click(await screen.findByRole('checkbox', { name: '选择 AAPL' }));
+    fireEvent.click(screen.getByRole('button', { name: '分析所选' }));
+    expect(actOnSelection).toHaveBeenCalledExactlyOnceWith('old-us', 'analyze-selected', ['AAPL']);
+    fireEvent.click(screen.getByText('newer-strategy'));
+    expect(await screen.findByRole('checkbox', { name: '选择 NVDA' })).not.toBeChecked();
+    await act(async () => previous.resolve({ runId: 'old-us', items: [{ code: 'AAPL', status: 'queued' }] }));
+    expect(screen.queryByText('已提交分析 1')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '分析所选' })).toBeDisabled();
   });
 
   it('ignores stale history-detail responses when switching runs quickly', async () => {

@@ -16,17 +16,22 @@ class BacktestRunRequest(BaseModel):
     code: Optional[str] = Field(None, description="仅回测指定股票")
     force: bool = Field(False, description="强制重新计算")
     eval_window_days: Optional[int] = Field(None, ge=1, le=120, description="评估窗口（交易日数）")
-    min_age_days: Optional[int] = Field(None, ge=0, le=365, description="分析记录最小天龄（0=不限）")
+    min_age_days: Optional[int] = Field(
+        None, ge=0, le=365,
+        description="分析记录最小天龄（0=不限）。省略时，美股按评估窗口收盘情况判断，其他市场使用配置值。",
+    )
     analysis_date_from: Optional[date] = Field(None, description="分析日期起始（含）")
     analysis_date_to: Optional[date] = Field(None, description="分析日期结束（含）")
-    limit: int = Field(200, ge=1, le=2000, description="最多处理的分析记录数")
+    limit: int = Field(200, ge=1, le=2000, description="最多评估的分析记录数，等待收盘或无法确定起始交易日的记录不占此额度")
 
 
 class BacktestRunResponse(BaseModel):
-    processed: int = Field(..., description="候选记录数")
+    processed: int = Field(..., description="已检查的候选记录数，包含暂缓评估的记录")
     saved: int = Field(..., description="写入回测结果数")
     completed: int = Field(..., description="完成回测数")
-    insufficient: int = Field(..., description="数据不足数")
+    insufficient: int = Field(..., description="日线不足数")
+    waiting_for_trading_days: int = Field(0, description="评估窗口尚未收盘的美股记录数")
+    unusable_anchor_or_calendar: int = Field(0, description="起始交易日或交易日历不可验证的美股记录数")
     errors: int = Field(..., description="错误数")
     applied_eval_window_days: Optional[int] = Field(
         ...,

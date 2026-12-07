@@ -12,14 +12,20 @@
 """
 
 import logging
+from datetime import date, datetime, timedelta
 from typing import Optional
 import re
 
 from fastapi import APIRouter, File, HTTPException, Query, Request, UploadFile, Depends
 
-from api.deps import get_system_config_service
+from api.deps import get_config_dep, get_database_manager, get_system_config_service
 
+from api.v1.endpoints.stock_earnings import router as stock_earnings_router
+from api.v1.endpoints.stock_market_structure import router as stock_market_structure_router
 from api.v1.schemas.stocks import (
+    AnalystPriceTargetsResponse,
+    EarningsCalendarLookup,
+    EarningsCalendarResponse,
     ExtractFromImageResponse,
     ExtractItem,
     KLineData,
@@ -27,8 +33,13 @@ from api.v1.schemas.stocks import (
     StockProfileResponse,
     StockQuote,
 )
-from api.v1.schemas.history import WatchlistRequest, WatchlistResponse
+from api.v1.schemas.history import (
+    ReportTechnicalChartSession, StockSessionChart, WatchlistRequest, WatchlistResponse,
+    WatchlistTechnicalChart, WatchlistTechnicalChartInterval,
+)
 from api.v1.schemas.common import ErrorResponse
+from src.config import Config
+from src.core.trading_calendar import get_market_now
 from src.services.image_stock_extractor import (
     ALLOWED_MIME,
     MAX_SIZE_BYTES,
@@ -39,43 +50,32 @@ from src.services.import_parser import (
     parse_import_from_bytes,
     parse_import_from_text,
 )
+from src.services.report_technical_chart import DEFAULT_VISIBLE_BARS, MAX_VISIBLE_BARS, MIN_VISIBLE_BARS, load_watchlist_technical_chart
 from src.services.stock_service import StockService
 from src.services.stock_profile_service import InvalidStockProfileCode, StockProfileService
 from src.services.run_diagnostics import sanitize_diagnostic_text
-from src.services.stock_list_parser import split_stock_list
-from src.services.system_config_service import SystemConfigService
+from src.services.system_config_service import ConfigConflictError, SystemConfigService
+from src.services.us_analyst_price_targets import get_us_analyst_price_targets
+from src.services.us_earnings_calendar import earnings_symbol, get_tracked_us_earnings, summarize_tracked_earnings
 from src.services.watchlist_quotes import WatchlistQuotesResponse, read_watchlist_quotes
+from src.services.watchlist_service import edit_watchlist, watchlist_match_key
+from src.storage import DatabaseManager
 from data_provider.base import normalize_stock_code
+from data_provider.us_index_mapping import is_us_stock_code
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter()
+router.include_router(stock_earnings_router)
+router.include_router(stock_market_structure_router)
 
 # 须在 /{stock_code} 路由之前定义
 ALLOWED_MIME_STR = ", ".join(ALLOWED_MIME)
 
 
-def _read_watchlist_codes(service: SystemConfigService) -> list:
-    """Read STOCK_LIST codes as-is (no normalization)."""
-    config_data = service.get_config(include_schema=False)
-    stock_list_str = ""
-    for item in config_data.get("items", []):
-        if item.get("key") == "STOCK_LIST":
-            stock_list_str = str(item.get("value", ""))
-            break
-    return split_stock_list(stock_list_str)
-
-
-def _write_watchlist_codes(service: SystemConfigService, codes: list) -> None:
-    """Persist stock codes to STOCK_LIST as-is (no normalization)."""
-    config_data = service.get_config(include_schema=False)
-    config_version = config_data.get("config_version", "")
-    service.update(
-        config_version=config_version,
-        items=[{"key": "STOCK_LIST", "value": ",".join(codes)}],
-        mask_token="******",
-        reload_now=True,
-    )
+def _read_watchlist_codes(service: SystemConfigService) -> list[str]:
+    codes, _ = service.get_watchlist_snapshot()
+    return codes
 
 
 # Stock code validation patterns (aligned with frontend validateStockCode)
@@ -89,7 +89,7 @@ _STOCK_CODE_RE = re.compile(
     r"|\d{4,5}\.T"                            # Japan Yahoo suffix format
     r"|\d{6}\.(?:KS|KQ)"                     # Korea Yahoo suffix format
     r"|\d{4,6}\.(?:TW|TWO)"                  # Taiwan Yahoo suffix format
-    r"|[A-Z]{1,5}(?:\.(?:US|[A-Z]))?"         # US ticker
+    r"|[A-Z]{1,5}(?:\.US|[.-][A-Z])?"         # US ticker
     r")$",
     re.IGNORECASE,
 )
@@ -115,14 +115,6 @@ def _validate_and_normalize_stock_code(code: str) -> str:
             },
         )
     return normalize_stock_code(stripped)
-
-
-def _watchlist_match_key(code: str) -> str:
-    """Return the equivalence key used for watchlist add/remove matching."""
-    normalized = normalize_stock_code(code.strip())
-    if re.fullmatch(r"\d{5}", normalized):
-        return f"HK{normalized}"
-    return normalized.upper()
 
 
 @router.post(
@@ -349,6 +341,66 @@ def get_watchlist_quotes(service: SystemConfigService = Depends(get_system_confi
     return read_watchlist_quotes(_read_watchlist_codes(service))
 
 
+@router.get("/watchlist/technical-chart", response_model=WatchlistTechnicalChart, summary="获取自选美股的日线或小时线与技术指标")
+def get_watchlist_technical_chart(
+    code: str = Query(..., min_length=1, max_length=32),
+    interval: WatchlistTechnicalChartInterval = Query("1d", description="日线 1d 或常规交易时段小时线 1h"),
+    limit: int = Query(DEFAULT_VISIBLE_BARS, ge=MIN_VISIBLE_BARS, le=MAX_VISIBLE_BARS),
+    db_manager: DatabaseManager = Depends(get_database_manager),
+) -> WatchlistTechnicalChart:
+    return WatchlistTechnicalChart.model_validate(load_watchlist_technical_chart(db_manager, code, interval=interval, limit=limit))
+
+
+@router.get("/watchlist/session-chart", response_model=StockSessionChart, summary="获取美股所选时段的 5 分钟行情")
+def get_watchlist_session_chart(
+    code: str = Query(..., min_length=1, max_length=32),
+    session: ReportTechnicalChartSession = Query("regular", description="all 返回盘前、常规盘和盘后"),
+    session_date: date | None = Query(None, description="美东交易日期；all 默认最近交易日，其余默认纽约今日"),
+    db_manager: DatabaseManager = Depends(get_database_manager),
+) -> StockSessionChart:
+    from src.services.us_session_chart import load_stock_session_chart
+
+    return StockSessionChart.model_validate(load_stock_session_chart(db_manager, code, session=session, session_date=session_date))
+
+
+@router.post("/earnings-calendar", response_model=EarningsCalendarResponse, summary="Filter upcoming US earnings")
+def lookup_earnings_calendar(
+    request: EarningsCalendarLookup,
+    config: Config = Depends(get_config_dep),
+) -> EarningsCalendarResponse:
+    """Read upcoming earnings observations and coalesce a bounded shared refresh."""
+    symbols = {symbol for code in request.stock_codes if is_us_stock_code(symbol := earnings_symbol(code))}
+    if not symbols:
+        return EarningsCalendarResponse(status="ready")
+
+    now = get_market_now("us")
+    start, end = now.date(), now.date() + timedelta(days=95)
+    evidence = get_tracked_us_earnings(sorted(symbols), config=config, now=now, end=end)
+    events, counts = summarize_tracked_earnings(evidence, symbols, start=start, end=end)
+    sources = {event["source"] for event in events}
+    resolved = sum(counts.get(status, 0) for status in ("confirmed_date", "confirmed_no_event", "not_applicable"))
+    status = "ready" if resolved == len(symbols) else "partial" if events or resolved else "unavailable"
+    if events and len(events) == counts.get("stale", 0) and resolved == 0:
+        status = "stale"
+    pending = bool(symbols & evidence.pending)
+    reason = "public_pending" if pending else next((reason for key, reason in (
+        ("stale", "cached_earnings_stale"),
+        ("provider_unavailable", "provider_unavailable"), ("unverified", "earnings_unverified"),
+        ("estimated_date", "unverified_earnings_date"),
+    ) if counts.get(key)), None)
+    return EarningsCalendarResponse(
+        source="mixed" if len(sources) > 1 else next(iter(sources), None),
+        status=status,
+        reason=reason,
+        fetched_at=evidence.fetched_at,
+        requested_symbol_count=len(symbols),
+        matched_symbol_count=len(events),
+        reason_counts=counts,
+        refresh_pending=pending,
+        events=events,
+    )
+
+
 @router.post(
     "/watchlist/add",
     response_model=WatchlistResponse,
@@ -365,13 +417,18 @@ def add_to_watchlist(
     service: SystemConfigService = Depends(get_system_config_service),
 ) -> WatchlistResponse:
     try:
-        validated = _validate_and_normalize_stock_code(request.stock_code)
-        codes = _read_watchlist_codes(service)
-        existing_keys = [_watchlist_match_key(c) for c in codes]
-        if _watchlist_match_key(validated) not in existing_keys:
-            codes.append(request.stock_code.strip())
-            _write_watchlist_codes(service, codes)
-        return WatchlistResponse(stock_codes=codes, message=f"已加入 {request.stock_code.strip()}")
+        code = request.stock_code.strip()
+        _validate_and_normalize_stock_code(code)
+        key = watchlist_match_key(code)
+
+        def add(codes: list[str]) -> None:
+            if key not in {watchlist_match_key(item) for item in codes}:
+                codes.append(code)
+
+        codes, _ = edit_watchlist(service, add)
+        return WatchlistResponse(stock_codes=codes, message=f"已加入 {code}")
+    except ConfigConflictError as exc:
+        raise HTTPException(409, detail={"error": "config_version_conflict", "message": "自选列表已更新，请重试。"}) from exc
     except HTTPException:
         raise
     except Exception as e:
@@ -398,15 +455,19 @@ def remove_from_watchlist(
     service: SystemConfigService = Depends(get_system_config_service),
 ) -> WatchlistResponse:
     try:
-        validated = _validate_and_normalize_stock_code(request.stock_code)
-        codes = _read_watchlist_codes(service)
-        existing_keys = [_watchlist_match_key(c) for c in codes]
-        requested_key = _watchlist_match_key(validated)
-        if requested_key in existing_keys:
-            idx = existing_keys.index(requested_key)
-            codes.pop(idx)
-            _write_watchlist_codes(service, codes)
-        return WatchlistResponse(stock_codes=codes, message=f"已移除 {request.stock_code.strip()}")
+        code = request.stock_code.strip()
+        _validate_and_normalize_stock_code(code)
+        key = watchlist_match_key(code)
+
+        def remove(codes: list[str]) -> None:
+            keys = [watchlist_match_key(item) for item in codes]
+            if key in keys:
+                codes.pop(keys.index(key))
+
+        codes, _ = edit_watchlist(service, remove)
+        return WatchlistResponse(stock_codes=codes, message=f"已移除 {code}")
+    except ConfigConflictError as exc:
+        raise HTTPException(409, detail={"error": "config_version_conflict", "message": "自选列表已更新，请重试。"}) from exc
     except HTTPException:
         raise
     except Exception as e:
@@ -449,6 +510,23 @@ def get_stock_profile(
             status_code=500,
             detail={"error": "internal_error", "message": "获取个股研究聚合档案失败"},
         )
+
+
+@router.get(
+    "/{stock_code}/analyst-price-targets",
+    response_model=AnalystPriceTargetsResponse,
+    responses={400: {"description": "股票代码无效", "model": ErrorResponse}},
+    summary="获取美股分析师共识目标价",
+    description="单独查询外部目标价缓存，缺失时异步刷新。目标价不属于已保存报告的历史行情。",
+)
+def get_analyst_price_targets(
+    stock_code: str,
+    config: Config = Depends(get_config_dep),
+) -> AnalystPriceTargetsResponse:
+    canonical = normalize_stock_code(stock_code).upper()
+    if not is_us_stock_code(canonical):
+        canonical = _validate_and_normalize_stock_code(stock_code)
+    return AnalystPriceTargetsResponse.model_validate(get_us_analyst_price_targets(canonical, config=config))
 
 
 @router.get(

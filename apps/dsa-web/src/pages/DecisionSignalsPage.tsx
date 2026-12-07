@@ -394,9 +394,11 @@ function groupUnavailableOutcomes(reasons: Record<string, number>) {
   const waiting = reasons.window_not_due ?? 0;
   const missing = (reasons.missing_anchor_price ?? 0) + (reasons.invalid_anchor_price ?? 0)
     + (reasons.insufficient_forward_bars ?? 0) + (reasons.missing_end_close ?? 0)
-    + (reasons.invalid_end_close ?? 0);
+    + (reasons.invalid_end_close ?? 0) + (reasons.invalid_price_window ?? 0)
+    + (reasons.inconsistent_price_basis ?? 0) + (reasons.incomplete_daily_bar ?? 0);
+  const unsupported = reasons.unsupported_horizon ?? 0;
   const total = Object.values(reasons).reduce((count, current) => count + current, 0);
-  return { waiting, missing, other: total - waiting - missing };
+  return { waiting, missing, unsupported, other: total - waiting - missing - unsupported };
 }
 
 function getRunUnavailableReasons(response: DecisionSignalOutcomeRunResponse): Record<string, number> {
@@ -573,6 +575,7 @@ const DecisionSignalsPage: React.FC = () => {
   }, []);
 
   const outcomeRunMarket = appliedSourceReportId === undefined ? appliedFilters.market : '';
+  const outcomeRunMarketLabel = outcomeRunMarket ? getDecisionSignalMarketLabel(outcomeRunMarket, t) : null;
   const handleRunOutcomes = async () => {
     if (outcomeRunInFlightRef.current) return;
     outcomeRunInFlightRef.current = true;
@@ -1392,13 +1395,13 @@ const DecisionSignalsPage: React.FC = () => {
                 disabled={outcomeRunBusy}
                 onClick={() => void handleRunOutcomes()}
               >
-                {outcomeRunBusy ? t('decisionSignals.runReviewBusy') : t('decisionSignals.runReview')}
+                {outcomeRunBusy ? t('decisionSignals.runReviewBusy') : outcomeRunMarketLabel
+                  ? t('decisionSignals.runMarketReview', { market: outcomeRunMarketLabel })
+                  : t('decisionSignals.runReview')}
               </button>
               <p className="text-sm text-secondary-text">
                 {t('decisionSignals.runReviewScope', {
-                  market: outcomeRunMarket
-                    ? getDecisionSignalMarketLabel(outcomeRunMarket, t)
-                    : t('decisionSignals.allMarkets'),
+                  market: outcomeRunMarketLabel ?? t('decisionSignals.allMarkets'),
                 })}
               </p>
             </div>

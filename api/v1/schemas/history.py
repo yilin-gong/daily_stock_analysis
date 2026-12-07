@@ -9,13 +9,164 @@
 2. 定义分析报告完整模型
 """
 
+from datetime import date, datetime
 from typing import Optional, List, Any, Dict, Literal
+from typing_extensions import NotRequired, TypedDict
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, FiniteFloat, StrictBool, ValidationError, field_serializer, model_validator
 
 from api.v1.schemas.market_phase import MarketPhaseSummary
 from api.v1.schemas.research_artifact import ResearchArtifact
+from src.analysis_context_pack_overview import US_VOLUME_PROFILE_USED_KEY
 from src.schemas.decision_action import DecisionAction
+from src.services.empty_news import NewsSearchStatus
+from src.services.us_volume_profile_evidence import is_valid_us_volume_profile
+
+
+ChartDirection = Literal["bullish", "bearish"]
+ReportTechnicalChartInterval = Literal["1d", "1h", "5m"]
+WatchlistTechnicalChartInterval = Literal["1d", "1h"]
+ReportTechnicalChartPhase = Literal["pre", "regular", "post"]
+ReportTechnicalChartSession = Literal["pre", "regular", "post", "all"]
+
+
+class ReportTechnicalChartBar(BaseModel):
+    date: date
+    timestamp: Optional[AwareDatetime] = Field(None, description="Start of the intraday bar")
+    ended_at: Optional[AwareDatetime] = Field(None, description="End of the intraday bar")
+    market_session: Optional[ReportTechnicalChartPhase] = None
+    shortened: Optional[bool] = Field(None, description="Regular-session interval shorter than one hour")
+    open: float
+    high: float
+    low: float
+    close: float
+    volume: Optional[float] = None
+    session_break: Optional[bool] = None
+    ema20: Optional[float] = None
+    ema50: Optional[float] = None
+    bb_upper: Optional[float] = None
+    bb_middle: Optional[float] = None
+    bb_lower: Optional[float] = None
+    macd: Optional[float] = None
+    macd_signal: Optional[float] = None
+    macd_histogram: Optional[float] = None
+    volume_sma20: Optional[float] = None
+    supertrend: Optional[float] = None
+    direction: Optional[ChartDirection] = None
+    direction_change: Optional[ChartDirection] = None
+    ai_score: Optional[float] = None
+    ai_label: Optional[Literal["bullish", "bearish", "neutral"]] = None
+    ai_trend_start: Optional[ChartDirection] = None
+    ai_signal: Optional[ChartDirection] = None
+
+
+class ReportTechnicalChartMomentumPoint(BaseModel):
+    date: date
+    timestamp: Optional[AwareDatetime] = Field(None, description="Start of the matching hourly bar")
+    squeeze_state: Optional[Literal["on", "off", "neutral"]] = None
+    squeeze_released: Optional[bool] = None
+    momentum: Optional[float] = None
+    momentum_histogram: Optional[Literal[
+        "rising_above_zero", "falling_above_zero", "rising_below_zero", "falling_below_zero", "neutral",
+    ]] = None
+    tsi: Optional[float] = None
+    tsi_signal: Optional[float] = None
+    rsi: Optional[float] = None
+
+
+class ReportTechnicalChartMomentum(BaseModel):
+    parameters: Dict[str, Dict[str, Any]]
+    points: List[ReportTechnicalChartMomentumPoint]
+
+
+class ReportTechnicalEmaParameters(TypedDict):
+    periods: List[int]
+    average: Literal["ema_sma_seed"]
+
+
+class ReportTechnicalBollingerParameters(TypedDict):
+    period: int
+    stddev_multiplier: float
+    middle_average: Literal["sma"]
+    stddev: Literal["population"]
+
+
+class ReportTechnicalMacdParameters(TypedDict):
+    fast_period: int
+    slow_period: int
+    signal_period: int
+    average: Literal["ema_sma_seed"]
+    histogram: NotRequired[Literal["dif_minus_dea"]]
+
+
+class ReportTechnicalVolumeSmaParameters(TypedDict):
+    period: int
+    average: Literal["sma"]
+
+
+class ReportTechnicalChartIndicators(TypedDict, total=False):
+    __pydantic_config__ = ConfigDict(extra="allow")
+
+    supertrend: Dict[str, Any]
+    ema: ReportTechnicalEmaParameters
+    bollinger: ReportTechnicalBollingerParameters
+    macd: ReportTechnicalMacdParameters
+    volume_sma: ReportTechnicalVolumeSmaParameters
+
+
+class ReportTechnicalChartSegment(BaseModel):
+    market_session: ReportTechnicalChartPhase
+    session_starts_at: Optional[AwareDatetime] = None
+    session_ends_at: Optional[AwareDatetime] = None
+    as_of_at: Optional[AwareDatetime] = None
+    status: Literal["available", "partial", "unavailable"]
+    reason: Optional[str] = None
+    source: Optional[str] = None
+    price_basis: Optional[Literal["unadjusted", "provider_adjusted", "unknown"]] = None
+    provider_fetched_at: Optional[AwareDatetime] = None
+    price_cache: Optional[Literal["saved", "reused"]] = None
+
+
+class _TechnicalChartPriceWindow(BaseModel):
+    stock_code: str
+    market: Optional[str] = None
+    interval: ReportTechnicalChartInterval = "1d"
+    as_of_session: Optional[date] = None
+    as_of_at: Optional[AwareDatetime] = Field(None, description="End of the latest eligible intraday bar")
+    session_timezone: Optional[str] = Field(None, description="IANA timezone of the intraday market session")
+    provider_fetched_at: Optional[AwareDatetime] = Field(None, description="When intraday provider data was retrieved")
+    market_session: Optional[ReportTechnicalChartSession] = None
+    session_date: Optional[date] = None
+    session_starts_at: Optional[AwareDatetime] = None
+    session_ends_at: Optional[AwareDatetime] = None
+    status: Literal["available", "partial", "unavailable"]
+    reason: Optional[str] = None
+    source: Optional[str] = None
+    price_basis: Optional[Literal["unadjusted", "provider_adjusted", "unknown"]] = None
+    data_mode: Optional[Literal["report_snapshot", "local_reconstruction", "provider_reconstruction"]] = None
+    price_cache: Optional[Literal["saved", "reused"]] = None
+    bars: List[ReportTechnicalChartBar] = Field(default_factory=list)
+    segments: List[ReportTechnicalChartSegment] = Field(default_factory=list)
+    mixed_price_basis: Optional[bool] = None
+
+
+class _TechnicalStudyWindow(_TechnicalChartPriceWindow):
+    indicators: ReportTechnicalChartIndicators = Field(default_factory=dict)
+    momentum_indicators: Optional[ReportTechnicalChartMomentum] = None
+
+
+class ReportTechnicalChart(_TechnicalStudyWindow):
+    report_id: int
+    report_at: Optional[AwareDatetime] = None
+
+
+class WatchlistTechnicalChart(_TechnicalStudyWindow):
+    interval: WatchlistTechnicalChartInterval = "1d"
+
+
+class StockSessionChart(_TechnicalChartPriceWindow):
+    interval: Literal["5m"] = "5m"
+    market_session: ReportTechnicalChartSession
 
 
 class HistoryItem(BaseModel):
@@ -107,6 +258,11 @@ class NewsIntelItem(BaseModel):
     title: str = Field(..., description="新闻标题")
     snippet: str = Field("", description="新闻摘要（最多200字）")
     url: str = Field(..., description="新闻链接")
+    publisher: Optional[str] = Field(None, description="来源提供的发布者或原文域名")
+    published_at: Optional[str] = Field(None, description="来源提供的发布日期或含时区的发布时间")
+    source_channel: Optional[str] = Field(None, description="采集渠道")
+    summary: Optional[str] = Field(None, description="与来源信息分开的摘要")
+    verification: Optional[Literal["source_metadata", "link_only"]] = Field(None, description="网页核验范围")
 
     model_config = ConfigDict(json_schema_extra={
         "example": {
@@ -149,6 +305,8 @@ class ReportMeta(BaseModel):
         None,
         description="历史报告元数据中的模型快照，仅用于展示；不参与运行时模型调用路径或配置路由",
     )
+    requested_model: Optional[str] = Field(None, description="该结果的请求模型或路由，已记录时提供")
+    response_model: Optional[str] = Field(None, description="生成后端实际在响应中报告的模型，未报告时为空")
     market_phase_summary: Optional[MarketPhaseSummary] = Field(
         None,
         description="本次分析市场阶段低敏摘要",
@@ -262,6 +420,104 @@ class AnalysisContextPackOverview(BaseModel):
     metadata: AnalysisContextPackOverviewMetadata = Field(default_factory=AnalysisContextPackOverviewMetadata)
 
 
+class VolumeProfileBin(BaseModel):
+    """One price interval and its share of the sampled volume."""
+
+    price_low: float = Field(gt=0, allow_inf_nan=False)
+    price_high: float = Field(gt=0, allow_inf_nan=False)
+    volume: float = Field(ge=0, allow_inf_nan=False)
+    volume_percent: float = Field(ge=0, le=100, allow_inf_nan=False)
+
+
+class UsVolumeProfile(BaseModel):
+    """An estimate of recent traded volume by minute close."""
+
+    stock_code: str = Field(min_length=1, max_length=16)
+    status: Literal["available", "unavailable"]
+    reason: Optional[Literal[
+        "unsupported_symbol", "provider_unavailable", "no_regular_session_data", "temporarily_busy",
+    ]] = None
+    source: Literal["alpaca_sip", "akshare_eastmoney"]
+    method: Literal["minute_close"]
+    bar_interval_minutes: Literal[1]
+    session_timezone: Literal["America/New_York"]
+    provider_symbol: Optional[str] = Field(None, max_length=24)
+    window_start: Optional[AwareDatetime] = None
+    window_end: Optional[AwareDatetime] = None
+    retrieved_at: Optional[AwareDatetime] = None
+    session_count: int = Field(ge=0, le=5)
+    includes_current_partial_session: bool = False
+    bar_count: int = Field(ge=0, le=2000)
+    total_volume: float = Field(ge=0, allow_inf_nan=False)
+    bins: List[VolumeProfileBin] = Field(default_factory=list, max_length=16)
+    used_in_analysis: Optional[StrictBool] = Field(None, description="有记录时，估算是否实际进入生成该报告的分析输入")
+
+    @field_serializer("window_start", "window_end", "retrieved_at")
+    def serialize_sample_time(self, stamp: Optional[datetime]) -> Optional[str]:
+        return stamp.isoformat() if stamp is not None else None
+
+    @model_validator(mode="after")
+    def validate_sample(self) -> "UsVolumeProfile":
+        if self.status == "available" and (
+            self.window_start is None or self.window_end is None or self.window_start > self.window_end
+            or self.bar_count == 0 or self.session_count == 0 or self.total_volume <= 0 or not self.bins
+            or any(bucket.price_high < bucket.price_low for bucket in self.bins)
+        ):
+            raise ValueError("available profile requires a valid minute sample and price intervals")
+        if self.status != "available" and self.used_in_analysis is True:
+            self.used_in_analysis = None
+        return self
+
+
+class StockMoveCatalyst(BaseModel):
+    title: str
+    url: str
+    publisher: str | None = None
+    published_at: str | None = None
+    relationship: Literal["issuer_event", "related_issuer_coverage", "reported_explanation"]
+    reported_factor: str | None = None
+
+
+class StockMoveComparison(BaseModel):
+    kind: Literal["benchmark", "sector"]
+    symbol: str | None = None
+    name: str
+    session_date: date
+    change_pct: FiniteFloat
+    relative_change_pct: FiniteFloat
+    relationship: Literal["same_direction", "opposite_direction", "flat"]
+    source: str
+    source_url: str | None = None
+
+
+class StockMoveRationale(BaseModel):
+    kind: Literal["publisher_attribution", "issuer_event", "co_movement", "unknown"]
+    text: str
+    source_url: str | None = None
+
+
+class StockMoveExplanation(BaseModel):
+    stock_code: str | None = None
+    status: Literal["available", "unavailable"]
+    reason: Literal["missing_market_session", "missing_comparable_prices"] | None = None
+    market: str | None = None
+    phase: str | None = None
+    session_date: date | None = None
+    previous_session_date: date | None = None
+    observed_at: AwareDatetime | None = None
+    direction: Literal["up", "down", "flat"] | None = None
+    change_pct: FiniteFloat | None = None
+    price: FiniteFloat | None = None
+    previous_close: FiniteFloat | None = None
+    currency: str | None = None
+    basis: Literal["completed_daily_close", "session_quote"] | None = None
+    price_basis: Literal["unadjusted", "provider_adjusted", "split_dividend_adjusted"] | None = None
+    source: str | None = None
+    explanation: StockMoveRationale | None = None
+    catalysts: list[StockMoveCatalyst] = Field(default_factory=list)
+    comparisons: list[StockMoveComparison] = Field(default_factory=list)
+
+
 class ReportDetails(BaseModel):
     """报告详情区"""
 
@@ -270,6 +526,7 @@ class ReportDetails(BaseModel):
         None,
         description="新闻检索未执行或零命中时的用户可见披露",
     )
+    news_search_status: Optional[NewsSearchStatus] = Field(None, description="生成报告时的新闻检索结果")
     raw_result: Optional[Any] = Field(None, description="原始分析结果（JSON）")
     context_snapshot: Optional[Any] = Field(None, description="分析时上下文快照（JSON）")
     analysis_context_pack_overview: Optional[AnalysisContextPackOverview] = Field(
@@ -282,9 +539,37 @@ class ReportDetails(BaseModel):
     sector_rankings: Optional[Any] = Field(None, description="板块涨跌榜（结构 {top, bottom}）")
     concept_rankings: Optional[Any] = Field(None, description="概念板块涨跌榜（结构 {top, bottom}）")
     market_structure: Optional[Any] = Field(None, description="市场结构上下文（题材层 + 个股位置层）")
+    us_volume_profile: Optional[UsVolumeProfile] = Field(None, description="美股分时成交量分布估算")
+    stock_move_explanation: StockMoveExplanation | None = Field(None, description="本次报告的可核实价格变动与关联消息")
 
     @model_validator(mode="after")
     def populate_context_derived_details(self) -> "ReportDetails":
+        if self.stock_move_explanation is None and isinstance(self.raw_result, dict):
+            move = self.raw_result.get("stock_move_explanation")
+            if isinstance(move, dict):
+                try:
+                    self.stock_move_explanation = StockMoveExplanation.model_validate(move)
+                except ValidationError:
+                    pass
+        if isinstance(self.context_snapshot, dict) and (
+            "us_volume_profile" in self.context_snapshot or US_VOLUME_PROFILE_USED_KEY in self.context_snapshot
+        ):
+            self.context_snapshot = dict(self.context_snapshot)
+            profile = self.context_snapshot.pop("us_volume_profile", None)
+            recorded = self.context_snapshot.pop(US_VOLUME_PROFILE_USED_KEY, None)
+            subject = self.analysis_context_pack_overview.subject if self.analysis_context_pack_overview else None
+            subject_market = (subject.market or "").casefold() if subject else ""
+            if (
+                self.us_volume_profile is None and isinstance(profile, dict)
+                and subject_market in {"", "us"}
+                and (profile.get("status") != "available" or is_valid_us_volume_profile(profile, subject.code if subject else None))
+            ):
+                try:
+                    self.us_volume_profile = UsVolumeProfile.model_validate({
+                        **profile, "used_in_analysis": recorded if isinstance(recorded, bool) else None,
+                    })
+                except ValidationError:
+                    pass
         if self.concept_rankings is None and self.context_snapshot is not None:
             try:
                 from src.utils.data_processing import extract_board_detail_fields

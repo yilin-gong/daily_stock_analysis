@@ -4,6 +4,11 @@ export type PortfolioCostMethod = 'fifo' | 'avg';
 export type PortfolioSide = 'buy' | 'sell';
 export type PortfolioCashDirection = 'in' | 'out';
 export type PortfolioCorporateActionType = 'cash_dividend' | 'split_adjustment';
+export type PortfolioPositionDecisionSignalState = 'active' | 'historical' | 'none' | 'unavailable';
+export type PortfolioPositionDecisionSignal = Pick<DecisionSignalItem,
+  'id' | 'stockCode' | 'market' | 'action' | 'actionLabel' | 'sourceType' | 'sourceReportId' | 'decisionProfile'
+  | 'status' | 'createdAt' | 'expiresAt' | 'reason' | 'riskSummary' | 'watchConditions' | 'horizon'
+>;
 
 export interface PortfolioAccountItem {
   id: number;
@@ -50,6 +55,9 @@ export interface PortfolioPositionItem {
   fxAvailable?: boolean;
   dataQuality?: 'ok' | 'partial' | string;
   limitations?: string[];
+  decisionSignalState?: PortfolioPositionDecisionSignalState;
+  decisionSignal?: PortfolioPositionDecisionSignal | null;
+  holdingAdvice?: string | null;
 }
 
 export interface PortfolioPositionAnalysisRequest {
@@ -115,12 +123,54 @@ export interface PortfolioSectorConcentrationItem {
   isAlert: boolean;
 }
 
+export interface PortfolioSectorCoverage {
+  classifiedCount?: number;
+  unclassifiedCount?: number;
+  failedCount?: number;
+  unsupportedCount?: number;
+  pendingCount?: number;
+}
+
+export interface PortfolioSectorDailyPnl {
+  status: 'available' | 'partial' | 'unavailable';
+  reason: 'no_positions' | 'unsupported_market' | 'market_calendar_unavailable' | 'missing_prices'
+    | 'missing_fx' | 'stale_fx' | 'unsupported_events' | 'incomplete_coverage' | null;
+  market: 'us';
+  currency: string;
+  sessionDate: string | null;
+  referenceDate: string | null;
+  priceSource: 'yfinance_daily_close' | 'alpaca_daily_close' | null;
+  refreshPending?: boolean;
+  totalPnlBase: number | null;
+  /** Counted by account, security, and ledger currency, including positions sold in full during the session. */
+  positionCount: number;
+  pricedCount: number;
+  /** Priced positions with a known sector. */
+  classifiedCount: number;
+  rows: Array<{ sector: string | null; pnlBase: number; positionCount: number }>;
+  exclusions: { missingPrices: number; missingFx: number; staleFx: number; unsupportedEvents: number };
+}
+
+export type PortfolioDrawdownUnavailableReason =
+  | 'no_history'
+  | 'insufficient_points'
+  | 'missing_prices'
+  | 'missing_fx'
+  | 'stale_fx'
+  | 'nonpositive_equity';
+
 export interface PortfolioDrawdownBlock {
+  method?: 'cashflow_adjusted_end_of_period';
   seriesPoints: number;
   maxDrawdownPct: number;
   currentDrawdownPct: number;
   alert: boolean;
   fxStale: boolean;
+  unavailableReason?: PortfolioDrawdownUnavailableReason | null;
+  firstSnapshotDate?: string | null;
+  latestSnapshotDate?: string | null;
+  excludedMissingPriceDates?: number;
+  excludedMissingFxDates?: number;
 }
 
 export interface PortfolioStopLossItem {
@@ -159,19 +209,25 @@ export interface PortfolioRiskResponse {
   currency: string;
   thresholds: Record<string, number>;
   concentration: {
+    coverageComplete?: boolean;
+    unavailableReason?: 'incomplete_valuation' | 'no_positions' | null;
     totalMarketValue: number;
     topWeightPct: number;
     alert: boolean;
     topPositions: PortfolioConcentrationItem[];
   };
   sectorConcentration: {
+    coverageComplete?: boolean;
     totalMarketValue: number;
     topWeightPct: number;
     alert: boolean;
     topSectors: PortfolioSectorConcentrationItem[];
-    coverage: Record<string, number>;
+    coverage: PortfolioSectorCoverage;
+    classifiedMarketValuePct?: number | null;
+    sources?: string[];
     errors: string[];
   };
+  sectorDailyPnl?: PortfolioSectorDailyPnl | null;
   drawdown: PortfolioDrawdownBlock;
   stopLoss: {
     nearAlert: boolean;

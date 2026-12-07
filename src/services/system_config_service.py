@@ -459,6 +459,7 @@ class SystemConfigService:
 
     def get_config(self, include_schema: bool = True, mask_token: str = "******") -> Dict[str, Any]:
         """Return display config values with mask metadata for server-masked fields."""
+        config_version = self._manager.get_config_version()
         saved_config_map = self._build_display_config_map(self._manager.read_config_map())
         runtime_config_map = self._build_runtime_display_config_map(saved_config_map)
         config_map = {
@@ -509,12 +510,18 @@ class SystemConfigService:
         )
 
         return {
-            "config_version": self._manager.get_config_version(),
+            "config_version": config_version,
             "mask_token": mask_token,
             "items": items,
             "llm_model_providers": sorted(get_litellm_model_providers()),
             "updated_at": self._manager.get_updated_at(),
         }
+
+    def get_watchlist_snapshot(self) -> tuple[list[str], str]:
+        """Read the effective stock list with the version that precedes the read."""
+        version = self._manager.get_config_version()
+        value = self._manager.read_config_map().get("STOCK_LIST")
+        return split_stock_list(value if value is not None else os.environ.get("STOCK_LIST", "")), version
 
     def validate(self, items: Sequence[Dict[str, str]], mask_token: str = "******") -> Dict[str, Any]:
         """Validate submitted items without writing to `.env`."""
@@ -2064,9 +2071,12 @@ class SystemConfigService:
         reload_now: bool = True,
     ) -> Dict[str, Any]:
         """Validate and persist updates into `.env`, then reload runtime config."""
-        current_version = self._manager.get_config_version()
-        if current_version != config_version:
-            raise ConfigConflictError(current_version=current_version)
+        def check_current() -> None:
+            current_version = self._manager.get_config_version()
+            if current_version != config_version:
+                raise ConfigConflictError(current_version=current_version)
+
+        check_current()
 
         issues = self._collect_issues(items=items, mask_token=mask_token)
         errors = [issue for issue in issues if issue["severity"] == "error"]
@@ -2091,6 +2101,7 @@ class SystemConfigService:
             updates=updates,
             sensitive_keys=sensitive_keys,
             mask_token=mask_token,
+            check_current=check_current,
         )
 
         warnings: List[str] = []
@@ -2149,6 +2160,15 @@ class SystemConfigService:
             except Exception as exc:  # pragma: no cover - defensive branch
                 logger.error("Runtime scheduler reconcile failed: %s", exc, exc_info=True)
                 warnings.append("Configuration updated but runtime scheduler reconcile failed")
+        elif self._runtime_scheduler is not None and submitted_keys & {
+            "AGENT_EVENT_MONITOR_ENABLED",
+            "AGENT_EVENT_MONITOR_INTERVAL_MINUTES",
+        }:
+            try:
+                self._runtime_scheduler.reconcile_background_tasks_from_config()
+            except Exception as exc:  # pragma: no cover - defensive branch
+                logger.error("Alert monitor reconcile failed: %s", exc, exc_info=True)
+                warnings.append("Configuration updated but alert monitor reconcile failed")
 
         return {
             "success": True,

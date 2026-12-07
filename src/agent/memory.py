@@ -71,6 +71,7 @@ class DecisionSignalReview:
     stock_code: str = ""
     sample_size: int = 0
     completed: int = 0
+    directional_sample_size: int = 0
     hit_rate_pct: Optional[float] = None
     avg_return_pct: Optional[float] = None
     common_miss_reasons: List[str] = field(default_factory=list)
@@ -83,6 +84,7 @@ class DecisionSignalReview:
             f"stock={self.stock_code}",
             f"completed={self.completed}",
             f"sample={self.sample_size}",
+            f"distinct_directional={self.directional_sample_size}",
         ]
         if self.confidence_adjustment != "observe" and self.hit_rate_pct is not None:
             parts.append(f"hit_rate={self.hit_rate_pct}%")
@@ -199,6 +201,7 @@ class AgentMemory:
                 stock_code=str(payload.get("stock_code") or stock_code),
                 sample_size=int(payload.get("sample_size") or 0),
                 completed=int(payload.get("completed") or 0),
+                directional_sample_size=int(payload.get("directional_sample_size") or 0),
                 hit_rate_pct=payload.get("hit_rate_pct"),
                 avg_return_pct=payload.get("avg_return_pct"),
                 common_miss_reasons=list(payload.get("common_miss_reasons") or []),

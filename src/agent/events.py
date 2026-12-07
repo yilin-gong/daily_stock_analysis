@@ -9,7 +9,7 @@ background task (e.g. via ``--schedule`` or a dedicated loop).
 Currently supported runtime events:
 - Price crossing threshold (above / below)
 - Price change percentage threshold (up / down)
-- Volume spike (> N× average)
+- Volume spike (> N× prior 20 completed sessions' average)
 
 Other alert types remain defined as enum placeholders for future
 extension, but config validation rejects them until the monitor can
@@ -333,31 +333,26 @@ class EventMonitor:
         return None
 
     async def _check_volume(self, rule: VolumeAlert) -> Optional[TriggeredAlert]:
-        """Check volume spike against recent average."""
+        """Check the latest completed session against its 20-session volume baseline."""
+        from src.services.alert_indicators import VOLUME_SPIKE_REQUESTED_DAYS, evaluate_volume_spike
+
         try:
             def _fetch_daily_data():
                 from data_provider import DataFetcherManager
 
                 fm = DataFetcherManager()
-                return fm.get_daily_data(rule.stock_code, days=20)
+                return fm.get_daily_data(rule.stock_code, days=VOLUME_SPIKE_REQUESTED_DAYS)
 
             result = await asyncio.to_thread(_fetch_daily_data)
-            # get_daily_data returns (df, source) tuple or None
-            if result is None:
+            if not isinstance(result, tuple) or len(result) != 2:
                 return None
             df, _source = result
-            if df is None or df.empty:
-                return None
-
-            avg_vol = df["volume"].mean()
-            latest_vol = df["volume"].iloc[-1]
-
-            if avg_vol > 0 and latest_vol > avg_vol * rule.multiplier:
+            evaluation = evaluate_volume_spike(rule.stock_code, rule.multiplier, df)
+            if evaluation.status == "triggered":
                 return TriggeredAlert(
                     rule=rule,
-                    current_value=latest_vol,
-                    message=f"📊 {rule.stock_code} volume spike: "
-                            f"{latest_vol:,.0f} ({latest_vol / avg_vol:.1f}× avg)",
+                    current_value=evaluation.observed_value,
+                    message=f"📊 {evaluation.message}",
                 )
         except Exception as exc:
             logger.debug("[EventMonitor] _check_volume error: %s", exc)

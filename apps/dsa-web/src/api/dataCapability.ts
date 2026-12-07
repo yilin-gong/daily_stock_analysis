@@ -1,6 +1,7 @@
 import type {
   DataCapabilityOverview,
   DataDatasetQuality,
+  DataDatasetStatus,
   DataPriorityView,
   DataProviderCapability,
 } from '../types/dataCapability';
@@ -14,7 +15,15 @@ type RawOverview = {
   warnings: string[];
 };
 
-const strings = (value: unknown): string[] => (Array.isArray(value) ? value.map(String) : []);
+const strings = (value: unknown): string[] => (
+  Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string') : []
+);
+const asRecord = (value: unknown): Record<string, unknown> | null => (
+  value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : null
+);
+const stringOrNull = (value: unknown) => typeof value === 'string' && value.trim() ? value : null;
+const providerStatuses = new Set(['ok', 'partial', 'unconfigured', 'unavailable', 'unknown']);
+const datasetStatuses = new Set([...providerStatuses, 'degraded', 'stale']);
 
 function mapProvider(raw: Record<string, unknown>): DataProviderCapability {
   return {
@@ -22,28 +31,54 @@ function mapProvider(raw: Record<string, unknown>): DataProviderCapability {
     label: String(raw.label ?? ''),
     enabled: Boolean(raw.enabled),
     configured: Boolean(raw.configured),
-    status: raw.status as DataProviderCapability['status'],
+    status: providerStatuses.has(String(raw.status)) ? raw.status as DataProviderCapability['status'] : 'unknown',
     priority: raw.priority == null ? null : Number(raw.priority),
     markets: strings(raw.markets),
     datasets: strings(raw.datasets),
-    datasetMarkets: (raw.dataset_markets as Record<string, string[]> | undefined) ?? {},
+    datasetMarkets: Object.fromEntries(Object.entries(asRecord(raw.dataset_markets) ?? {})
+      .map(([dataset, markets]) => [dataset, strings(markets)])),
     warnings: strings(raw.warnings),
+    lastSuccess: stringOrNull(raw.last_success),
+    observedMarkets: Object.fromEntries(Object.entries(asRecord(raw.observed_markets) ?? {}).flatMap(([market, value]) => {
+      const timestamp = stringOrNull(value);
+      return timestamp ? [[market.trim().toLowerCase(), timestamp]] : [];
+    })),
     lastError: raw.last_error == null ? null : String(raw.last_error),
     cooldown: raw.cooldown == null ? null : Boolean(raw.cooldown),
   };
 }
 
-function mapDataset(raw: Record<string, unknown>): DataDatasetQuality {
+function mapDatasetStatus(raw: Record<string, unknown>): DataDatasetStatus {
   return {
-    dataset: String(raw.dataset ?? ''),
-    status: raw.status as DataDatasetQuality['status'],
-    source: raw.source == null ? null : String(raw.source),
-    stale: raw.stale == null ? null : Boolean(raw.stale),
-    lastSuccess: raw.last_success == null ? null : String(raw.last_success),
-    lastError: raw.last_error == null ? null : String(raw.last_error),
+    status: datasetStatuses.has(String(raw.status)) ? raw.status as DataDatasetStatus['status'] : 'unknown',
+    source: stringOrNull(raw.source),
+    observedSource: stringOrNull(raw.observed_source),
+    stale: typeof raw.stale === 'boolean' ? raw.stale : null,
+    lastSuccess: stringOrNull(raw.last_success),
+    lastError: stringOrNull(raw.last_error),
     fallbackFrom: strings(raw.fallback_from),
-    coverage: (raw.coverage as Record<string, unknown> | null | undefined) ?? null,
     warnings: strings(raw.warnings),
+  };
+}
+
+function mapDataset(raw: Record<string, unknown>): DataDatasetQuality {
+  const coverage = asRecord(raw.coverage);
+  const status = mapDatasetStatus(raw);
+  const marketEntries = Object.entries(asRecord(coverage?.markets) ?? {});
+  const markets = Object.fromEntries(marketEntries.flatMap(([market, value]) => {
+    const record = asRecord(value);
+    return record ? [[market.toLowerCase(), mapDatasetStatus(record)]] : [];
+  }));
+  return {
+    ...status,
+    dataset: String(raw.dataset ?? ''),
+    observedSource: status.observedSource ?? stringOrNull(coverage?.observed_source),
+    coverage: coverage ? {
+      ...coverage,
+      markets,
+      observedMarket: stringOrNull(coverage.observed_market),
+      configuredSources: strings(coverage.configured_sources),
+    } : null,
   };
 }
 
@@ -64,7 +99,7 @@ export const dataCapabilityApi = {
       providers: response.data.providers.map(mapProvider),
       datasets: response.data.datasets.map(mapDataset),
       priorities: response.data.priorities.map(mapPriority),
-      warnings: response.data.warnings,
+      warnings: strings(response.data.warnings),
     };
   },
 };

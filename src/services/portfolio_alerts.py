@@ -421,12 +421,25 @@ def _evaluate_stop_loss(rule: PortfolioRiskAlert, report: Dict[str, Any]) -> Dic
         "mode": mode,
         "near_count": stop_loss.get("near_count", 0),
         "triggered_count": stop_loss.get("triggered_count", 0),
+        "evaluated_count": stop_loss.get("evaluated_count"),
+        "unavailable_count": stop_loss.get("unavailable_count"),
     })
+    unavailable = stop_loss.get("unavailable_count") or 0
+    if unavailable:
+        diagnostics.update(data_available=False, unavailable_reason="stop_loss_coverage_incomplete")
+        if not triggered:
+            return _portfolio_result(
+                rule, triggered=False, observed_value=None, threshold=threshold,
+                message=f"{_display_account(report)} stop-loss {mode}: {unavailable} positions could not be evaluated",
+                diagnostics=diagnostics, record_status="degraded",
+            )
     message = (
         f"{_display_account(report)} stop-loss {mode}: {len(affected)} affected symbols"
         if triggered
         else f"{_display_account(report)} stop-loss {mode}: no affected symbols"
     )
+    if unavailable:
+        message += f" ({unavailable} positions could not be evaluated)"
     return _portfolio_result(
         rule,
         triggered=triggered,
@@ -443,6 +456,13 @@ def _evaluate_concentration(rule: PortfolioRiskAlert, report: Dict[str, Any]) ->
     threshold = _threshold(report, "concentration_alert_pct")
     triggered = bool(concentration.get("alert"))
     diagnostics = _base_diagnostics(report, top_items=concentration.get("top_positions") or [])
+    if concentration.get("coverage_complete") is False:
+        diagnostics.update({"data_available": False, "unavailable_reason": concentration.get("unavailable_reason")})
+        return _portfolio_result(
+            rule, triggered=False, observed_value=None, threshold=threshold,
+            message=f"{_display_account(report)} concentration valuation is incomplete",
+            diagnostics=diagnostics, record_status="skipped",
+        )
     diagnostics.update({
         "total_market_value": concentration.get("total_market_value"),
         "top_weight_pct": observed,
@@ -464,6 +484,13 @@ def _evaluate_drawdown(rule: PortfolioRiskAlert, report: Dict[str, Any]) -> Dict
     threshold = _threshold(report, "drawdown_alert_pct")
     triggered = bool(drawdown.get("alert"))
     diagnostics = _base_diagnostics(report)
+    if drawdown.get("unavailable_reason"):
+        diagnostics.update({"data_available": False, "unavailable_reason": drawdown["unavailable_reason"]})
+        return _portfolio_result(
+            rule, triggered=False, observed_value=None, threshold=threshold,
+            message=f"{_display_account(report)} drawdown history is unavailable",
+            diagnostics=diagnostics, record_status="skipped",
+        )
     diagnostics.update({
         "series_points": drawdown.get("series_points"),
         "current_drawdown_pct": drawdown.get("current_drawdown_pct"),

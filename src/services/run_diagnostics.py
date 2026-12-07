@@ -11,11 +11,14 @@ from __future__ import annotations
 import logging
 import re
 import uuid
+from collections import Counter
 from collections.abc import Mapping
 from contextvars import ContextVar, Token
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Any, Callable, Dict, List, Optional
+
+from src.services.empty_news import persisted_news_search_status
 
 logger = logging.getLogger(__name__)
 
@@ -156,6 +159,8 @@ class ProviderRun:
     cache_hit: Optional[bool] = None
     stale_seconds: Optional[int] = None
     record_count: Optional[int] = None
+    reported_credits: Optional[float] = None
+    estimated_credits: Optional[float] = None
     created_at: str = field(default_factory=lambda: datetime.now().isoformat())
 
     def to_dict(self) -> Dict[str, Any]:
@@ -173,6 +178,8 @@ class ProviderRun:
             "cache_hit": self.cache_hit,
             "stale_seconds": self.stale_seconds,
             "record_count": self.record_count,
+            "reported_credits": self.reported_credits,
+            "estimated_credits": self.estimated_credits,
             "created_at": self.created_at,
         }
         return {key: value for key, value in payload.items() if value is not None}
@@ -541,6 +548,8 @@ _DATA_TYPE_LABELS = {
     "technical": "技术指标",
     "news": "新闻舆情",
     "news_search": "新闻舆情",
+    "news_search_usage": "新闻检索用量",
+    "news_search_policy": "新闻来源策略",
     "fundamental": "基本面",
     "fundamentals": "基本面",
     "belong_boards": "所属板块",
@@ -674,6 +683,8 @@ def _provider_flow_event(
                 "operation": run.operation,
                 "duration_ms": run.latency_ms,
                 "record_count": run.record_count,
+                "reported_credits": run.reported_credits,
+                "estimated_credits": run.estimated_credits,
                 "fallback_from": run.fallback_from,
                 "fallback_to": run.fallback_to,
                 "error_type": run.error_type,
@@ -879,6 +890,8 @@ def record_provider_run(
     cache_hit: Optional[bool] = None,
     stale_seconds: Optional[int] = None,
     record_count: Optional[int] = None,
+    reported_credits: Optional[float] = None,
+    estimated_credits: Optional[float] = None,
 ) -> None:
     """Append a provider attempt to the active context without affecting callers."""
     context = get_current_diagnostic_context()
@@ -901,6 +914,8 @@ def record_provider_run(
                 cache_hit=cache_hit,
                 stale_seconds=stale_seconds,
                 record_count=record_count,
+                reported_credits=reported_credits,
+                estimated_credits=estimated_credits,
             )
         )
     except Exception as exc:  # pragma: no cover - defensive fail-open guard
@@ -1131,6 +1146,14 @@ def _reconcile_daily_provider_with_analysis_input(
     context_snapshot: Dict[str, Any],
 ) -> RunDiagnosticComponent:
     input_block = _analysis_input_block(context_snapshot, "daily_bars")
+    if component.status == "unknown" and input_block.get("status") == "available":
+        return _component(
+            component.key,
+            component.label,
+            "ok",
+            "本次分析已使用日线数据，没有新抓取记录",
+            {"analysis_input_source": input_block.get("source"), "evidence_scope": "analysis_input_only"},
+        )
     input_message = _analysis_input_status_message(input_block)
     if not input_message or component.status not in {"ok", "degraded"}:
         return component
@@ -1172,11 +1195,17 @@ def _provider_component(
     if not runs:
         return _component(key, label, "unknown", f"{label}未记录诊断信息")
 
-    successes = [run for run in runs if run.get("success") is True]
+    successes = [index for index, run in enumerate(runs) if run.get("success") is True]
     failures = [run for run in runs if run.get("success") is False]
     last_run = runs[-1]
     if successes:
-        success_run = successes[-1]
+        if data_type == "realtime_quote":
+            # Later attempts can fill optional fields without changing the price source.
+            selected = successes[0]
+            failures = [run for run in runs[:selected] if run.get("success") is False]
+        else:
+            selected = successes[-1]
+        success_run = runs[selected]
         provider = success_run.get("provider") or "unknown"
         record_count = success_run.get("record_count")
         details = {
@@ -1230,6 +1259,28 @@ def _news_component(context_snapshot: Dict[str, Any], raw_result: Dict[str, Any]
     has_retrieval_news = "news_retrieval_content" in context_snapshot
     has_snapshot_news = has_retrieval_news or "news_content" in context_snapshot
     news_result_count = context_snapshot.get("news_result_count")
+    if (
+        input_block.get("status") == "available"
+        and (not isinstance(news_result_count, int) or news_result_count <= 0)
+    ):
+        return _component(
+            "news",
+            label,
+            "ok",
+            "本次分析已使用新闻内容",
+            {"analysis_input_source": input_block.get("source"), "evidence_scope": "analysis_input_only"},
+        )
+    search_status = persisted_news_search_status(raw_result, context_snapshot)
+    empty_states = {
+        "no_results": ("degraded", "新闻检索未返回结果"),
+        "filtered": ("degraded", "新闻候选未通过日期、相关性或来源核验"),
+        "unconfigured": ("unknown", "未配置新闻检索渠道"),
+        "error": ("failed", "新闻检索失败"),
+        "not_searched": ("unknown", "本次未执行新闻检索"),
+    }
+    if search_status in empty_states:
+        status, message = empty_states[search_status]
+        return _component("news", label, status, message, {"search_status": search_status})
     if isinstance(news_result_count, int):
         if news_result_count > 0:
             if input_message:
@@ -1274,6 +1325,65 @@ def _news_component(context_snapshot: Dict[str, Any], raw_result: Dict[str, Any]
     if has_snapshot_news and not has_retrieval_news:
         return _component("news", label, "unknown", "新闻检索未记录原始证据，可能未尝试或未启用")
     return _component("news", label, "unknown", "新闻搜索未记录诊断信息")
+
+
+def _attach_news_usage(
+    component: RunDiagnosticComponent, provider_runs: List[Dict[str, Any]],
+) -> RunDiagnosticComponent:
+    attempts = [
+        run for run in provider_runs
+        if run.get("data_type") == "news_search_usage" and run.get("provider") == "Tavily"
+    ]
+    scheduled = any(
+        run.get("data_type") == "news_search_policy" and run.get("operation") == "free_sources_only"
+        and run.get("success") is True
+        for run in provider_runs
+    )
+    search_calls = Counter(
+        safe_diagnostic_key(run["provider"]) for run in provider_runs
+        if run.get("data_type") == "news_search" and not run.get("cache_hit")
+        and isinstance(run.get("provider"), str)
+    )
+    if search_calls:
+        component.details["provider_search_calls"] = dict(search_calls)
+    if not attempts and not scheduled:
+        return component
+
+    reported = []
+    estimated = []
+    unknown = 0
+    for run in attempts:
+        actual = run.get("reported_credits")
+        estimate = run.get("estimated_credits")
+        if type(actual) in (int, float) and 0 <= actual <= 1_000_000:
+            reported.append(actual)
+        elif type(estimate) in (int, float) and 0 <= estimate <= 1_000_000:
+            estimated.append(estimate)
+        else:
+            unknown += 1
+    component.details.update(
+        news_search_policy="free_sources_only" if scheduled else "manual",
+        tavily_http_attempts=sum(run.get("operation") == "basic_http_dispatch" for run in attempts),
+        tavily_sdk_dispatches=sum(run.get("operation") == "basic_sdk_dispatch" for run in attempts),
+        tavily_attempts_without_credit_data=unknown,
+    )
+    if reported:
+        component.details["tavily_reported_credits"] = sum(reported)
+    if estimated:
+        component.details["tavily_estimated_credits"] = sum(estimated)
+
+    if scheduled and not attempts:
+        component.message += "。定时检索只用 Codex 网搜及公开来源，Tavily 请求 0 次。"
+    else:
+        descriptions = [f"Tavily 调用 {len(attempts)} 次"]
+        if reported:
+            descriptions.append(f"供应商已报告 {sum(reported):g} 积分")
+        if estimated:
+            descriptions.append(f"另有 {sum(estimated):g} 积分按基础搜索单价估算")
+        if unknown:
+            descriptions.append(f"{unknown} 次无积分数据")
+        component.message += "。" + "，".join(descriptions) + "。"
+    return component
 
 
 def _llm_component(diagnostics: Dict[str, Any], raw_result: Dict[str, Any]) -> RunDiagnosticComponent:
@@ -1447,7 +1557,7 @@ def build_run_diagnostic_summary(
             daily_data_component,
             snapshot,
         ),
-        "news": _news_component(snapshot, raw),
+        "news": _attach_news_usage(_news_component(snapshot, raw), provider_runs),
         "llm": _llm_component(diagnostics, raw),
         "notification": _notification_component(diagnostics),
         "history": _history_component(diagnostics, report_saved),

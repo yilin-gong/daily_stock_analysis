@@ -10,6 +10,10 @@ from datetime import datetime, timezone
 from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Sequence
 
 from src.config import get_config
+from src.services.alpaca_volume_data import alpaca_volume_configured
+from src.services.data_center_observations import DataCenterObservation, load_data_center_evidence
+from src.services.run_diagnostics import sanitize_diagnostic_text
+from src.utils.sanitize import sanitize_decision_signal_text
 
 logger = logging.getLogger(__name__)
 
@@ -59,6 +63,7 @@ _PROVIDER_DEFINITIONS: Sequence[_ProviderDefinition] = (
             "index.daily": ("cn",),
             "market.overview": ("cn",),
             "financial.snapshot": ("cn",),
+            "volume.profile": ("us",),
         },
         builtin=True,
     ),
@@ -150,6 +155,7 @@ _PROVIDER_DEFINITIONS: Sequence[_ProviderDefinition] = (
         label="Finnhub",
         fetcher_name="FinnhubFetcher",
         dataset_markets={
+            "quote.realtime": ("us",),
             "kline.daily": ("us",),
         },
     ),
@@ -158,8 +164,15 @@ _PROVIDER_DEFINITIONS: Sequence[_ProviderDefinition] = (
         label="Alpha Vantage",
         fetcher_name="AlphaVantageFetcher",
         dataset_markets={
+            "quote.realtime": ("us",),
             "kline.daily": ("us",),
         },
+    ),
+    _ProviderDefinition(
+        name="alpaca",
+        label="Alpaca SIP",
+        fetcher_name=None,
+        dataset_markets={"volume.profile": ("us",)},
     ),
 )
 
@@ -251,8 +264,17 @@ class DataCapabilityService:
         fetchers = self._fetchers_snapshot()
         providers = self._build_provider_capabilities(fetchers)
         provider_map = {item["name"]: item for item in providers}
+        evidence = load_data_center_evidence()
         priorities = self._build_priority_views(fetchers)
         datasets = self._build_dataset_quality(provider_map, priorities, fetchers)
+        self._attach_observations(datasets, evidence.datasets)
+        provider_observations: Dict[str, Dict[str, str]] = {}
+        for (name, market), observation in evidence.providers.items():
+            provider_observations.setdefault(name, {})[market] = observation.last_success
+        for provider in providers:
+            observed_markets = provider_observations.get(provider["name"])
+            if observed_markets:
+                provider.update(observed_markets=observed_markets, last_success=max(observed_markets.values()))
         warnings = self._build_global_warnings(provider_map, priorities)
 
         return {
@@ -262,6 +284,36 @@ class DataCapabilityService:
             "priorities": priorities,
             "warnings": warnings,
         }
+
+    @staticmethod
+    def _attach_observations(
+        datasets: List[Dict[str, Any]],
+        observations: Mapping[tuple[str, str], DataCenterObservation],
+    ) -> None:
+        """Expose successful recorded requests separately from current route readiness."""
+        for dataset in datasets:
+            records = {
+                market: observation for (name, market), observation in observations.items()
+                if name == dataset["dataset"]
+            }
+            if not records:
+                continue
+            dataset["warnings"] = [
+                warning for warning in dataset["warnings"] if warning != "news_sources_configured_unverified"
+            ]
+            coverage = dataset["coverage"] or {}
+            markets = coverage.setdefault("markets", {})
+            for market, observation in records.items():
+                bucket = markets.setdefault(market, {
+                    "status": dataset["status"],
+                    "source": dataset["source"],
+                    "fallback_from": [],
+                    "warnings": list(dataset["warnings"]),
+                })
+                bucket.update(last_success=observation.last_success, observed_source=observation.provider)
+            latest_market, latest = max(records.items(), key=lambda item: item[1].last_success)
+            coverage.update(observed_source=latest.provider, observed_market=latest_market)
+            dataset.update(coverage=coverage, last_success=latest.last_success)
 
     def _fetchers_snapshot(self) -> List[Any]:
         manager = self.fetcher_manager
@@ -295,6 +347,9 @@ class DataCapabilityService:
 
             if not configured and not definition.builtin:
                 status = "unconfigured"
+            elif definition.fetcher_name is None:
+                status = "unknown"
+                warnings.append("runtime_probe_not_performed")
             elif fetcher is None and enabled:
                 status = "unavailable"
                 warnings.append("provider_not_initialized")
@@ -382,6 +437,8 @@ class DataCapabilityService:
             return _truthy(getattr(self.config, "finnhub_api_key", None))
         if name == "alphavantage":
             return _truthy(getattr(self.config, "alphavantage_api_key", None))
+        if name == "alpaca":
+            return alpaca_volume_configured()
         return False
 
     def _provider_priority(self, definition: _ProviderDefinition, fetcher: Any) -> Optional[int]:
@@ -403,7 +460,7 @@ class DataCapabilityService:
         for attr in ("last_error", "_last_error"):
             value = getattr(fetcher, attr, None)
             if value:
-                return " ".join(str(value).split())
+                return sanitize_diagnostic_text(sanitize_decision_signal_text(value))
         return None
 
     def _build_priority_views(self, fetchers: Sequence[Any]) -> List[Dict[str, Any]]:
@@ -441,7 +498,13 @@ class DataCapabilityService:
                 "us.realtime",
                 self._us_realtime_priority(fetchers),
                 "DataFetcherManager US realtime route",
-                known_sources={"longbridge", "yfinance"},
+                known_sources={"longbridge", "yfinance", "finnhub", "alphavantage"},
+            ),
+            self._priority_view(
+                "us.volume.profile",
+                ["alpaca", "akshare"] if alpaca_volume_configured() else ["akshare"],
+                "US volume profile route",
+                known_sources={"alpaca", "akshare"},
             ),
             self._priority_view(
                 "daily.generic",
@@ -467,12 +530,12 @@ class DataCapabilityService:
                 "ScreeningService snapshot priority",
                 known_sources=_SCREENING_SOURCES,
             ),
-            self._priority_view(
-                "news.events",
-                ["intelligence", "search"],
-                "IntelligenceSource/SearchService",
-                known_sources={"intelligence", "search"},
-            ),
+            {
+                "scenario": "news.events",
+                "providers": self._news_sources(),
+                "source": "Configured news channels",
+                "warnings": [],
+            },
         ]
 
     def _market_overview_priority(self, generic_daily: Sequence[str]) -> List[str]:
@@ -503,8 +566,11 @@ class DataCapabilityService:
             longbridge,
             capability="realtime_quote",
         ):
-            return ["longbridge", "yfinance"]
-        return ["yfinance", "longbridge"]
+            order = ["LongbridgeFetcher", "YfinanceFetcher"]
+        else:
+            order = ["YfinanceFetcher", "LongbridgeFetcher"]
+        order.extend(("FinnhubFetcher", "AlphaVantageFetcher"))
+        return [_FETCHER_TO_PROVIDER[name] for name in order if name in fetcher_map]
 
     @staticmethod
     def _priority_view(
@@ -577,6 +643,13 @@ class DataCapabilityService:
                 status_resolvers=self._daily_status_resolvers(fetchers, provider_map),
             ),
             self._aggregate_market_dataset(
+                dataset="volume.profile",
+                market_priorities={"us": priority_map.get("us.volume.profile", {})},
+                provider_map=provider_map,
+                # Availability probes for AkShare's other datasets do not test its US minute endpoint.
+                status_resolvers={"us": lambda _token: "unknown"},
+            ),
+            self._aggregate_market_dataset(
                 dataset="index.daily",
                 market_priorities={
                     "cn.exchange": priority_map.get("cn.index.daily", {}),
@@ -604,7 +677,7 @@ class DataCapabilityService:
                 disabled=not bool(getattr(self.config, "enable_fundamental_pipeline", True)),
                 disabled_warning="fundamental_pipeline_disabled",
             ),
-            self._news_events_dataset(),
+            self._news_events_dataset(priority_map.get("news.events", {}).get("providers", [])),
             self._screening_dataset(priority_map.get("screening.snapshot", {})),
             self._alert_monitor_dataset(),
             self._local_dataset("portfolio.account", "portfolio"),
@@ -846,7 +919,7 @@ class DataCapabilityService:
 
     def _us_daily_priority(self, fetchers: Sequence[Any]) -> List[str]:
         available = {
-            provider
+            provider: getattr(fetcher, "priority", 99)
             for fetcher in fetchers
             if (provider := _FETCHER_TO_PROVIDER.get(str(getattr(fetcher, "name", ""))))
             in {"longbridge", "finnhub", "alphavantage", "yfinance"}
@@ -857,7 +930,10 @@ class DataCapabilityService:
             if "longbridge" in available
             else ["finnhub", "alphavantage", "yfinance", "longbridge"]
         )
-        return [provider for provider in preferred if provider in available]
+        candidates = [provider for provider in preferred if provider in available]
+        if "longbridge" in available:
+            return ["longbridge", *sorted(candidates[1:], key=available.__getitem__)]
+        return sorted(candidates, key=available.__getitem__)
 
     @staticmethod
     def _fetcher_available_for_capability(fetcher: Any, *, capability: str) -> bool:
@@ -1140,18 +1216,63 @@ class DataCapabilityService:
             disabled_warning="agent_event_monitor_not_running",
         )
 
+    def _news_sources(self) -> List[str]:
+        """List configured news channels without probing providers."""
+        sources = []
+        if (
+            getattr(self.config, "news_intel_auto_fetch_enabled", False)
+            or self._has_enabled_intelligence_source()
+        ):
+            sources.append("intelligence")
+        if os.getenv("DSA_CODEX_NEWS_ENABLED", "").lower() == "true":
+            sources.append("codex_web")
+        search_providers = ("bocha", "tavily", "brave", "serpapi", "anspire", "minimax")
+        sources.extend(
+            name for name in search_providers if getattr(self.config, f"{name}_api_keys", None)
+        )
+        if (
+            getattr(self.config, "searxng_base_urls", None)
+            or getattr(self.config, "searxng_public_instances_enabled", False)
+        ):
+            sources.append("searxng")
+        if _truthy(getattr(self.config, "finnhub_api_key", None)):
+            sources.append("finnhub")
+        return sources
+
     @staticmethod
-    def _news_events_dataset() -> Dict[str, Any]:
+    def _has_enabled_intelligence_source() -> bool:
+        try:
+            from sqlalchemy import select
+
+            from src.storage import DatabaseManager, IntelligenceSource
+
+            # Inspect the existing connection without initializing or migrating storage.
+            db = DatabaseManager._instance
+            if db is None:
+                return False
+            with db.get_session() as session:
+                source_id = session.scalar(
+                    select(IntelligenceSource.id).where(IntelligenceSource.enabled.is_(True)).limit(1)
+                )
+                return source_id is not None
+        except Exception as exc:  # noqa: BLE001 - diagnostics must fail open.
+            logger.debug("Could not read persisted intelligence source state (%s)", type(exc).__name__)
+            return False
+
+    @staticmethod
+    def _news_events_dataset(configured_sources: Sequence[str]) -> Dict[str, Any]:
         return {
             "dataset": "news.events",
-            "status": "unknown",
+            "status": "unknown" if configured_sources else "unconfigured",
             "source": None,
             "stale": None,
             "last_success": None,
             "last_error": None,
             "fallback_from": [],
-            "coverage": None,
-            "warnings": ["runtime_probe_not_performed"],
+            "coverage": {"configured_sources": list(configured_sources)},
+            "warnings": [
+                "news_sources_configured_unverified" if configured_sources else "news_sources_unconfigured"
+            ],
         }
 
     def _screening_dataset(self, priority: Dict[str, Any]) -> Dict[str, Any]:

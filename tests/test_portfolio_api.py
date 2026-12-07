@@ -675,6 +675,55 @@ class PortfolioApiTestCase(unittest.TestCase):
         self.assertEqual(detail.get("error"), "portfolio_oversell")
         self.assertIn("Oversell detected", detail.get("message", ""))
 
+    def test_portfolio_mutations_that_break_later_sales_return_409_and_rollback(self) -> None:
+        prefix = "/api/v1/portfolio"
+        for mutation in ("delete_buy", "add_reverse_split", "delete_forward_split"):
+            with self.subTest(mutation=mutation):
+                account = self.client.post(
+                    f"{prefix}/accounts",
+                    json={"name": mutation, "broker": "Demo", "market": "us", "base_currency": "USD"},
+                )
+                self.assertEqual(account.status_code, 200, account.text)
+                account_id = account.json()["id"]
+                identity = {"account_id": account_id, "symbol": "AAPL"}
+                buy = self.client.post(f"{prefix}/trades", json={
+                    **identity, "trade_date": "2026-01-02", "side": "buy", "quantity": 100, "price": 10,
+                })
+                self.assertEqual(buy.status_code, 200, buy.text)
+                split = None
+                if mutation == "delete_forward_split":
+                    split = self.client.post(f"{prefix}/corporate-actions", json={
+                        **identity, "effective_date": "2026-01-05", "action_type": "split_adjustment", "split_ratio": 2,
+                    })
+                    self.assertEqual(split.status_code, 200, split.text)
+                sale = self.client.post(f"{prefix}/trades", json={
+                    **identity, "trade_date": "2026-01-09", "side": "sell",
+                    "quantity": 150 if split is not None else 60, "price": 11,
+                })
+                late_buy = self.client.post(f"{prefix}/trades", json={
+                    **identity, "trade_date": "2026-01-12", "side": "buy", "quantity": 100, "price": 10,
+                })
+                self.assertEqual(sale.status_code, 200, sale.text)
+                self.assertEqual(late_buy.status_code, 200, late_buy.text)
+
+                if mutation == "delete_buy":
+                    response = self.client.delete(f"{prefix}/trades/{buy.json()['id']}")
+                elif split is not None:
+                    response = self.client.delete(f"{prefix}/corporate-actions/{split.json()['id']}")
+                else:
+                    response = self.client.post(f"{prefix}/corporate-actions", json={
+                        **identity, "effective_date": "2026-01-05", "action_type": "split_adjustment", "split_ratio": 0.5,
+                    })
+                self.assertEqual(response.status_code, 409, response.text)
+                body = response.json()
+                self.assertEqual(body["error"], "portfolio_oversell")
+                self.assertIn("2026-01-09", body["message"])
+
+                trades = self.client.get(f"{prefix}/trades", params={"account_id": account_id}).json()["items"]
+                actions = self.client.get(f"{prefix}/corporate-actions", params={"account_id": account_id}).json()["items"]
+                self.assertEqual({row["id"] for row in trades}, {buy.json()["id"], sale.json()["id"], late_buy.json()["id"]})
+                self.assertEqual([row["id"] for row in actions], [split.json()["id"]] if split is not None else [])
+
     def test_duplicate_full_close_sell_still_returns_conflict(self) -> None:
         create_resp = self.client.post(
             "/api/v1/portfolio/accounts",

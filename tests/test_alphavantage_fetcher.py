@@ -10,6 +10,8 @@ from unittest.mock import patch, MagicMock
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
 
+from data_provider.realtime_types import RealtimeSource
+
 
 def _make_mock_response(json_data, status_code=200):
     resp = MagicMock()
@@ -108,10 +110,37 @@ class TestAlphaVantageFetcherFetchRaw(unittest.TestCase):
 
     @patch('data_provider.alphavantage_fetcher.requests.get')
     def test_fetch_raw_http_error(self, mock_get):
-        from data_provider.base import DataFetchError
-        mock_get.side_effect = Exception("connection timeout")
-        with self.assertRaises(DataFetchError):
+        import traceback
+
+        import requests
+
+        from data_provider.base import DataFetchError, summarize_exception, unwrap_exception
+
+        mock_get.side_effect = requests.HTTPError(
+            f"failure: https://www.alphavantage.co/query?apikey={self.fetcher._api_key}",
+        )
+        with self.assertRaises(DataFetchError) as failure:
             self.fetcher._fetch_raw_data('AAPL', '2024-06-10', '2024-06-11')
+        self.assertIs(unwrap_exception(failure.exception), failure.exception)
+        self.assertNotIn(self.fetcher._api_key, str(summarize_exception(failure.exception)))
+        self.assertNotIn(self.fetcher._api_key, ''.join(traceback.format_exception(failure.exception)))
+        with self.assertLogs("data_provider.alphavantage_fetcher", level="DEBUG") as logs:
+            self.assertIsNone(self.fetcher.get_stock_name("AAPL"))
+        self.assertNotIn(self.fetcher._api_key, " ".join(logs.output))
+
+    @patch('data_provider.alphavantage_fetcher.requests.get')
+    def test_invalid_daily_data_does_not_echo_provider_payload(self, mock_get):
+        from data_provider.base import DataFetchError, summarize_exception
+
+        for payload in (
+            {"Error Message": self.fetcher._api_key},
+            {"Note": self.fetcher._api_key},
+            {"Time Series (Daily)": {"2024-06-10": {"4. close": self.fetcher._api_key}}},
+        ):
+            mock_get.return_value = _make_mock_response(payload)
+            with self.assertRaises(DataFetchError) as failure:
+                self.fetcher._fetch_raw_data("AAPL", "2024-06-10", "2024-06-11")
+            self.assertNotIn(self.fetcher._api_key, str(summarize_exception(failure.exception)))
 
 
 class TestAlphaVantageFetcherRealtimeQuote(unittest.TestCase):
@@ -132,6 +161,7 @@ class TestAlphaVantageFetcherRealtimeQuote(unittest.TestCase):
                 '04. low': '148.0',
                 '05. price': '150.0',
                 '06. volume': '5000000',
+                '07. latest trading day': '2024-06-11',
                 '08. previous close': '148.0',
                 '09. change': '2.0',
                 '10. change percent': '1.3514%',
@@ -141,10 +171,43 @@ class TestAlphaVantageFetcherRealtimeQuote(unittest.TestCase):
         self.assertIsNotNone(quote)
         self.assertEqual(quote.code, 'AAPL')
         self.assertAlmostEqual(quote.price, 150.0)
+        self.assertIs(quote.source, RealtimeSource.ALPHAVANTAGE)
+        self.assertEqual(quote.quote_date, "2024-06-11")
+        self.assertIsNone(quote.provider_timestamp)
+
+    @patch('data_provider.alphavantage_fetcher.requests.get')
+    def test_unusable_date_keeps_price_without_freshness(self, mock_get):
+        with patch.object(self.fetcher, 'random_sleep'):
+            for value in (None, 20240611, '20240611', '2024-02-30', '2099-06-11'):
+                with self.subTest(value=value):
+                    mock_get.return_value = _make_mock_response({
+                        'Global Quote': {'05. price': '150.0', '07. latest trading day': value},
+                    })
+                    quote = self.fetcher.get_realtime_quote('AAPL')
+                    self.assertEqual(quote.price, 150.0)
+                    self.assertIsNone(quote.quote_date)
+                    self.assertIsNone(quote.provider_timestamp)
 
     def test_realtime_quote_non_us_stock(self):
         quote = self.fetcher.get_realtime_quote('600519')
         self.assertIsNone(quote)
+
+    @patch('data_provider.alphavantage_fetcher.requests.get')
+    def test_realtime_provider_notices_are_classified_without_raw_contents(self, mock_get):
+        from data_provider.base import DataFetchError
+
+        with patch.object(self.fetcher, 'random_sleep'):
+            for payload, expected in (
+                ({'Note': 'Call frequency exceeded private-request-id'}, 'rate limit'),
+                ({'Information': 'This is a premium endpoint private-request-id'}, 'premium entitlement'),
+                ({'Information': 'Invalid API key private-request-id'}, 'key missing or invalid'),
+                ({'Error Message': 'Invalid symbol private-request-id'}, 'rejected the quote request'),
+            ):
+                with self.subTest(expected=expected):
+                    mock_get.return_value = _make_mock_response(payload)
+                    with self.assertRaisesRegex(DataFetchError, expected) as raised:
+                        self.fetcher.get_realtime_quote('AAPL')
+                    self.assertNotIn('private-request-id', str(raised.exception))
 
 
 class TestAlphaVantageFetcherStockName(unittest.TestCase):

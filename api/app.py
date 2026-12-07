@@ -238,6 +238,10 @@ def _load_runtime_scheduler_args() -> dict:
 @asynccontextmanager
 async def app_lifespan(app: FastAPI):
     """Initialize and release shared services for the app lifecycle."""
+    from src.services.intelligence_service import run_news_monitor_worker
+    from src.services.us_session_scheduler import (
+        run_us_session_automation, us_session_automation_enabled, us_session_report_schedule,
+    )
     from src.services.watchlist_quotes import run_watchlist_quote_worker, watchlist_quotes_enabled
 
     runtime_owns_schedule = os.getenv(CLI_SCHEDULER_OWNER_ENV, "").strip().lower() not in {
@@ -277,11 +281,16 @@ async def app_lifespan(app: FastAPI):
     os.environ.pop(RUNTIME_SCHEDULER_RUN_IMMEDIATELY_ENV, None)
     os.environ.pop(RUNTIME_SCHEDULER_SUPPRESS_START_ENV, None)
     os.environ.pop(RUNTIME_SCHEDULER_ARGS_ENV, None)
+    us_automation_enabled = us_session_automation_enabled()
+    exchange_options = {
+        "exchange_schedule_active": lambda config: any(us_session_report_schedule(config)),
+    } if us_automation_enabled else {}
     runtime_scheduler_service = RuntimeSchedulerService(
         owns_schedule=runtime_owns_schedule,
         force_enabled=runtime_force_enabled,
         run_immediately_in_background=True,
         schedule_args_overrides=runtime_scheduler_args,
+        **exchange_options,
     )
     app.state.runtime_scheduler_service = runtime_scheduler_service
     if not runtime_suppress_start:
@@ -300,9 +309,19 @@ async def app_lifespan(app: FastAPI):
     watchlist_quote_task = (
         asyncio.create_task(run_watchlist_quote_worker()) if watchlist_quotes_enabled() else None
     )
+    us_session_task = asyncio.create_task(run_us_session_automation()) if us_automation_enabled else None
+    news_monitor_task = asyncio.create_task(run_news_monitor_worker()) if not runtime_suppress_start else None
     try:
         yield
     finally:
+        if news_monitor_task is not None:
+            news_monitor_task.cancel()
+            with suppress(asyncio.CancelledError):
+                await news_monitor_task
+        if us_session_task is not None:
+            us_session_task.cancel()
+            with suppress(asyncio.CancelledError):
+                await us_session_task
         if watchlist_quote_task is not None:
             watchlist_quote_task.cancel()
             with suppress(asyncio.CancelledError):
@@ -520,6 +539,17 @@ def create_app(static_dir: Optional[Path] = None) -> FastAPI:
     # ============================================================
     
     if has_frontend:
+        @app.api_route("/build-info.json", methods=["GET", "HEAD"], include_in_schema=False)
+        async def serve_frontend_build_info():
+            build_info = _resolve_asset_path(static_dir, "build-info.json")
+            if build_info is None or not build_info.is_file():
+                return Response(status_code=404, headers=_FRONTEND_INDEX_NO_CACHE_HEADERS)
+            return FileResponse(
+                build_info,
+                media_type="application/json",
+                headers=_FRONTEND_INDEX_NO_CACHE_HEADERS,
+            )
+
         # Serve `/assets/*` explicitly so that misses return a plain-text
         # 404 with the correct Content-Type instead of the default JSON
         # error response. JSON for a JS/CSS request is what masked the
@@ -550,6 +580,7 @@ def create_app(static_dir: Optional[Path] = None) -> FastAPI:
                 content="asset not found",
                 status_code=404,
                 media_type=_missing_asset_media_type(asset_path),
+                headers={"Cache-Control": "no-store"},
             )
 
         # SPA 路由回退

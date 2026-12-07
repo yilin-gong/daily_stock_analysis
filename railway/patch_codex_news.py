@@ -4,20 +4,89 @@ import argparse
 from pathlib import Path
 
 
-_LOAD_REPORT_INTELLIGENCE = '''\
-    def _load_report_intelligence_context(
-        self, *, code: str, stock_name: str, market: str
-    ) -> Optional[str]:
-        from src.services.codex_news import get_report_news_context
-
-        saved_context = self._load_persisted_intelligence_context(
-            code=code, stock_name=stock_name, market=market,
+_NEWS_MERGE = '''\
+        yahoo_context = None
+        if scheduled_news_search_only() and not (has_ticker_news or symbol_links):
+            yahoo_context = get_yahoo_issuer_news_context(
+                self.config, code=code, stock_name=stock_name, market=market,
+            )
+        return combine_report_news_context(
+            (finnhub_context, "Finnhub"),
+            (saved_context, "Local intelligence"),
+            (yahoo_context, "Yahoo Finance RSS"),
         )
-        web_context = get_report_news_context(self.config, code=code, market=market)
-        if not web_context:
-            return saved_context
-        return f"{web_context}\\n\\n{saved_context}" if saved_context else web_context
+'''
 
+_CODEX_FALLBACK = '''\
+        web_context = None
+        if market == "us" and not (has_ticker_news or symbol_links or finnhub_context):
+            from src.services.codex_news import get_report_news_context
+
+            web_context = get_report_news_context(
+                self.config, code=code, market=market, stock_name=stock_name, saved_context=saved_context,
+            )
+        yahoo_context = None
+        if (
+            scheduled_news_search_only() and not (has_ticker_news or symbol_links)
+            and not report_news_context_for_analysis(web_context)
+        ):
+            yahoo_context = get_yahoo_issuer_news_context(
+                self.config, code=code, stock_name=stock_name, market=market,
+            )
+        return combine_report_news_context(
+            (finnhub_context, "Finnhub"),
+            (saved_context, "Local intelligence"),
+            (web_context, "Codex Web"),
+            (yahoo_context, "Yahoo Finance RSS"),
+        )
+'''
+
+_LEGACY_NEWS_ANCHOR = '''\
+        """Gather sources before the legacy report's shared formatting and persistence."""
+'''
+
+_LEGACY_NEWS_PRIORITY = '''\
+        symbol = code.strip().upper().removesuffix(".US").replace("-", ".")
+        if market == "us" and not is_index and is_us_stock_code(symbol):
+            from src.services.codex_news import get_report_news_context
+
+            symbol_links: set[str] = set()
+            saved_context = self._load_persisted_intelligence_context(
+                code=code, stock_name=stock_name, market=market, symbol_links=symbol_links,
+            )
+            web_context = None
+            finnhub_context = None
+            yahoo_context = None
+            intel_results = None
+            if not symbol_links:
+                web_context = get_report_news_context(
+                    self.config, code=code, market=market, stock_name=stock_name, saved_context=saved_context,
+                )
+                if not report_news_context_for_analysis(web_context):
+                    if scheduled_news_search_only():
+                        yahoo_context = get_yahoo_issuer_news_context(
+                            self.config, code=code, stock_name=stock_name, market=market,
+                        )
+                        if not yahoo_context and search_available:
+                            public = self.search_service.search_stock_news(
+                                symbol, stock_name, max_results=3, _after_codex=True,
+                            )
+                            intel_results = {"latest_news": public}
+                    else:
+                        finnhub_context = get_finnhub_company_news_context(self.config, code=code, market=market)
+                # A screened opened link still gives the reader a source to
+                # inspect, so it can save credits without entering the prompt.
+                if not scheduled_news_search_only() and not (web_context or finnhub_context) and search_available:
+                    fallback = self.search_service.search_report_tavily_fallback(symbol, stock_name)
+                    if fallback is not None:
+                        intel_results = {"latest_news": fallback}
+            context, sources = combine_report_news_context(
+                (finnhub_context, "Finnhub"),
+                (saved_context, "Local intelligence"),
+                (web_context, "Codex Web"),
+                (yahoo_context, "Yahoo Finance RSS"),
+            )
+            return intel_results, context, sources
 '''
 
 _CAPTURE_NEWS_URLS = '''\
@@ -53,14 +122,8 @@ def _replace_checked(source: str, original: str, replacement: str, count: int = 
 
 
 def patch_pipeline(source: str) -> str:
-    source = _replace_checked(
-        source,
-        "            persisted_intelligence_context = self._load_persisted_intelligence_context(\n",
-        "            persisted_intelligence_context = self._load_report_intelligence_context(\n",
-        count=2,
-    )
-    anchor = "    def _load_persisted_intelligence_context(\n"
-    return _replace_checked(source, anchor, _LOAD_REPORT_INTELLIGENCE + anchor)
+    source = _replace_checked(source, _NEWS_MERGE, _CODEX_FALLBACK)
+    return _replace_checked(source, _LEGACY_NEWS_ANCHOR, _LEGACY_NEWS_ANCHOR + _LEGACY_NEWS_PRIORITY)
 
 
 def patch_local_cli(source: str) -> str:

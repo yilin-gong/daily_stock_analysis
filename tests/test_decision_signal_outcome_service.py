@@ -7,6 +7,7 @@ import json
 import os
 from datetime import date, datetime
 from types import SimpleNamespace
+from zoneinfo import ZoneInfo
 
 import pandas as pd
 import pytest
@@ -14,7 +15,7 @@ import yfinance
 
 from src.config import Config
 from src.core.trading_calendar import MarketPhase
-from src.services.decision_signal_outcome_service import DecisionSignalOutcomeService
+from src.services.decision_signal_outcome_service import DECISION_SIGNAL_OUTCOME_ENGINE_VERSION, DecisionSignalOutcomeService
 from src.services import decision_signal_us_prices
 from src.storage import DatabaseManager, DecisionSignalOutcomeRecord, DecisionSignalRecord, StockDaily
 
@@ -101,7 +102,7 @@ def _seed_calibration_outcomes(
         for index in range(count):
             outcome_value = outcomes[index % len(outcomes)]
             signal = DecisionSignalRecord(
-                stock_code=f"T{index:05d}",
+                stock_code=f"{action[0].upper()}{index:05d}",
                 stock_name="Calibration fixture",
                 market="cn",
                 source_type="analysis",
@@ -125,13 +126,13 @@ def _seed_calibration_outcomes(
             session.add(DecisionSignalOutcomeRecord(
                 signal_id=signal.id,
                 horizon=horizon,
-                engine_version="decision-signal-v1",
+                engine_version=DECISION_SIGNAL_OUTCOME_ENGINE_VERSION,
                 eval_status="completed",
                 outcome=outcome_value,
                 direction_expected="not_up" if action in {"sell", "reduce", "avoid"} else "up",
                 direction_correct=outcome_value == "hit" if outcome_value != "neutral" else None,
                 anchor_date=date(2024, 1, 2),
-                eval_window_days=3,
+                eval_window_days=int(horizon[:-1]),
                 start_price=100.0,
                 end_close=100.0 + stock_return_pct,
                 max_high=108.0,
@@ -235,8 +236,11 @@ def test_us_review_waits_for_the_session_close_and_retries_when_due(isolated_db,
     # An already-present or partial bar on the current trading date must not
     # turn a waiting signal into a completed result.
     with isolated_db.session_scope() as session:
-        for day, close in [(5, 100), (8, 102), (9, 103), (10, 106)]:
-            session.add(StockDaily(code="AAPL", date=date(2024, 1, day), close=close))
+        for day, close in [(5, 100), (6, 500), (8, 102), (9, 103), (10, 106)]:
+            session.add(StockDaily(
+                code="AAPL", date=date(2024, 1, day), close=close,
+                data_source="YfinanceFetcher", updated_at=datetime(2024, 1, 10, 22),
+            ))
 
     def unexpected_provider(_):
         pytest.fail("The waiting or fully cached signal should not request Yahoo Finance")
@@ -274,6 +278,45 @@ def test_us_review_never_shifts_a_missing_session_and_caps_yahoo_refills(isolate
     assert len(set(downloads)) == 3
 
 
+@pytest.mark.parametrize("anchor_provider", ["AlphaVantageFetcher", "YfinanceFetcher"])
+def test_us_review_rebuilds_incompatible_corporate_action_prices(isolated_db, monkeypatch, anchor_provider):
+    _set_us_review_session(monkeypatch, date(2024, 9, 12))
+    signal_id = _add_signal(isolated_db, code="AAPL", market="us", session_date="2024-01-02", horizon="1d")
+    with isolated_db.session_scope() as session:
+        session.add_all([
+            StockDaily(code="AAPL", date=date(2024, 1, 2), close=100, data_source=anchor_provider,
+                       updated_at=datetime(2024, 1, 2, 22)),
+            StockDaily(code="AAPL", date=date(2024, 1, 3), close=52, data_source="YfinanceFetcher",
+                       updated_at=datetime(2024, 1, 3, 22)),
+            DecisionSignalOutcomeRecord(
+                signal_id=signal_id, horizon="1d", engine_version="decision-signal-v1", eval_status="completed",
+                outcome="miss", stock_return_pct=-48,
+            ),
+        ])
+    service = DecisionSignalOutcomeService(db_manager=isolated_db)
+    downloads = []
+
+    def history(**kwargs):
+        downloads.append(kwargs)
+        values = [50, 52]
+        return pd.DataFrame({"Close": values, "High": values, "Low": values},
+                            index=pd.DatetimeIndex(["2024-01-02", "2024-01-03"]))
+
+    monkeypatch.setattr(yfinance, "Ticker", lambda _: SimpleNamespace(history=history))
+    monkeypatch.setenv("DSA_US_SIGNAL_OUTCOME_REFILL_ENABLED", "false")
+    unable = service.run_outcomes(market="us")["items"][0]
+    assert unable["eval_status"] == "unable"
+    assert unable["unable_reason"] == "inconsistent_price_basis"
+    assert not downloads
+
+    _set_us_review_session(monkeypatch, date(2024, 9, 12))
+    fresh = service.run_outcomes(market="us")["items"][0]
+    assert (fresh["start_price"], fresh["end_close"], fresh["stock_return_pct"], fresh["outcome"]) == (50, 52, 4, "hit")
+    assert len(downloads) == 1 and downloads[0]["auto_adjust"] is True
+    legacy = service.list_outcomes(signal_id=signal_id, engine_version="decision-signal-v1")["items"][0]
+    assert legacy["stock_return_pct"] == -48
+
+
 def test_run_outcomes_evaluates_supported_horizons_and_stats(isolated_db) -> None:
     signal_id = _add_signal(isolated_db, action="buy", horizon="3d")
     _seed_bars(isolated_db, closes=[103, 104, 105, 106, 107, 108, 109, 110, 111, 112])
@@ -308,7 +351,7 @@ def test_profile_calibration_groups_six_dimensions_and_gates_each_bucket(isolate
         market_phase="postmarket",
         data_quality_level="good",
         profile_source="auto_default",
-        outcomes=("hit", "miss", "neutral"),
+        outcomes=("hit", "miss"),
     )
     _seed_calibration_outcomes(
         isolated_db,
@@ -378,9 +421,10 @@ def test_profile_calibration_groups_six_dimensions_and_gates_each_bucket(isolate
     buy = action_buckets[("balanced", "buy")]
     sell = action_buckets[("balanced", "sell")]
     assert buy["completed"] == 30
-    assert buy["hit"] == 10
-    assert buy["miss"] == 10
-    assert buy["neutral"] == 10
+    assert buy["hit"] == 15
+    assert buy["miss"] == 15
+    assert buy["neutral"] == 0
+    assert buy["directional_sample_size"] == 30
     assert buy["sample_sufficient"] is True
     assert buy["hit_rate_pct"] == 50.0
     assert buy["miss_rate_pct"] == 50.0
@@ -848,3 +892,40 @@ def test_batch_uses_oldest_retryable_horizon_timestamp_for_signal_order(isolated
 
     assert result["updated"] == 2
     assert {item["signal_id"] for item in result["items"]} == {multi_horizon_id}
+
+
+def test_saved_preclose_mark_is_retryable_and_never_reuses_legacy_outcome(isolated_db, monkeypatch):
+    _set_us_review_session(monkeypatch, date(2024, 1, 10))
+    anchor, end = date(2024, 1, 8), date(2024, 1, 9)
+    signal_id = _add_signal(isolated_db, code="AAPL", market="us", horizon="1d", session_date=anchor.isoformat())
+    preclose = datetime(2024, 1, 9, 12, tzinfo=ZoneInfo("America/New_York")).astimezone().replace(tzinfo=None)
+    with isolated_db.session_scope() as session:
+        for day, close in ((anchor, 100), (end, 110)):
+            session.add(StockDaily(
+                code="AAPL", date=day, close=close, high=close, low=close,
+                data_source="YfinanceFetcher", updated_at=preclose,
+            ))
+        session.add(DecisionSignalOutcomeRecord(
+            signal_id=signal_id, horizon="1d", engine_version="decision-signal-v2",
+            eval_status="completed", stock_return_pct=10, outcome="hit",
+        ))
+    attempted = []
+
+    def refill(prices, stock_code, dates):
+        attempted.append((stock_code, dates))
+        if len(attempted) == 2:
+            return [SimpleNamespace(date=day, close=100, high=100, low=100) for day in dates]
+        return None
+
+    monkeypatch.setattr(decision_signal_us_prices.UsSignalOutcomePrices, "missing_window", refill)
+    service = DecisionSignalOutcomeService(db_manager=isolated_db)
+    waiting = service.run_outcomes(signal_id=signal_id)["items"][0]
+    assert waiting["eval_status"] == "unable"
+    assert waiting["unable_reason"] == "incomplete_daily_bar"
+    assert waiting["stock_return_pct"] is None
+    updated = service.run_outcomes(signal_id=signal_id)["items"][0]
+    assert updated["eval_status"] == "completed"
+    assert updated["stock_return_pct"] == 0
+    assert attempted == [("AAPL", (anchor, end))] * 2
+    legacy = service.list_outcomes(signal_id=signal_id, engine_version="decision-signal-v2")["items"][0]
+    assert legacy["stock_return_pct"] == 10

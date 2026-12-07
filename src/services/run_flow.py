@@ -10,7 +10,12 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 from api.v1.schemas.run_flow import RunFlowSnapshot
-from src.analysis_context_pack_overview import extract_analysis_context_pack_overview
+from data_provider.us_index_mapping import is_us_market_symbol
+from src.analysis_context_pack_overview import (
+    extract_analysis_context_pack_overview,
+    reconcile_us_volume_profile_overview,
+    recorded_us_volume_profile,
+)
 from src.services.run_diagnostics import (
     safe_diagnostic_key,
     sanitize_diagnostic_metadata,
@@ -72,6 +77,13 @@ _CONTEXT_STATUS_TO_FLOW = {
     "missing": "skipped",
     "not_supported": "skipped",
     "fetch_failed": "failed",
+}
+_US_VOLUME_PROFILE_LABEL = "美股成交量按价分布（估算）"
+_US_VOLUME_PROFILE_REASON_MESSAGES = {
+    "unsupported_symbol": "没有可用的该标的分时数据",
+    "provider_unavailable": "分时数据源当时不可用",
+    "no_regular_session_data": "当时缺少可用的常规交易时段数据",
+    "temporarily_busy": "分时数据源当时繁忙",
 }
 
 def build_task_run_flow_snapshot(
@@ -190,8 +202,8 @@ def build_history_run_flow_snapshot(
     """Build a run-flow snapshot from a persisted history record."""
     snapshot = _as_mapping(context_snapshot if context_snapshot is not None else getattr(record, "context_snapshot", None))
     raw = _as_mapping(raw_result if raw_result is not None else getattr(record, "raw_result", None))
-    diagnostics = _as_mapping(snapshot.get("diagnostics")) if snapshot else {}
-    diagnostics = _normalize_history_diagnostics_for_record(record, snapshot, diagnostics)
+    recorded_diagnostics = _as_mapping(snapshot.get("diagnostics")) if snapshot else {}
+    diagnostics = _normalize_history_diagnostics_for_record(record, snapshot, recorded_diagnostics)
     overview = extract_analysis_context_pack_overview(snapshot) if snapshot else None
     overview_metadata = overview.get("metadata") if isinstance((overview or {}).get("metadata"), Mapping) else {}
 
@@ -210,6 +222,18 @@ def build_history_run_flow_snapshot(
         or "unknown"
     )
     stock_name = _safe_text(getattr(record, "name", None), max_length=80) or _safe_text(raw.get("name"), max_length=80)
+    subject = _as_mapping((overview or {}).get("subject"))
+    subject_code = _safe_text(subject.get("code"), max_length=32) or ""
+    subject_market = _safe_key(subject.get("market")) if subject_code.upper() == stock_code.upper() else ""
+    recorded_market = subject_market or _safe_key(_as_mapping(snapshot.get("market_phase_summary")).get("market"))
+    is_us_stock = (
+        diagnostics.get("scope") != "market_review"
+        and _safe_key(getattr(record, "report_type", None)) != "market_review"
+        and (recorded_market == "us" if recorded_market else is_us_market_symbol(stock_code))
+    )
+    us_profile = recorded_us_volume_profile(snapshot, stock_code) if is_us_stock else {}
+    if overview is not None and us_profile:
+        reconcile_us_volume_profile_overview(overview, us_profile)
     created_at = _datetime_to_iso(getattr(record, "created_at", None))
     now_iso = _datetime_to_iso(generated_at or datetime.now()) or datetime.now().isoformat()
 
@@ -279,7 +303,20 @@ def build_history_run_flow_snapshot(
             "data_quality": (overview or {}).get("data_quality"),
         },
     )
-    _append_context_blocks(nodes, edges, events, overview, provider_success_by_block)
+    _append_context_blocks(nodes, edges, events, overview, provider_success_by_block, is_us_stock, us_profile)
+    if us_profile.get("used_in_analysis") is True and "context_block_chip" not in nodes:
+        _put_node(
+            nodes, "context_block_chip", lane="data_source", kind="data_source", label=_US_VOLUME_PROFILE_LABEL,
+            status="degraded", provider=us_profile["source"], record_count=us_profile["bar_count"],
+            message="本次分析输入使用常规交易时段的分时成交量估算",
+            metadata={"block_key": "chip", "used_in_analysis": True, "method": "minute_close"},
+        )
+        _append_edge(edges, "task_queue", "context_block_chip", "data", "degraded", label="输入")
+        _append_edge(edges, "context_block_chip", "context_pack", "data", "degraded", label="组装")
+    if is_us_stock and not us_profile and "context_block_chip" not in nodes and any(
+        _is_legacy_unsupported_us_chip_run(_as_mapping(run)) for run in _as_list(recorded_diagnostics.get("provider_runs"))
+    ):
+        _append_unsupported_us_chip(nodes, edges)
     if not any(edge["to"] == "context_pack" for edge in edges):
         _append_edge(edges, "task_queue", "context_pack", "data", context_status, label="输入")
 
@@ -326,6 +363,9 @@ def build_history_run_flow_snapshot(
         )
         _append_edge(edges, last_analysis_node, "history_save", "data", "success", label="保存")
         last_artifact_node = "history_save"
+
+    if us_profile and us_profile.get("used_in_analysis") is not True:
+        _append_us_volume_profile_attachment(nodes, edges, last_artifact_node, us_profile)
 
     notification_count = _append_notification_runs(
         nodes,
@@ -477,6 +517,8 @@ def _append_context_blocks(
     events: List[Dict[str, Any]],
     overview: Optional[Dict[str, Any]],
     provider_success_by_block: Dict[str, str],
+    is_us_stock: bool = False,
+    us_profile: Optional[Dict[str, Any]] = None,
 ) -> None:
     if not overview:
         return
@@ -487,26 +529,42 @@ def _append_context_blocks(
         key = _safe_key(block_map.get("key"))
         if not key:
             continue
+        if key == "chip" and is_us_stock and not us_profile and block_map.get("status") == "not_supported":
+            _append_unsupported_us_chip(nodes, edges)
+            continue
         status = _CONTEXT_STATUS_TO_FLOW.get(str(block_map.get("status") or ""), "unknown")
         node_id = f"context_block_{key}"
+        profile_input = key == "chip" and bool(us_profile and us_profile.get("used_in_analysis"))
+        label = _safe_text(block_map.get("label"), max_length=80) or key
         record_count = metadata.get("news_result_count") if key == "news" else None
+        message = _context_block_message(block_map)
+        if profile_input:
+            label = _US_VOLUME_PROFILE_LABEL
+            record_count = us_profile["bar_count"]
+            message = "本次分析输入使用常规交易时段的分时成交量估算"
+        elif key == "chip" and status in {"failed", "skipped"} and us_profile:
+            if us_profile.get("source"):
+                message = "旧报告的分时成交量估算单独保存在附图中"
+            elif us_profile.get("reason"):
+                message = _US_VOLUME_PROFILE_REASON_MESSAGES[us_profile["reason"]]
         _put_node(
             nodes,
             node_id,
             lane="data_source",
             kind="data_source",
-            label=_safe_text(block_map.get("label"), max_length=80) or key,
+            label=label,
             status=status,
             provider=block_map.get("source"),
             started_at=overview_timestamp,
             ended_at=overview_timestamp,
             record_count=_safe_int(record_count),
-            message=_context_block_message(block_map),
+            message=message,
             metadata={
                 "block_key": key,
                 "source": block_map.get("source"),
                 "warnings": block_map.get("warnings"),
                 "missing_reasons": block_map.get("missing_reasons"),
+                **({"used_in_analysis": True, "method": "minute_close"} if profile_input else {}),
             },
         )
         provider_node_id = provider_success_by_block.get(key)
@@ -522,8 +580,8 @@ def _append_context_blocks(
                 node_id=node_id,
                 timestamp=overview.get("created_at"),
                 severity="danger" if status == "failed" else "warning",
-                title=f"{block_map.get('label') or key}输入状态",
-                message=_context_block_message(block_map),
+                title=f"{label}输入状态",
+                message=message,
                 metadata={
                     "block_key": key,
                     "status": block_map.get("status"),
@@ -531,6 +589,45 @@ def _append_context_blocks(
                     "missing_reasons": block_map.get("missing_reasons"),
                 },
             )
+
+
+def _append_unsupported_us_chip(nodes: Dict[str, Dict[str, Any]], edges: List[Dict[str, Any]]) -> None:
+    node_id = "context_block_chip"
+    _put_node(
+        nodes,
+        node_id,
+        lane="data_source",
+        kind="data_source",
+        label=_DATA_TYPE_LABELS["chip"],
+        status="skipped",
+        attempts=0,
+        message="旧报告未使用原生筹码分布输入",
+        metadata={"block_key": "chip", "missing_reasons": ["chip_not_supported"]},
+    )
+    _append_edge(edges, "task_queue", node_id, "control", "skipped", label="跳过")
+    if "context_pack" in nodes:
+        _append_edge(edges, node_id, "context_pack", "data", "skipped", label="组装")
+
+
+def _append_us_volume_profile_attachment(
+    nodes: Dict[str, Dict[str, Any]], edges: List[Dict[str, Any]], anchor: str, profile: Dict[str, Any],
+) -> None:
+    recorded = bool(profile.get("source"))
+    status = "success" if recorded else "skipped"
+    reason = profile.get("reason")
+    if recorded:
+        used = profile.get("used_in_analysis")
+        message = "估算仅作报告附图，未用于本次分析" if used is False else "报告已保存估算附图，未记录该估算是否用于分析"
+    else:
+        message = _US_VOLUME_PROFILE_REASON_MESSAGES[reason]
+    _put_node(
+        nodes, "us_volume_profile_attachment", lane="artifact", kind="artifact",
+        label=_US_VOLUME_PROFILE_LABEL, status=status, provider=profile.get("source"),
+        ended_at=profile.get("retrieved_at"), record_count=profile.get("bar_count"), message=message,
+        metadata={"role": "report_attachment", "method": "minute_close", "reason": reason,
+                  "sample_end": profile.get("timestamp"), "used_in_analysis": profile.get("used_in_analysis")},
+    )
+    _append_edge(edges, anchor, "us_volume_profile_attachment", "data", status, label="附图")
 
 
 def _append_llm_runs(
@@ -760,6 +857,12 @@ def _normalize_history_diagnostics_for_record(
         ]
         return normalized
 
+    if is_us_market_symbol(code or _safe_text(normalized.get("stock_code"), max_length=32) or ""):
+        normalized["provider_runs"] = [
+            run for run in _as_list(normalized.get("provider_runs"))
+            if not _is_legacy_unsupported_us_chip_run(_as_mapping(run))
+        ]
+
     first_llm_at = _first_timestamp(_as_list(normalized.get("llm_runs")))
     if first_llm_at is not None:
         normalized["history_runs"] = [
@@ -788,6 +891,17 @@ def _normalize_history_diagnostics_for_record(
             or not _timestamp_before(_as_mapping(run).get("created_at"), first_stock_data_at)
         ]
     return normalized
+
+
+def _is_legacy_unsupported_us_chip_run(run: Dict[str, Any]) -> bool:
+    return (
+        _safe_key(run.get("data_type")) == "chip"
+        and run.get("operation") == "get_chip_distribution"
+        and _safe_key(run.get("provider")) in {"aksharefetcher", "tusharefetcher", "miaoxiangfetcher"}
+        and run.get("success") is False
+        and run.get("error_type") == "empty"
+        and run.get("record_count") == 0
+    )
 
 
 def _first_timestamp(items: List[Any]) -> Optional[datetime]:

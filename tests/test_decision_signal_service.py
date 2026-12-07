@@ -7,7 +7,8 @@ import json
 import os
 import subprocess
 import sys
-from datetime import datetime, timedelta
+import time
+from datetime import datetime, timedelta, timezone
 from math import inf, nan
 from pathlib import Path
 from types import SimpleNamespace
@@ -105,6 +106,11 @@ def _history_result(**overrides):
     for key, value in overrides.items():
         setattr(result, key, value)
     return result
+
+
+def _history_local_time(utc_time: datetime) -> datetime:
+    """Encode a UTC-naive test instant like AnalysisHistory stores it."""
+    return utc_time.replace(tzinfo=timezone.utc).astimezone().replace(tzinfo=None)
 
 
 def test_service_normalizes_fields_and_partial_plan_quality(isolated_db) -> None:
@@ -372,6 +378,69 @@ def test_list_signals_lazily_backfills_analysis_history_signal(isolated_db) -> N
         assert session.query(DecisionSignalRecord).count() == 1
 
 
+@pytest.mark.parametrize("source,expected", [("missing", None), ("failed", None), ("model_advice", "watch")])
+def test_history_preserves_explicit_watch_and_does_not_backfill_placeholder_actions(isolated_db, source, expected) -> None:
+    from src.services.decision_signal_reassess_service import (
+        DecisionSignalReassessService,
+        DecisionSignalUnsupportedReportSnapshotError,
+    )
+    from src.services.history_service import HistoryService
+
+    record_id = isolated_db.save_analysis_history(
+        result=_history_result(
+            code="AAPL", name="Apple", sentiment_score=50, operation_advice="Watch",
+            action=None, action_label=None, report_language="en", decision_action_source=source,
+        ),
+        query_id=f"history-action-source-{source}", report_type="simple", news_content=None, save_snapshot=False,
+    )
+    detail = HistoryService(db_manager=isolated_db).get_history_detail_by_id(record_id)
+    listed = DecisionSignalService(db_manager=isolated_db).list_signals(source_type="analysis", source_report_id=record_id)
+    assert detail["action"] == expected
+    if expected is None:
+        assert listed["items"] == []
+        with pytest.raises(DecisionSignalUnsupportedReportSnapshotError, match="no structured decision action"):
+            DecisionSignalReassessService(db=isolated_db).reassess(
+                source_report_id=record_id, decision_profile="balanced",
+            )
+    else:
+        item, = listed["items"]
+        assert (item["action"], item["action_label"]) == ("watch", "Watch")
+        assert item["metadata"]["decision_action_source"] == source
+
+
+@pytest.mark.skipif(not hasattr(time, "tzset"), reason="Local time zone setup requires tzset")
+def test_history_local_times_use_the_offset_on_the_saved_date(monkeypatch) -> None:
+    try:
+        with monkeypatch.context() as local_env:
+            local_env.setenv("TZ", "America/New_York")
+            time.tzset()
+            convert = DecisionSignalService._coerce_history_created_at_to_utc_naive
+            assert convert(datetime(2026, 7, 14, 15)) == datetime(2026, 7, 14, 19)
+            assert convert(datetime(2026, 12, 3, 15)) == datetime(2026, 12, 3, 20)
+    finally:
+        time.tzset()
+
+
+def test_us_intraday_signal_expires_at_early_close_even_if_report_finishes_late(isolated_db, monkeypatch) -> None:
+    monkeypatch.setattr("src.services.decision_signal_service.utc_naive_now", lambda: datetime(2026, 11, 27, 18, 8))
+    service = DecisionSignalService(db_manager=isolated_db)
+    active = service.create_signal(_payload(
+        market="us", stock_code="AAPL", market_phase="postmarket", horizon="3d",
+        action="buy", source_report_id=1901, trace_id="prior-active-us-signal",
+        expires_at="2099-11-27T18:05:00Z",
+    ))["item"]
+    late = service.create_signal(_payload(
+        market="us", stock_code="AAPL", market_phase="intraday", horizon="intraday",
+        action="sell", source_report_id=1902, trace_id="late-us-intraday-signal",
+        metadata={"market_phase_summary": {
+            "market": "us", "phase": "intraday", "session_date": "2026-11-27", "minutes_to_close": 2,
+        }},
+    ))["item"]
+    assert late["expires_at"] == "2026-11-27T18:00:00"
+    assert late["status"] == "expired"
+    assert service.get_signal(active["id"])["status"] == "active"
+
+
 def test_list_signals_profile_filter_controls_lazy_backfill(isolated_db) -> None:
     record_id = isolated_db.save_analysis_history(
         result=_history_result(),
@@ -466,7 +535,7 @@ def test_list_signals_backfill_uses_saved_intraday_ttl_metadata(
     created_offset,
     expected_ttl,
 ) -> None:
-    report_created_at = utc_naive_now().replace(microsecond=0) - created_offset
+    report_created_utc = utc_naive_now().replace(microsecond=0) - created_offset
     record_id = isolated_db.save_analysis_history(
         result=_history_result(),
         query_id=f"query-lazy-signal-ttl-{market_phase_summary['phase']}",
@@ -477,10 +546,9 @@ def test_list_signals_backfill_uses_saved_intraday_ttl_metadata(
     )
     with isolated_db.get_session() as session:
         row = session.query(AnalysisHistory).filter(AnalysisHistory.id == record_id).one()
-        row.created_at = report_created_at
+        row.created_at = _history_local_time(report_created_utc)
         session.commit()
     service = DecisionSignalService(db_manager=isolated_db)
-    expected_report_created_at = service._coerce_history_created_at_to_utc_naive(report_created_at)
 
     listed = service.list_signals(source_type="analysis", source_report_id=record_id)
 
@@ -488,15 +556,17 @@ def test_list_signals_backfill_uses_saved_intraday_ttl_metadata(
     item = listed["items"][0]
     assert item["horizon"] == "intraday"
     assert item["status"] == "expired"
-    assert datetime.fromisoformat(item["expires_at"]) == expected_report_created_at + expected_ttl
+    assert datetime.fromisoformat(item["created_at"]) == report_created_utc
+    assert datetime.fromisoformat(item["expires_at"]) == report_created_utc + expected_ttl
 
 
 def test_list_signals_backfill_converts_naive_history_created_at_for_invalidation_ordering(
-    monkeypatch,
     isolated_db,
 ) -> None:
     record_id = isolated_db.save_analysis_history(
         result=_history_result(
+            code="AAPL",
+            name="Apple",
             operation_advice="买入",
             decision_type="buy",
             action="buy",
@@ -505,32 +575,25 @@ def test_list_signals_backfill_converts_naive_history_created_at_for_invalidatio
         query_id="query-lazy-signal-local-tz",
         report_type="simple",
         news_content="新闻摘要",
-        context_snapshot={"market_phase_summary": {"phase": "postmarket"}},
+        context_snapshot={"market_phase_summary": {"market": "us", "phase": "postmarket"}},
         save_snapshot=True,
     )
-    report_created_at = utc_naive_now() - timedelta(hours=1)
+    report_created_utc = utc_naive_now() - timedelta(hours=1)
     with isolated_db.get_session() as session:
         row = session.query(AnalysisHistory).filter(AnalysisHistory.id == record_id).one()
-        row.created_at = report_created_at
+        row.created_at = _history_local_time(report_created_utc)
         session.commit()
     service = DecisionSignalService(db_manager=isolated_db)
 
-    def fake_coerce_history_created_at_to_utc_naive(value: datetime) -> datetime:
-        assert value == report_created_at
-        return value - timedelta(hours=8)
-
-    monkeypatch.setattr(
-        service,
-        "_coerce_history_created_at_to_utc_naive",
-        fake_coerce_history_created_at_to_utc_naive,
-    )
-
     newer_sell = service.create_signal(
         _payload(
+            market="us",
+            stock_code="AAPL",
+            stock_name="Apple",
             source_report_id=record_id + 1000,
             trace_id="trace-local-tz-opposing-sell",
             action="sell",
-            _created_at_override=report_created_at + timedelta(hours=13),
+            _created_at_override=report_created_utc + timedelta(minutes=30),
         )
     )["item"]
 
@@ -538,7 +601,8 @@ def test_list_signals_backfill_converts_naive_history_created_at_for_invalidatio
 
     assert listed["total"] == 1
     item = listed["items"][0]
-    assert datetime.fromisoformat(item["created_at"]) == report_created_at - timedelta(hours=8)
+    assert datetime.fromisoformat(item["created_at"]) == report_created_utc
+    assert item["market"] == "us"
     assert item["action"] == "buy"
     assert item["status"] == "invalidated"
     assert item["metadata"]["invalidated_by_signal_id"] == newer_sell["id"]
@@ -559,7 +623,7 @@ def test_list_signals_invalidates_stale_backfill_when_newer_opposing_signal_exis
         context_snapshot={"market_phase_summary": {"phase": "postmarket"}},
         save_snapshot=True,
     )
-    report_created_at = utc_naive_now() - timedelta(hours=1)
+    report_created_at = _history_local_time(utc_naive_now() - timedelta(hours=1))
     with isolated_db.get_session() as session:
         row = session.query(AnalysisHistory).filter(AnalysisHistory.id == record_id).one()
         row.created_at = report_created_at
@@ -605,7 +669,7 @@ def test_list_signals_stale_backfill_invalidation_does_not_cross_profile(isolate
         context_snapshot={"market_phase_summary": {"phase": "postmarket"}},
         save_snapshot=True,
     )
-    report_created_at = utc_naive_now() - timedelta(days=1)
+    report_created_at = _history_local_time(utc_naive_now() - timedelta(days=1))
     with isolated_db.get_session() as session:
         row = session.query(AnalysisHistory).filter(AnalysisHistory.id == record_id).one()
         row.created_at = report_created_at

@@ -153,18 +153,20 @@ def fetch_enabled_sources() -> IntelligenceFetchResponse:
 
 @router.get("/items", response_model=IntelligenceItemListResponse, responses={500: {"model": ErrorResponse}}, summary="List persisted intelligence items")
 def list_items(
+    source_type: Optional[str] = Query(None),
     scope_type: Optional[str] = Query(None),
     scope_value: Optional[str] = Query(None),
     market: Optional[str] = Query(None),
     query: Optional[str] = Query(None),
     days: Optional[int] = Query(None, ge=1),
+    published_days: Optional[int] = Query(None, ge=1, le=365),
     page: int = Query(1, ge=1),
     page_size: int = Query(50, ge=1, le=100),
 ) -> IntelligenceItemListResponse:
     try:
         return IntelligenceItemListResponse(**IntelligenceService().list_items(
-            scope_type=scope_type, scope_value=scope_value, market=market,
-            query=query, days=days, page=page, page_size=page_size,
+            source_type=source_type, scope_type=scope_type, scope_value=scope_value, market=market,
+            query=query, days=days, published_days=published_days, page=page, page_size=page_size,
         ))
     except Exception as exc:
         raise _internal_error("List intelligence items failed", exc)

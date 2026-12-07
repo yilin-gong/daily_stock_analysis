@@ -30,14 +30,18 @@ def patch_pipeline(source: str) -> str:
         '    snapshot_source = str(snapshot_df.attrs.get("snapshot_source", ""))',
         '    snapshot_source = str(snapshot_df.attrs.get("snapshot_source", ""))\n'
         '    snapshot_as_of = snapshot_df.attrs.get("snapshot_as_of")\n'
-        '    snapshot_universe_count = snapshot_df.attrs.get("snapshot_universe_count")',
+        '    snapshot_universe_count = snapshot_df.attrs.get("snapshot_universe_count")\n'
+        '    snapshot_universe_fingerprint = snapshot_df.attrs.get("snapshot_universe_fingerprint")\n'
+        '    snapshot_coverage_fingerprint = snapshot_df.attrs.get("snapshot_coverage_fingerprint")',
     )
     source = replace(
         source,
         "            snapshot_source=snapshot_source,",
         "            snapshot_source=snapshot_source,\n"
         "            snapshot_as_of=snapshot_as_of,\n"
-        "            snapshot_universe_count=snapshot_universe_count,",
+        "            snapshot_universe_count=snapshot_universe_count,\n"
+        "            snapshot_universe_fingerprint=snapshot_universe_fingerprint,\n"
+        "            snapshot_coverage_fingerprint=snapshot_coverage_fingerprint,",
         count=2,
     )
     source = replace(
@@ -53,7 +57,9 @@ def patch_pipeline(source: str) -> str:
         "\n        snapshot_source=snapshot_source,",
         "\n        snapshot_source=snapshot_source,\n"
         "        snapshot_as_of=snapshot_as_of,\n"
-        "        snapshot_universe_count=snapshot_universe_count,",
+        "        snapshot_universe_count=snapshot_universe_count,\n"
+        "        snapshot_universe_fingerprint=snapshot_universe_fingerprint,\n"
+        "        snapshot_coverage_fingerprint=snapshot_coverage_fingerprint,",
     )
 
 
@@ -70,11 +76,22 @@ def patch_models(source: str) -> str:
         '    snapshot_source: str = ""\n    source_errors: list[str] = field(default_factory=list)\n'
         '    snapshot_as_of: str | None = None\n'
         '    snapshot_universe_count: int | None = None\n'
+        '    snapshot_universe_fingerprint: str | None = None\n'
+        '    snapshot_coverage_fingerprint: str | None = None\n'
         '    deep_analysis_requested: bool = False',
     )
 
 
 def patch_service(source: str) -> str:
+    if 'response["screening_completed_at"]' not in source:
+        source = replace(
+            source,
+            '        if self.db_manager is not None:\n            self.db_manager.save_screening_run(response)',
+            '        response["selection_variant_enabled"] = bool(selection_seed.strip())\n'
+            '        response["requested_max_results"] = max_results\n'
+            '        response["screening_completed_at"] = datetime.now(timezone.utc).isoformat()\n'
+            '        if self.db_manager is not None:\n            self.db_manager.save_screening_run(response)',
+        )
     source = replace(
         source,
         'DSA_SCREENING_DAILY_FETCH_RETRIES = 3',
@@ -102,6 +119,9 @@ def patch_service(source: str) -> str:
         '        if raw_data.get("snapshot_as_of"):\n'
         '            response["snapshot_as_of"] = raw_data["snapshot_as_of"]\n'
         '            response["snapshot_universe_count"] = raw_data["snapshot_universe_count"]\n'
+        '            for key in ("snapshot_universe_fingerprint", "snapshot_coverage_fingerprint"):\n'
+        '                if raw_data.get(key):\n'
+        '                    response[key] = raw_data[key]\n'
         '        if self.db_manager is not None:\n            self.db_manager.save_screening_run(response)',
     )
     source = replace(
@@ -172,7 +192,8 @@ def patch_service(source: str) -> str:
 
 
 def main() -> None:
-    root, output = (Path(argument) for argument in sys.argv[1:])
+    root, output = map(Path, sys.argv[1:3])
+    service_source = Path(sys.argv[3]) if len(sys.argv) > 3 else root / "src/services/screening_service.py"
     output.mkdir(parents=True, exist_ok=True)
     for filename, transform in (
         ("src/services/screening/snapshot.py", patch_snapshot),
@@ -180,7 +201,7 @@ def main() -> None:
         ("src/services/screening/models.py", patch_models),
         ("src/services/screening_service.py", patch_service),
     ):
-        source_path = root / filename
+        source_path = service_source if transform is patch_service else root / filename
         patched = transform(source_path.read_text(encoding="utf-8"))
         compile(patched, filename, "exec")
         (output / source_path.name).write_text(patched, encoding="utf-8")

@@ -90,6 +90,32 @@ class TestFetchYfTickerData(unittest.TestCase):
         self.assertEqual(result['change_pct'], 0.0)
 
 
+class TestYahooQuoteProvenance(unittest.TestCase):
+    def test_successful_yahoo_quotes_report_source_and_date_without_exchange_timestamp(self):
+        from data_provider.realtime_types import RealtimeSource
+        from data_provider.yfinance_fetcher import YfinanceFetcher
+
+        for code, expected_symbol in (("AAPL", "AAPL"), ("SPX", "^GSPC")):
+            with self.subTest(code=code):
+                response = _make_mock_hist(close=120.0, prev_close=100.0)
+                response.index = pd.DatetimeIndex(["2025-02-19", "2025-02-20"])
+                ticker = MagicMock(fast_info=None, info={
+                    "regularMarketTime": 1740151800,
+                    "currency": "USD",
+                })
+                ticker.history.return_value = response
+                with patch("yfinance.Ticker", return_value=ticker) as open_ticker:
+                    quote = YfinanceFetcher().get_realtime_quote(code)
+
+                open_ticker.assert_called_once_with(expected_symbol)
+                self.assertIsNotNone(quote)
+                self.assertIs(quote.source, RealtimeSource.YFINANCE)
+                self.assertEqual(quote.price, 120.0)
+                self.assertEqual(quote.quote_date, "2025-02-20")
+                self.assertIsNone(quote.provider_timestamp)
+                self.assertIsNone(quote.fallback_from)
+
+
 class TestGetUsMainIndices(unittest.TestCase):
     """_get_us_main_indices 美股指数批量获取测试"""
 

@@ -47,6 +47,24 @@ class BacktestSummaryTestCase(unittest.TestCase):
         # ambiguous_rate denominator should be 2 (any target applicable)
         self.assertEqual(summary["ambiguous_rate"], 0.0)
 
+    def test_completed_outcomes_exclude_nonfinite_returns_and_keep_genuine_zero(self) -> None:
+        corrupt_targets = FakeRow(stock_return_pct=2.0, simulated_return_pct=10.0, hit_take_profit=True)
+        corrupt_targets.max_high = float("inf")
+        summary = BacktestEngine.compute_summary(
+            results=[
+                FakeRow(stock_return_pct=float("inf")),
+                FakeRow(stock_return_pct=None),
+                FakeRow(stock_return_pct=0.0, simulated_return_pct=0.0),
+                FakeRow(stock_return_pct=4.0, simulated_return_pct=float("inf")),
+                corrupt_targets,
+            ], scope="overall", code=None, eval_window_days=3, engine_version="v3",
+        )
+        self.assertEqual(summary["total_evaluations"], 5)
+        self.assertEqual(summary["completed_count"], 3)
+        self.assertEqual(summary["avg_stock_return_pct"], 2.0)
+        self.assertEqual(summary["avg_simulated_return_pct"], 0.0)
+        self.assertEqual(summary["take_profit_trigger_rate"], 0.0)
+
 
 if __name__ == "__main__":
     unittest.main()

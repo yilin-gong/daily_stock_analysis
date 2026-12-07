@@ -4,6 +4,8 @@
  */
 
 import type { ResearchArtifact } from './researchArtifact';
+import type { StockMoveExplanation } from './stockMoveExplanation';
+import type { UsMarketSectorSnapshot } from '../api/usMarketSectors';
 
 // ============ Request Types ============
 
@@ -83,6 +85,8 @@ export interface ReportMeta {
   currentPrice?: number;
   changePct?: number;
   modelUsed?: string;  // 历史元数据快照，仅用于展示，不用于运行时模型选择
+  requestedModel?: string | null;
+  responseModel?: string | null;
   marketPhaseSummary?: MarketPhaseSummary | null;
   assetType?: 'stock' | 'index';  // 后端权威资产类型；index 用于隐藏 stock-only 自选操作
 }
@@ -274,6 +278,32 @@ export interface MarketReviewBreadth {
   turnoverUnit?: string;
 }
 
+export interface UsSectorReviewMove {
+  symbol: string;
+  changePct: number;
+}
+
+export interface UsSectorReview {
+  version: 1;
+  sessionDate: string;
+  previousSessionDate: string;
+  nextSessionDate: string | null;
+  coverage: { priced: number; total: number; attributed: number; contextOnly: number; withoutNews: number };
+  breadth: { up: number; down: number; flat: number };
+  spreadPp: number | null;
+  strongest: UsSectorReviewMove[];
+  weakest: UsSectorReviewMove[];
+  missingSymbols: string[];
+  catalysts: {
+    symbol: string;
+    relationship: 'reported_explanation' | 'context';
+    title: string;
+    url: string;
+    publisher: string;
+    publishedAt: string;
+  }[];
+}
+
 export interface MarketReviewPayload {
   version?: number;
   kind?: 'market_review' | string;
@@ -289,6 +319,8 @@ export interface MarketReviewPayload {
   indices?: MarketReviewIndex[];
   sectors?: SectorRankings;
   concepts?: SectorRankings;
+  usSectorSnapshot?: UsMarketSectorSnapshot;
+  usSectorReview?: UsSectorReview;
   news?: Array<Record<string, unknown>>;
   sections?: MarketReviewPayloadSection[];
   markets?: Record<string, MarketReviewPayload>;
@@ -360,13 +392,48 @@ export interface AnalysisContextPackOverview {
   metadata: AnalysisContextPackOverviewMetadata;
 }
 
+export interface UsVolumeProfileBin {
+  priceLow: number;
+  priceHigh: number;
+  volume: number;
+  volumePercent: number;
+}
+
+export type UsVolumeProfileUnavailableReason =
+  | 'unsupported_symbol'
+  | 'provider_unavailable'
+  | 'no_regular_session_data'
+  | 'temporarily_busy';
+
+export interface UsVolumeProfile {
+  stockCode: string;
+  status: 'available' | 'unavailable';
+  reason: UsVolumeProfileUnavailableReason | null;
+  source: 'akshare_eastmoney' | 'alpaca_sip';
+  usedInAnalysis?: boolean | null;
+  method: 'minute_close';
+  barIntervalMinutes: 1;
+  sessionTimezone: 'America/New_York';
+  providerSymbol: string | null;
+  windowStart: string | null;
+  windowEnd: string | null;
+  sessionCount: number;
+  includesCurrentPartialSession: boolean;
+  barCount: number;
+  totalVolume: number;
+  bins: UsVolumeProfileBin[];
+}
+
 /** Details section */
 export interface ReportDetails {
   newsContent?: string;
   emptyNewsDisclosure?: string;
+  newsSearchStatus?: NewsSearchStatus | null;
   rawResult?: Record<string, unknown>;
-  contextSnapshot?: Record<string, unknown> & { marketReviewPayload?: MarketReviewPayload };
+  contextSnapshot?: Record<string, unknown> & { marketReviewPayload?: MarketReviewPayload; usVolumeProfileUsedInAnalysis?: boolean };
   analysisContextPackOverview?: AnalysisContextPackOverview | null;
+  usVolumeProfile?: UsVolumeProfile | null;
+  stockMoveExplanation?: StockMoveExplanation | null;
   financialReport?: Record<string, unknown>;
   dividendMetrics?: Record<string, unknown>;
   belongBoards?: RelatedBoard[];
@@ -469,12 +536,16 @@ export type AnalyzeAsyncResponse = TaskAccepted | BatchTaskAcceptedResponse;
 
 export type AnalyzeResponse = AnalysisResult | AnalyzeAsyncResponse;
 
+export type MarketReviewStage = 'fetch' | 'generate' | 'save' | 'notify';
+
 /** Task status */
 export interface TaskStatus {
   taskId: string;
   traceId?: string;
   status: 'pending' | 'processing' | 'completed' | 'failed' | 'cancel_requested' | 'cancelled';
   progress?: number;
+  message?: string | null;
+  marketReviewStage?: MarketReviewStage | null;
   result?: AnalysisResult;
   marketReviewReport?: string;
   marketReviewPayload?: MarketReviewPayload;
@@ -496,6 +567,7 @@ export interface TaskInfo {
   status: 'pending' | 'processing' | 'completed' | 'failed' | 'cancel_requested' | 'cancelled';
   progress: number;
   message?: string;
+  marketReviewStage?: MarketReviewStage | null;
   reportType: string;
   createdAt: string;
   startedAt?: string;
@@ -567,11 +639,18 @@ export interface HistoryListResponse {
   items: HistoryItem[];
 }
 
+export type NewsSearchStatus = 'results' | 'no_results' | 'filtered' | 'unconfigured' | 'error' | 'not_searched';
+
 /** News item */
 export interface NewsIntelItem {
   title: string;
   snippet: string;
   url: string;
+  publisher?: string | null;
+  publishedAt?: string | null;
+  sourceChannel?: string | null;
+  summary?: string | null;
+  verification?: 'source_metadata' | 'link_only' | null;
 }
 
 /** News response */

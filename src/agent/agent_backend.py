@@ -132,7 +132,7 @@ class LiteLLMAgentBackend(AgentBackend):
             model=loop_result.model,
             backend=self.backend_id,
             usage=usage,
-            diagnostics={"provider": loop_result.provider},
+            diagnostics={"provider": loop_result.provider, "metrics": loop_result.metrics},
             error_code=error_code,
             error_message=loop_result.error,
             messages=loop_result.messages,

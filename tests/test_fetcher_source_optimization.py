@@ -3,6 +3,7 @@
 
 import sys
 import unittest
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
@@ -288,6 +289,54 @@ class TestFetcherSourceOptimization(unittest.TestCase):
         self.assertIsNotNone(quote.fetched_at)
         longbridge.get_realtime_quote.assert_called_once_with("AAPL")
         yfinance.get_realtime_quote.assert_called_once_with("AAPL")
+
+    @patch("src.config.get_config")
+    def test_us_realtime_route_can_use_each_configured_extra_provider_as_fallback(self, mock_get_config):
+        mock_get_config.return_value = SimpleNamespace(enable_realtime_quote=True, realtime_cache_ttl=600)
+        for provider, source in (
+            ("FinnhubFetcher", RealtimeSource.FINNHUB),
+            ("AlphaVantageFetcher", RealtimeSource.ALPHAVANTAGE),
+        ):
+            with self.subTest(provider=provider):
+                quote = _make_quote()
+                quote.source = source
+                quote.provider_timestamp = (datetime.now(timezone.utc) - timedelta(hours=2)).isoformat()
+                yfinance = MagicMock(name="YfinanceFetcher")
+                yfinance.name = "YfinanceFetcher"
+                yfinance.priority = 4
+                yfinance.get_realtime_quote.return_value = None
+                backup = MagicMock(name=provider)
+                backup.name = provider
+                backup.priority = 5
+                backup.get_realtime_quote.return_value = quote
+                manager = DataFetcherManager(fetchers=[yfinance, backup])
+
+                result = manager.get_realtime_quote("AAPL")
+
+                self.assertIs(result, quote)
+                self.assertEqual(result.source, source)
+                self.assertEqual(result.fallback_from, "yfinance")
+                self.assertIs(result.is_stale, True)
+                yfinance.get_realtime_quote.assert_called_once_with("AAPL")
+                backup.get_realtime_quote.assert_called_once_with("AAPL")
+
+    @patch("src.config.get_config")
+    def test_us_realtime_does_not_use_alpha_vantage_for_missing_optional_fields(self, mock_get_config):
+        mock_get_config.return_value = SimpleNamespace(enable_realtime_quote=True, realtime_cache_ttl=600)
+        primary = MagicMock(name="YfinanceFetcher")
+        primary.name = "YfinanceFetcher"
+        primary.priority = 4
+        selected = _make_quote("AAPL")
+        primary.get_realtime_quote.return_value = selected
+        backup = MagicMock(name="AlphaVantageFetcher")
+        backup.name = "AlphaVantageFetcher"
+        backup.priority = 3
+
+        result = DataFetcherManager(fetchers=[primary, backup]).get_realtime_quote("AAPL")
+
+        self.assertIs(result, selected)
+        self.assertIsNone(result.fallback_from)
+        backup.get_realtime_quote.assert_not_called()
 
     @patch("src.config.get_config")
     def test_us_daily_route_skips_temporarily_unavailable_longbridge(self, mock_get_config):
