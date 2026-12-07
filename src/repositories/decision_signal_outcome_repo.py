@@ -42,6 +42,7 @@ class DecisionSignalOutcomeRepository:
         action: Optional[str] = None,
         source_type: Optional[str] = None,
         statuses: Optional[List[str]] = None,
+        source_report_ids: Optional[Tuple[int, ...]] = None,
         offset: int = 0,
         limit: int = 100,
     ) -> List[DecisionSignalRecord]:
@@ -60,6 +61,8 @@ class DecisionSignalOutcomeRepository:
             conditions.append(DecisionSignalRecord.source_type == source_type)
         if statuses:
             conditions.append(DecisionSignalRecord.status.in_(statuses))
+        if source_report_ids is not None:
+            conditions.append(DecisionSignalRecord.source_report_id.in_(source_report_ids))
         where_clause = and_(*conditions) if conditions else True
         with self.db.get_session() as session:
             rows = session.execute(
@@ -107,9 +110,12 @@ class DecisionSignalOutcomeRepository:
                 .limit(1)
             ).scalar_one_or_none()
 
-    def upsert_outcome(self, fields: Dict[str, Any]) -> Tuple[DecisionSignalOutcomeRecord, bool]:
+    def upsert_outcome(self, fields: Dict[str, Any], *, force: bool = True) -> Tuple[DecisionSignalOutcomeRecord, bool]:
         now = utc_naive_now()
-        with self.db.get_session() as session:
+        def write(session):
+            session.execute(select(DecisionSignalRecord.id).where(
+                DecisionSignalRecord.id == fields["signal_id"],
+            ).with_for_update()).scalar_one_or_none()
             existing = session.execute(
                 select(DecisionSignalOutcomeRecord)
                 .where(
@@ -122,18 +128,19 @@ class DecisionSignalOutcomeRepository:
             if existing is None:
                 row = DecisionSignalOutcomeRecord(**fields)
                 session.add(row)
-                session.commit()
-                session.refresh(row)
-                return row, True
+            else:
+                row = existing
+                if force or existing.eval_status != "completed":
+                    for key, value in fields.items():
+                        if key not in {"id", "created_at"}:
+                            setattr(row, key, value)
+                    row.updated_at = now
+            session.flush()
+            session.refresh(row)
+            session.expunge(row)
+            return row, existing is None
 
-            for key, value in fields.items():
-                if key in {"id", "created_at"}:
-                    continue
-                setattr(existing, key, value)
-            existing.updated_at = now
-            session.commit()
-            session.refresh(existing)
-            return existing, False
+        return self.db._run_write_transaction("save_decision_signal_outcome", write)
 
     def list_outcomes(
         self,

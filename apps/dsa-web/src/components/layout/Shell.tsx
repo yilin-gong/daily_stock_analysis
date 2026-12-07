@@ -1,10 +1,11 @@
 import type React from 'react';
 import { useEffect, useState } from 'react';
-import { Menu } from 'lucide-react';
-import { Outlet, useMatch } from 'react-router-dom';
+import { Menu, Search } from 'lucide-react';
+import { Outlet, useLocation, useMatch, useNavigate } from 'react-router-dom';
 import { Drawer } from '../common/Drawer';
 import { SidebarNav } from './SidebarNav';
 import { DesktopUpdateIndicator } from './DesktopUpdateIndicator';
+import { StockReportLookup } from './StockReportLookup';
 import { cn } from '../../utils/cn';
 import { ThemeToggle } from '../theme/ThemeToggle';
 import { UiLanguageToggle } from '../i18n/UiLanguageToggle';
@@ -16,9 +17,37 @@ type ShellProps = {
 
 export const Shell: React.FC<ShellProps> = ({ children }) => {
   const [mobileOpen, setMobileOpen] = useState(false);
+  const [lookupOpen, setLookupOpen] = useState(false);
   const collapsed = false;
   const { t } = useUiLanguage();
   const onHomePage = Boolean(useMatch('/'));
+  const location = useLocation();
+  const navigate = useNavigate();
+
+  useEffect(() => {
+    function openLookup(event: KeyboardEvent) {
+      if (event.defaultPrevented || event.isComposing || event.repeat || event.altKey || event.shiftKey
+        || !(event.ctrlKey || event.metaKey) || event.key.toLowerCase() !== 'k'
+        || document.querySelector('[role="dialog"][aria-modal="true"]')) return;
+      event.preventDefault();
+      setLookupOpen(true);
+    }
+    window.addEventListener('keydown', openLookup);
+    return () => window.removeEventListener('keydown', openLookup);
+  }, []);
+
+  function openStockReport(stockCode: string) {
+    setLookupOpen(false);
+    const search = new URLSearchParams(onHomePage ? location.search : '');
+    const replacingDetail = onHomePage && (search.has('report') || location.state?.homeMarketReview === true);
+    const replacingLookup = onHomePage && search.has('stock');
+    search.delete('report');
+    search.set('stock', stockCode);
+    navigate({ pathname: '/', search: search.toString(), hash: onHomePage ? location.hash : '' }, {
+      replace: replacingDetail || replacingLookup,
+      state: { homeFromOverview: onHomePage && (!replacingDetail && !replacingLookup || location.state?.homeFromOverview === true) },
+    });
+  }
 
   useEffect(() => {
     if (!mobileOpen) {
@@ -57,6 +86,13 @@ export const Shell: React.FC<ShellProps> = ({ children }) => {
           <Menu className="h-5 w-5" aria-hidden="true" />
         </button>
         <div className="pointer-events-auto ml-auto flex items-center gap-2">
+          <button type="button" onClick={(event) => { event.currentTarget.focus(); setLookupOpen(true); }}
+            className="inline-flex h-11 shrink-0 items-center justify-center gap-2 rounded-xl border border-border/70 bg-card/85 px-3 text-secondary-text shadow-soft-card backdrop-blur-md transition-colors hover:bg-hover hover:text-foreground focus-visible:outline-2 focus-visible:outline-primary"
+            aria-label={t('stockLookup.title')} aria-keyshortcuts="Control+K Meta+K" aria-haspopup="dialog" aria-expanded={lookupOpen}>
+            <Search className="size-4" aria-hidden="true" />
+            <span className="hidden text-sm lg:inline">{t('stockLookup.title')}</span>
+            <kbd aria-hidden="true" className="hidden rounded bg-hover px-1.5 py-0.5 text-xs xl:inline">{/Mac|iPad|iPhone/.test(navigator.platform) ? '⌘ K' : 'Ctrl K'}</kbd>
+          </button>
           <DesktopUpdateIndicator />
           <div className="flex items-center gap-2 lg:hidden">
             <UiLanguageToggle />
@@ -92,6 +128,7 @@ export const Shell: React.FC<ShellProps> = ({ children }) => {
       >
         <SidebarNav onNavigate={() => setMobileOpen(false)} />
       </Drawer>
+      {lookupOpen ? <StockReportLookup onClose={() => setLookupOpen(false)} onSelect={openStockReport} /> : null}
     </div>
   );
 };

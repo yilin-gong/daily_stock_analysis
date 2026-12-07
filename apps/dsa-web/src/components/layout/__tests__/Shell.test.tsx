@@ -1,5 +1,5 @@
 import { fireEvent, render, screen } from '@testing-library/react';
-import { MemoryRouter } from 'react-router-dom';
+import { MemoryRouter, useLocation } from 'react-router-dom';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { ThemeProvider } from '../../theme/ThemeProvider';
 import { Shell } from '../Shell';
@@ -17,6 +17,18 @@ vi.mock('../../../stores/agentChatStore', () => ({
   useAgentChatStore: (selector: (state: { completionBadge: boolean }) => unknown) =>
     selector({ completionBadge: true }),
 }));
+
+vi.mock('../../../hooks/useStockIndex', () => ({
+  useStockIndex: () => ({
+    loading: false,
+    index: [{ canonicalCode: 'NVDA', displayCode: 'NVDA', nameZh: 'NVIDIA', aliases: ['英伟达'], market: 'US', assetType: 'stock', active: true }],
+  }),
+}));
+
+function CurrentRoute() {
+  const { pathname, search } = useLocation();
+  return <output data-testid="lookup-route">{pathname}{search}</output>;
+}
 
 beforeAll(() => {
   Object.defineProperty(window, 'matchMedia', {
@@ -85,6 +97,35 @@ describe('Shell', () => {
     );
 
     expect(screen.queryByRole('button', { name: '桌面端更新' })).not.toBeInTheDocument();
+  });
+
+  it('supports both keyboard shortcuts and restores focus when dismissed', () => {
+    render(<MemoryRouter initialEntries={['/chat']}><ThemeProvider><Shell /></ThemeProvider></MemoryRouter>);
+    const trigger = screen.getByRole('button', { name: '查找股票报告' });
+    expect(trigger).toHaveAttribute('aria-keyshortcuts', 'Control+K Meta+K');
+    trigger.focus();
+    fireEvent.keyDown(window, { key: 'k', ctrlKey: true });
+    expect(screen.getByRole('dialog', { name: '查找股票报告' })).toBeVisible();
+    expect(screen.getByRole('combobox', { name: '股票代码或名称' })).toHaveFocus();
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(screen.queryByRole('dialog', { name: '查找股票报告' })).not.toBeInTheDocument();
+    expect(trigger).toHaveFocus();
+    fireEvent.keyDown(window, { key: 'k', metaKey: true });
+    expect(screen.getByRole('combobox', { name: '股票代码或名称' })).toHaveFocus();
+  });
+
+  it('navigates from another page using a searched stock without an analysis action', async () => {
+    render(<MemoryRouter initialEntries={['/portfolio']}><ThemeProvider><Shell><CurrentRoute /></Shell></ThemeProvider></MemoryRouter>);
+    fireEvent.click(screen.getByRole('button', { name: '查找股票报告' }));
+    const field = screen.getByRole('combobox', { name: '股票代码或名称' });
+    fireEvent.change(field, { target: { value: '英伟达' } });
+    const item = await screen.findByRole('option', { name: /NVDA NVIDIA US/ }, { timeout: 3_000 });
+    fireEvent.keyDown(field, { key: 'ArrowDown' });
+    expect(field).toHaveAttribute('aria-activedescendant', item.id);
+    expect(item).toHaveAttribute('aria-selected', 'true');
+    fireEvent.click(screen.getByRole('button', { name: '打开报告' }));
+    expect(screen.getByTestId('lookup-route')).toHaveTextContent('/?stock=NVDA');
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
   });
 
   it('shows the desktop update entry in Electron runtime', async () => {

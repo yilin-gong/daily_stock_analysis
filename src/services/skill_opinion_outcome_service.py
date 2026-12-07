@@ -7,6 +7,8 @@ from datetime import date, datetime
 import logging
 from typing import Any, Dict, List, Optional, Sequence
 
+from sqlalchemy import func, select
+
 from src.core.skill_opinion_outcome_evaluator import (
     SUPPORTED_SKILL_OUTCOME_HORIZONS,
     SkillOpinionOutcomeEvaluation,
@@ -18,6 +20,7 @@ from src.repositories.skill_opinion_outcome_repo import (
     SkillOpinionOutcomeRepository,
 )
 from src.repositories.stock_repo import StockRepository
+from src.services.backtest_outcome_scope import BacktestOutcomeScope, ClosedOutcomeWindows
 from src.services.stock_daily_start_resolver import resolve_stock_daily_start
 from src.services.stock_daily_window_resolver import resolve_stock_daily_window
 from src.storage import (
@@ -31,6 +34,19 @@ from src.storage import (
 logger = logging.getLogger(__name__)
 
 SKILL_OPINION_OUTCOME_ENGINE_VERSION = "skill-opinion-outcome-v1"
+
+
+def has_pending_backtest_skill_outcomes():
+    """SQL predicate for completed reports whose saved skill samples still have open horizons."""
+    sample, outcome = SkillOpinionSampleRecord, SkillOpinionOutcomeRecord
+    terminal = select(func.count(outcome.id)).where(
+        outcome.skill_opinion_sample_id == sample.id, outcome.engine_version == SKILL_OPINION_OUTCOME_ENGINE_VERSION,
+        outcome.horizon.in_(tuple(SUPPORTED_SKILL_OUTCOME_HORIZONS)),
+        outcome.eval_status.in_(("evaluated", "observational", "unable")),
+    ).correlate(sample).scalar_subquery()
+    return select(sample.id).where(
+        sample.analysis_history_id == AnalysisHistory.id, terminal < len(SUPPORTED_SKILL_OUTCOME_HORIZONS),
+    ).correlate(AnalysisHistory).exists()
 
 
 class SkillOpinionOutcomeService:
@@ -55,6 +71,8 @@ class SkillOpinionOutcomeService:
         stock_code: Optional[str] = None,
         horizons: Optional[Sequence[str]] = None,
         limit: int = 100,
+        backtest_scopes: Optional[dict[int, BacktestOutcomeScope]] = None,
+        backtest_windows: Optional[ClosedOutcomeWindows] = None,
     ) -> Dict[str, Any]:
         """Process at most ``limit`` missing/pending sample-by-horizon keys."""
 
@@ -67,23 +85,49 @@ class SkillOpinionOutcomeService:
         stock_code_norm = self._optional_text(stock_code, "stock_code")
         horizons_norm = self._normalize_horizons(horizons)
         limit_norm = self._bounded_positive_int(limit, "limit", maximum=500)
+        if (backtest_scopes is None) != (backtest_windows is None):
+            raise ValueError("A scoped backtest outcome requires both its report cohort and closed bars")
+        backtest_filter = {} if backtest_scopes is None else {"analysis_history_ids": tuple(backtest_scopes)}
 
+        scan_limit = limit_norm if backtest_scopes is None else min(500, max(64, limit_norm * 4))
         candidates = self.repo.list_candidate_keys(
             horizons=horizons_norm,
             engine_version=SKILL_OPINION_OUTCOME_ENGINE_VERSION,
-            limit=limit_norm,
+            limit=scan_limit,
             sample_id=sample_id_norm,
             analysis_history_id=history_id_norm,
             skill_id=skill_id_norm,
             stock_code=stock_code_norm,
+            **backtest_filter,
         )
 
         items: List[Dict[str, Any]] = []
         errors: List[Dict[str, Any]] = []
         counts = {"created": 0, "updated": 0, "skipped": 0}
         for candidate in candidates:
+            if backtest_scopes is not None and counts["created"] + counts["updated"] >= limit_norm:
+                break
             try:
-                evaluation = self._evaluate_candidate(candidate)
+                if backtest_scopes is None:
+                    evaluation = self._evaluate_candidate(candidate)
+                else:
+                    scope = backtest_scopes.get(candidate.sample.analysis_history_id)
+                    if scope is None or not scope.matches(candidate.sample.stock_code):
+                        counts["skipped"] += 1
+                        continue
+                    window = backtest_windows.get(
+                        scope.identity, scope.anchor_date, SUPPORTED_SKILL_OUTCOME_HORIZONS[candidate.horizon],
+                    )
+                    if window is None:
+                        counts["skipped"] += 1
+                        continue
+                    evaluation = SkillOpinionOutcomeEvaluator.evaluate(
+                        signal=candidate.sample.signal, horizon=candidate.horizon, analysis_date=scope.analysis_date,
+                        start_bar=window.start_bar, forward_bars=window.forward_bars,
+                    )
+                    if evaluation.eval_status not in {"evaluated", "observational"}:
+                        counts["skipped"] += 1
+                        continue
                 fields = {
                     "skill_opinion_sample_id": int(candidate.sample.id),
                     "horizon": candidate.horizon,
@@ -109,16 +153,17 @@ class SkillOpinionOutcomeService:
                     "error_type": type(exc).__name__,
                 }
                 errors.append(error)
-                try:
-                    self._record_retry_attempt(candidate)
-                except Exception:
-                    logger.warning(
-                        "Failed to advance Skill opinion outcome retry marker: "
-                        "sample_id=%s horizon=%s",
-                        error["sample_id"],
-                        error["horizon"],
-                        exc_info=True,
-                    )
+                if backtest_scopes is None:
+                    try:
+                        self._record_retry_attempt(candidate)
+                    except Exception:
+                        logger.warning(
+                            "Failed to advance Skill opinion outcome retry marker: "
+                            "sample_id=%s horizon=%s",
+                            error["sample_id"],
+                            error["horizon"],
+                            exc_info=True,
+                        )
                 logger.warning(
                     "Skill opinion outcome evaluation deferred after transient failure: "
                     "sample_id=%s horizon=%s error_type=%s",

@@ -55,6 +55,91 @@ class AlertIndicatorHelperTestCase(unittest.TestCase):
         self.assertEqual(later["close"].tolist(), [10.0, 12.0, 999.0])
         self.assertEqual(earlier["date"].dt.strftime("%Y-%m-%d").tolist(), ["2026-04-02", "2026-04-06"])
 
+    def test_technical_alert_uses_normal_and_early_us_session_closes(self) -> None:
+        cases = (
+            ("AAPL.US", "2026-12-04T17:00:00Z", "2026-12-04T21:00:00Z", ["2026-12-01", "2026-12-02", "2026-12-03", "2026-12-04"]),
+            ("BRK-B", "2026-11-27T17:59:59Z", "2026-11-27T18:00:00Z", ["2026-11-23", "2026-11-24", "2026-11-25", "2026-11-27"]),
+            ("AAPL", "2026-07-10T19:59:59Z", "2026-07-10T20:00:00Z", ["2026-07-07", "2026-07-08", "2026-07-09", "2026-07-10"]),
+        )
+        inputs = {"window": 2, "direction": "above"}
+        for symbol, before, close, labels in cases:
+            with self.subTest(symbol=symbol, close=close):
+                # Providers can serialize date labels with different offsets and ordering.
+                dates = [*labels[:-1], labels[-1] + "T00:00:00+00:00"]
+                frame = pd.DataFrame({"date": dates, "close": [10, 10, 9, 12]}).iloc[[3, 2, 0, 1]]
+                open_result = evaluate_indicator_alert(
+                    "ma_price_cross", symbol, inputs, frame, now=datetime.fromisoformat(before),
+                )
+                closed_result = evaluate_indicator_alert(
+                    "ma_price_cross", symbol, inputs, frame, now=datetime.fromisoformat(close),
+                )
+                self.assertEqual(open_result.status, "not_triggered")
+                self.assertEqual(open_result.data_timestamp, datetime.fromisoformat(labels[-2]))
+                self.assertEqual(closed_result.status, "triggered")
+                self.assertEqual(closed_result.data_timestamp, datetime.fromisoformat(labels[-1]))
+
+    def test_technical_alert_excludes_rows_after_the_latest_closed_us_session(self) -> None:
+        frame = pd.DataFrame({
+            "date": ["2026-12-03", "2026-12-04", "2026-12-05", "2026-12-07"],
+            "close": [9, 12, 90, 92],
+        })
+        for now in ("2026-12-05T01:00:00Z", "2026-12-05T22:00:00Z", "2026-12-07T14:00:00Z"):
+            with self.subTest(now=now):
+                result = normalize_ohlcv(frame, required_columns=("close",), stock_code="AAPL",
+                                         now=datetime.fromisoformat(now))
+                self.assertEqual(result["close"].tolist(), [9, 12])
+
+    def test_technical_alert_rejects_weekend_and_holiday_rows_between_completed_sessions(self) -> None:
+        cases = (
+            (["2026-12-02", "2026-12-03", "2026-12-04", "2026-12-06", "2026-12-07"], "2026-12-07T22:00:00Z"),
+            (["2026-11-23", "2026-11-24", "2026-11-25", "2026-11-26", "2026-11-27"], "2026-11-27T18:05:00Z"),
+        )
+        for labels, now in cases:
+            with self.subTest(invalid_date=labels[3]):
+                frame = pd.DataFrame({"date": labels, "close": [10, 10, 9, 1, 8]})
+                result = evaluate_indicator_alert(
+                    "ma_price_cross", "AAPL", {"window": 2, "direction": "above"}, frame,
+                    now=datetime.fromisoformat(now),
+                )
+                self.assertEqual(result.status, "not_triggered")
+                self.assertEqual(result.threshold, 8.5)
+                self.assertEqual(result.data_timestamp, datetime.fromisoformat(labels[-1]))
+
+    def test_ancient_date_cannot_disable_the_calendar_for_recent_rows(self) -> None:
+        frame = pd.DataFrame({"date": ["1800-01-01", "2026-12-04", "2026-12-06"], "close": [1, 9, 5]})
+        result = normalize_ohlcv(frame, required_columns=("close",), stock_code="AAPL",
+                                 now=datetime.fromisoformat("2026-12-07T22:00:00Z"))
+        self.assertEqual(result["close"].tolist(), [9])
+
+    def test_technical_alert_cannot_evaluate_bars_without_session_labels(self) -> None:
+        result = evaluate_indicator_alert(
+            "ma_price_cross", "AAPL", {"window": 2, "direction": "above"},
+            pd.DataFrame({"date": [None, None, None], "close": [10, 9, 12]}),
+            now=datetime.fromisoformat("2026-12-04T21:05:00Z"),
+        )
+        self.assertEqual(result.status, "degraded")
+        self.assertIsNone(result.data_timestamp)
+
+    def test_other_exchange_and_unavailable_calendar_keep_local_close_handling(self) -> None:
+        frame = pd.DataFrame({"date": ["2026-05-18", "2026-05-19"], "close": [9, 12]})
+        for before, close, symbol in (
+            ("2026-05-19T06:59:59Z", "2026-05-19T07:00:00Z", "SZ000858"),
+            ("2026-05-19T19:59:59Z", "2026-05-19T20:00:00Z", "AAPL"),
+        ):
+            with self.subTest(symbol=symbol):
+                result_before = normalize_ohlcv(frame, required_columns=("close",), stock_code=symbol,
+                                                now=datetime.fromisoformat(before))
+                result_at = normalize_ohlcv(frame, required_columns=("close",), stock_code=symbol,
+                                            now=datetime.fromisoformat(close))
+                self.assertEqual(result_before["close"].tolist(), [9])
+                self.assertEqual(result_at["close"].tolist(), [9, 12])
+        with patch("src.services.alert_indicators.get_trading_dates", return_value=None):
+            unconfirmed = pd.DataFrame({"date": [None, "2026-05-20"], "close": [100, 200]})
+            fallback = normalize_ohlcv(pd.concat([frame, unconfirmed], ignore_index=True),
+                                       required_columns=("close",), stock_code="AAPL",
+                                       now=datetime.fromisoformat("2026-05-19T19:59:59Z"))
+        self.assertEqual(fallback["close"].tolist(), [9])
+
     def test_volume_spike_requires_exact_finite_baseline_and_latest_completed_volume(self) -> None:
         daily = _volume_history("cn", _CN_VOLUME_NOW.date())
         cases = {
@@ -117,7 +202,7 @@ class AlertIndicatorHelperTestCase(unittest.TestCase):
             "TEST",
             ma_params,
             pd.DataFrame({
-                "date": pd.date_range("2026-01-01", periods=3),
+                "date": pd.bdate_range("2026-01-05", periods=3),
                 "close": [10, 9, 12],
             }),
         )
@@ -126,7 +211,7 @@ class AlertIndicatorHelperTestCase(unittest.TestCase):
             "TEST",
             ma_params,
             pd.DataFrame({
-                "date": pd.date_range("2026-01-01", periods=3),
+                "date": pd.bdate_range("2026-01-05", periods=3),
                 "close": [10, 12, 13],
             }),
         )
@@ -152,7 +237,7 @@ class AlertIndicatorHelperTestCase(unittest.TestCase):
             "rsi_threshold",
             "TEST",
             rsi_params,
-            pd.DataFrame({"日期": pd.date_range("2026-01-01", periods=3), "收盘": [10, 9, 11]}),
+            pd.DataFrame({"日期": pd.bdate_range("2026-01-05", periods=3), "收盘": [10, 9, 11]}),
         )
 
         macd_params = normalize_indicator_parameters("macd_cross", {
@@ -166,7 +251,7 @@ class AlertIndicatorHelperTestCase(unittest.TestCase):
             "TEST",
             macd_params,
             pd.DataFrame({
-                "date": pd.date_range("2026-01-01", periods=7),
+                "date": pd.bdate_range("2026-01-05", periods=7),
                 "close": [10, 9, 8, 7, 6, 5, 10],
             }),
         )
@@ -183,7 +268,7 @@ class AlertIndicatorHelperTestCase(unittest.TestCase):
             "TEST",
             kdj_params,
             pd.DataFrame({
-                "date": pd.date_range("2026-01-01", periods=len(kdj_close)),
+                "date": pd.bdate_range("2026-01-05", periods=len(kdj_close)),
                 "high": [value + 1 for value in kdj_close],
                 "low": [value - 1 for value in kdj_close],
                 "close": kdj_close,
@@ -201,7 +286,7 @@ class AlertIndicatorHelperTestCase(unittest.TestCase):
             "TEST",
             cci_params,
             pd.DataFrame({
-                "date": pd.date_range("2026-01-01", periods=len(cci_close)),
+                "date": pd.bdate_range("2026-01-05", periods=len(cci_close)),
                 "high": [value + 1 for value in cci_close],
                 "low": [value - 1 for value in cci_close],
                 "close": cci_close,
@@ -229,7 +314,7 @@ class AlertIndicatorHelperTestCase(unittest.TestCase):
             "TEST",
             normalize_indicator_parameters("ma_price_cross", {"window": 2, "direction": "above"}),
             pd.DataFrame({
-                "date": [date(2026, 5, 16), date(2026, 5, 17), date(2026, 5, 18), date(2026, 5, 19)],
+                "date": [date(2026, 5, 14), date(2026, 5, 15), date(2026, 5, 18), date(2026, 5, 19)],
                 "close": [10, 9, 12, 8],
             }),
             now=pd.Timestamp("2026-05-19 15:00:00").to_pydatetime(),
@@ -246,7 +331,7 @@ class AlertIndicatorHelperTestCase(unittest.TestCase):
             "TEST",
             normalize_indicator_parameters("ma_price_cross", {"window": 2, "direction": "above"}),
             pd.DataFrame({
-                "date": [date(2026, 5, 16), date(2026, 5, 17), date(2026, 5, 18), "not-a-date"],
+                "date": [date(2026, 5, 14), date(2026, 5, 15), date(2026, 5, 18), "not-a-date"],
                 "close": [10, 11, 12, 8],
             }),
             now=pd.Timestamp("2026-05-19 15:00:00").to_pydatetime(),
@@ -1000,6 +1085,34 @@ class AlertWorkerTestCase(unittest.TestCase):
         self.assertIn("(5.0x avg)", after["message"])
         self.assertIn("(5.0x avg)", legacy.message)
 
+    def test_saved_technical_alert_uses_nyse_cutoff_and_keeps_provider_session_timestamp(self) -> None:
+        rule = self._create_rule(target="AAPL", alert_type="ma_price_cross",
+                                 parameters={"window": 2, "direction": "above"})
+        manager = MagicMock()
+        prior = pd.DataFrame({"date": ["2026-11-23", "2026-11-24", "2026-11-25"], "close": [10, 10, 9]})
+        current = pd.concat([prior, pd.DataFrame({"date": ["2026-11-27"], "close": [12]})], ignore_index=True)
+        closed = datetime(2026, 11, 27, 13, tzinfo=ZoneInfo("America/New_York"))
+        with patch("data_provider.DataFetcherManager", return_value=manager), \
+             patch("src.services.alert_indicators.get_market_now", return_value=closed) as market_clock:
+            manager.get_daily_data.return_value = (current, "fake-provider")
+            market_clock.return_value = closed - timedelta(seconds=1)
+            before = self.service.test_rule(rule["id"])
+            market_clock.assert_called_once_with("us", current_time=None)
+
+            market_clock.return_value = closed
+            manager.get_daily_data.return_value = (prior, "fake-provider")
+            stale = self.service.test_rule(rule["id"])
+
+            manager.get_daily_data.return_value = (current, "fake-provider")
+            after = self.service.test_rule(rule["id"])
+
+        self.assertFalse(before["triggered"])
+        self.assertEqual(before["data_timestamp"], "2026-11-25T00:00:00")
+        self.assertFalse(stale["triggered"])
+        self.assertEqual(stale["data_timestamp"], "2026-11-25T00:00:00")
+        self.assertTrue(after["triggered"])
+        self.assertEqual(after["data_timestamp"], "2026-11-27T00:00:00")
+
     def test_technical_indicator_rules_share_run_once_daily_cache(self) -> None:
         self._create_rule(
             name="MA one",
@@ -1096,7 +1209,7 @@ class AlertWorkerTestCase(unittest.TestCase):
             ),
             (
                 pd.DataFrame({
-                    "date": [date(2026, 5, 14), date(2026, 5, 15), date(2026, 5, 16)],
+                    "date": [date(2026, 5, 14), date(2026, 5, 15), date(2026, 5, 18)],
                     "close": [10, 9, 12],
                 }),
                 "unit-test",
@@ -1118,7 +1231,7 @@ class AlertWorkerTestCase(unittest.TestCase):
         self.assertEqual(len(triggers), 2)
         self.assertEqual(
             {item["data_timestamp"] for item in triggers},
-            {"2026-05-15T00:00:00", "2026-05-16T00:00:00"},
+            {"2026-05-15T00:00:00", "2026-05-18T00:00:00"},
         )
 
     def test_cooldown_zero_reuses_same_trigger_history_but_keeps_notifications(self) -> None:
