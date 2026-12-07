@@ -19,6 +19,16 @@ const baseSummary = {
 };
 
 describe('ReportOverview', () => {
+  it('offers latest valuation for a US stock report while excluding index and non-US reports', () => {
+    const us = { ...baseMeta, stockCode: 'NVDA', stockName: 'NVIDIA' };
+    const view = render(<ReportOverview meta={us} summary={baseSummary} />);
+    expect(screen.getByRole('button', { name: '公允估值' })).toHaveAttribute('aria-haspopup', 'dialog');
+    view.rerender(<ReportOverview meta={{ ...us, assetType: 'index' }} summary={baseSummary} />);
+    expect(screen.queryByRole('button', { name: '公允估值' })).not.toBeInTheDocument();
+    view.rerender(<ReportOverview meta={baseMeta} summary={baseSummary} />);
+    expect(screen.queryByRole('button', { name: '公允估值' })).not.toBeInTheDocument();
+  });
+
   it('renders final market phase and partial-bar labels from report metadata', () => {
     render(
       <ReportOverview

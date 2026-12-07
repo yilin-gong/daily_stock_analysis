@@ -15,6 +15,7 @@ import { getUsQuoteKey, US_INDEX_CODES } from '../watchlist/watchlistRowState';
 import { ShareImageButton } from './ShareImageButton';
 import { ReportTechnicalChart } from './ReportTechnicalChart';
 import { StockMarketStructureButton } from './StockMarketStructure';
+import { StockValuationButton } from './StockValuation';
 
 interface ReportOverviewProps {
   meta: ReportMeta;
@@ -180,10 +181,9 @@ export const ReportOverview: React.FC<ReportOverviewProps> = ({
   const reportMarket = (meta.marketPhaseSummary?.market || details?.analysisContextPackOverview?.subject.market)?.trim().toLowerCase();
   const reportId = meta.id;
   const reportCutoff = Math.min(...[hourTimestamp(meta.createdAt), hourTimestamp(meta.marketPhaseSummary?.marketLocalTime)].filter(Number.isFinite));
-  const showEarnings = reportId && Number.isSafeInteger(reportId) && reportId > 0 && earningsKey
-    && !US_INDEX_CODES.has(earningsKey) && meta.assetType !== 'index' && meta.reportType !== 'market_review'
+  const showUsStockResearch = earningsKey && !US_INDEX_CODES.has(earningsKey) && meta.assetType !== 'index' && meta.reportType !== 'market_review'
     && (!reportMarket || reportMarket === 'us' || reportMarket === 'unknown');
-  const researchScope = showEarnings ? { stockCode: meta.stockCode, reportId,
+  const researchScope = showUsStockResearch && reportId && Number.isSafeInteger(reportId) && reportId > 0 ? { stockCode: meta.stockCode, reportId,
     reportCutoff: Number.isFinite(reportCutoff) ? new Date(reportCutoff).toISOString() : null } : null;
   const marketPhaseLabel = getMarketPhaseSummaryLabel(meta.marketPhaseSummary, reportLanguage);
   const partialBarLabel = meta.marketPhaseSummary?.isPartialBar === true
@@ -292,6 +292,7 @@ export const ReportOverview: React.FC<ReportOverviewProps> = ({
                     <StockEarningsHistoryReportButton key={`${meta.stockCode}:${reportId}:earnings`} stockName={meta.stockName} language={reportLanguage} scope={researchScope} />
                     <StockMarketStructureButton key={`${meta.stockCode}:${reportId}:structure`} stockName={meta.stockName} language={reportLanguage} scope={researchScope} />
                   </> : null}
+                  {showUsStockResearch ? <StockValuationButton key={`${meta.stockCode}:valuation`} stockCode={meta.stockCode} stockName={meta.stockName} language={reportLanguage} /> : null}
                   {marketPhaseLabel ? (
                     <Badge variant="info" className="shrink-0 gap-1.5 shadow-none" aria-label={marketPhaseLabel}>
                       {marketPhaseLabel}
