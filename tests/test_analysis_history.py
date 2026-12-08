@@ -932,6 +932,13 @@ class AnalysisHistoryTestCase(unittest.TestCase):
                         "kind": "market_review",
                         "region": "jp,kr",
                         "sections": [{"title": "复盘", "markdown": "结构化正文"}],
+                        "markets": {
+                            "jp": {"indices": [{
+                                "code": "N225", "name": "日经225", "change_pct": 0.4,
+                                "session_date": "2026-12-04",
+                            }]},
+                            "kr": {"sectors": {"bottom": [{"name": "半导体", "change_pct": -0.7}]}},
+                        },
                     },
                 },
                 save_snapshot=True,
@@ -953,6 +960,9 @@ class AnalysisHistoryTestCase(unittest.TestCase):
         self.assertEqual(payload["items"][0]["region"], "jp,kr")
         self.assertIsNone(payload["items"][0]["action"])
         self.assertIsNone(payload["items"][0]["action_label"])
+        self.assertIsNone(payload["items"][0]["sentiment_score"])
+        self.assertIsNone(payload["items"][0]["operation_advice"])
+        self.assertNotIn("current_price", payload["items"][0])
 
         if get_history_list is not None:
             response = get_history_list(
@@ -965,6 +975,12 @@ class AnalysisHistoryTestCase(unittest.TestCase):
                 db_manager=self.db,
             )
             self.assertEqual(response.items[0].region, "jp,kr")
+            summary = response.items[0].market_review
+            markets = {item.region: item for item in summary.markets}
+            self.assertEqual(markets["jp"].session_date.isoformat(), "2026-12-04")
+            self.assertEqual(markets["jp"].indices[0].change_pct, 0.4)
+            self.assertEqual(markets["kr"].sectors[0].change_pct, -0.7)
+            self.assertIsNone(markets["kr"].session_date)
 
     def test_distinct_stock_bar_excludes_market_review_records_by_default(self) -> None:
         """The stock bar aggregation should not mix MARKET into ordinary stock entries."""

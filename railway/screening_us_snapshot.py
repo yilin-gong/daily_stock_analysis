@@ -35,6 +35,13 @@ _SNAPSHOT_SOURCE = "yfinance_us_daily"
 _SNAPSHOT_LOCK = threading.Lock()
 _LAST_SNAPSHOT: tuple[tuple[date, tuple[str, ...]], float, pd.DataFrame] | None = None
 
+# Fixed observational thresholds. Relative volume is unusual activity, not the direction of the move.
+_BASIC_RISK_RULES = (
+    ("daily_drop", "lte", "pct", -5.0, -10.0),
+    ("volume_spike", "gte", "ratio", 3.0, 5.0),
+    ("high_volatility", "gte", "pct", 45.0, 75.0),
+)
+
 
 def _completed_sessions(now: datetime) -> tuple[date, date]:
     if not trading_calendar._XCALS_AVAILABLE:
@@ -183,7 +190,7 @@ def completed_us_daily_observation(value: object) -> dict | None:
         return None
     fields = ("adjusted_close", "change_pct", "estimated_dollar_volume")
     metrics = {key: value.get(key) for key in fields}
-    if any(type(number) not in (int, float) or not math.isfinite(number) for number in metrics.values()):
+    if any(type(number) not in (int, float) or _finite(number) is None for number in metrics.values()):
         return None
     if metrics["adjusted_close"] <= 0 or metrics["estimated_dollar_volume"] <= 0:
         return None
@@ -194,6 +201,56 @@ def completed_us_daily_observation(value: object) -> dict | None:
         if confirmed:
             result["signals"] = confirmed
     return result
+
+
+def us_basic_risk(stock_code: object, observation: object, *, snapshot_session: object) -> dict:
+    """Observe completed-session market risk without introducing any ranking inputs."""
+    ticker = stock_code.strip().upper().removesuffix(".US").replace("-", ".") if isinstance(stock_code, str) else ""
+    evidence = completed_us_daily_observation(observation)
+    if evidence is None or evidence["session_date"] != snapshot_session or not is_us_stock_code(ticker):
+        evidence = None
+    if evidence is not None:
+        closed_at = trading_calendar.get_trading_session_close("us", date.fromisoformat(evidence["session_date"]))
+        if closed_at is None or closed_at > datetime.now(timezone.utc):
+            evidence = None
+
+    signals = evidence.get("signals", {}) if evidence else {}
+    change = evidence["change_pct"] if evidence else None
+    volume = signals.get("prior_20d_volume_ratio")
+    volatility = signals.get("volatility_63d_pct")
+    values = {
+        "daily_drop": change if change is not None and change > -100 else None,
+        "volume_spike": volume if volume is not None and volume > 0 else None,
+        "high_volatility": volatility if volatility is not None and volatility >= 0 else None,
+    }
+    missing = [code for code, value in values.items() if value is None]
+    required = len(_BASIC_RISK_RULES)
+    measured = required - len(missing)
+    status = "evaluated" if measured == required else "partial" if measured else "unavailable"
+    flags = []
+    for code, comparison, unit, moderate, severe in _BASIC_RISK_RULES:
+        value = values[code]
+        if value is None:
+            continue
+        reached_moderate = value <= moderate if comparison == "lte" else value >= moderate
+        if reached_moderate:
+            reached_severe = value <= severe if comparison == "lte" else value >= severe
+            flags.append({
+                "code": code, "level": "high" if reached_severe else "medium", "value": value,
+                "threshold": severe if reached_severe else moderate, "comparison": comparison, "unit": unit,
+            })
+    level = ("high" if any(flag["level"] == "high" for flag in flags) else "medium") if flags else (
+        "low" if status == "evaluated" else None
+    )
+    return {
+        "status": status, "level": level,
+        "session_date": evidence["session_date"] if evidence else None,
+        "source": evidence["source"] if evidence else None,
+        "source_url": f"https://finance.yahoo.com/quote/{ticker.replace('.', '-')}/history/" if evidence else None,
+        "coverage": {"measured": measured, "required": required, "missing": missing},
+        "period": {"daily_change_sessions": 1, "volume_baseline_sessions": 20, "volatility_sessions": 63},
+        "flags": flags,
+    }
 
 
 def _membership_fingerprint(symbols: Iterable[str]) -> str:

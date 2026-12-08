@@ -41,6 +41,7 @@ from src.report_language import (
     strategy_invalid_opinion_count,
 )
 from src.storage import DatabaseManager
+from src.services.market_review_history import summarize_market_review_archive
 from src.services.report_news_evidence import merge_report_news, report_news_published_at
 from src.services.stock_move_report import format_report_move, historical_report_move
 from src.services.run_diagnostics import build_run_diagnostic_summary
@@ -431,18 +432,18 @@ class HistoryService:
 
     def _record_to_list_item_dict(self, record) -> Dict[str, Any]:
         raw_result = parse_json_field(getattr(record, "raw_result", None))
+        context = getattr(record, "context_snapshot", None)
         model_used = raw_result.get("model_used") if isinstance(raw_result, dict) else None
         display_code = self._display_stock_code(record.code)
-        market_fields = self._extract_history_market_fields(
-            getattr(record, "context_snapshot", None)
-        )
+        is_review = record.report_type == "market_review"
+        market_fields = {} if is_review else self._extract_history_market_fields(context)
         market_phase_summary = self._display_market_phase_summary(
             record.code,
-            getattr(record, "context_snapshot", None),
+            context,
         )
         action_fields = self._decision_action_fields_for_record(record, raw_result)
         analysis_summary = record.analysis_summary
-        if getattr(record, "report_type", None) == "market_review":
+        if is_review:
             market_review_content = self._extract_market_review_content(record, raw_result)
             analysis_summary = self._market_review_summary(
                 record.analysis_summary,
@@ -455,13 +456,12 @@ class HistoryService:
             "stock_code": display_code,
             "stock_name": record.name,
             "report_type": record.report_type,
-            "region": self._extract_market_review_region(
-                getattr(record, "context_snapshot", None)
-            ),
-            "trend_prediction": record.trend_prediction,
+            "region": self._extract_market_review_region(context),
+            "market_review": summarize_market_review_archive(parse_json_field(context)) if is_review else None,
+            "trend_prediction": None if is_review else record.trend_prediction,
             "analysis_summary": analysis_summary,
-            "sentiment_score": record.sentiment_score,
-            "operation_advice": record.operation_advice,
+            "sentiment_score": None if is_review else record.sentiment_score,
+            "operation_advice": None if is_review else record.operation_advice,
             "action": action_fields["action"],
             "action_label": action_fields["action_label"],
             "model_used": normalize_model_used(model_used),

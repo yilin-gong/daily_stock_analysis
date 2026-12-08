@@ -1,6 +1,6 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type { ScreeningHotspotDetail, ScreeningSelectionResponse } from '../../api/screening';
+import type { ScreeningBasicRisk, ScreeningHotspotDetail, ScreeningSelectionResponse } from '../../api/screening';
 import { UiLanguageProvider } from '../../contexts/UiLanguageContext';
 import { UiLanguageToggle } from '../../components/i18n/UiLanguageToggle';
 import StockScreeningPage from '../StockScreeningPage';
@@ -106,6 +106,18 @@ const mockStrategiesResponse = {
     },
   ],
   strategyCount: 1,
+};
+
+const basicRiskFixture: ScreeningBasicRisk = {
+  status: 'evaluated', level: 'high', sessionDate: '2026-12-03', source: 'yfinance_us_daily',
+  sourceUrl: 'https://finance.yahoo.com/quote/AAPL/history/',
+  coverage: { measured: 3, required: 3, missing: [] },
+  period: { dailyChangeSessions: 1, volumeBaselineSessions: 20, volatilitySessions: 63 },
+  flags: [
+    { code: 'daily_drop', level: 'high', value: -9.25, threshold: -8, comparison: 'lte', unit: 'pct' },
+    { code: 'volume_spike', level: 'medium', value: 2.75, threshold: 2.5, comparison: 'gte', unit: 'ratio' },
+    { code: 'high_volatility', level: 'medium', value: 52.5, threshold: 45, comparison: 'gte', unit: 'pct' },
+  ],
 };
 
 function createDeferred<T>() {
@@ -1150,6 +1162,7 @@ describe('StockScreeningPage', () => {
         price: 185,
         score: 86,
         riskLevel: 'medium',
+        basicRisk: basicRiskFixture,
         changePct: 0,
         reason: '',
         raw: {},
@@ -1194,7 +1207,19 @@ describe('StockScreeningPage', () => {
     expect(screen.getByText('2026-12-03 美东已收盘。复权收盘价 185.00 美元，较上一个交易日 0.00%，估算成交额 2.20 亿 美元。')).toBeVisible();
     expect(screen.getByText('来源：Yahoo Finance 日线 · 质量：收盘行情')).toBeVisible();
     expect(screen.getAllByText('本次选股未检索')).toHaveLength(2);
-    expect(screen.getAllByText('本次未评估')).toHaveLength(2);
+    const risk = within(screen.getByRole('region', { name: '基础风险' }));
+    expect(screen.getAllByTestId('screening-basic-risk-badge').every((badge) => badge.textContent === '高风险')).toBe(true);
+    expect(risk.getByText('已评估 3 / 3 项')).toBeVisible();
+    expect(risk.getByText('美东行情日 2026-12-03')).toHaveAttribute('datetime', '2026-12-03');
+    expect(risk.getByRole('link', { name: 'Yahoo Finance 日线' })).toHaveAttribute('href', basicRiskFixture.sourceUrl);
+    expect(risk.getByText('单日下跌')).toBeVisible();
+    expect(risk.getByText('-9.25%')).toBeVisible();
+    expect(risk.getByText('≤ -8%')).toBeVisible();
+    expect(risk.getByText('2.75×')).toBeVisible();
+    expect(risk.getByText('≥ 2.5×')).toBeVisible();
+    expect(risk.getByText('近 63 个交易日')).toBeVisible();
+    expect(risk.getByText('52.5%')).toBeVisible();
+    expect(screen.queryByText('本次未评估')).not.toBeInTheDocument();
     expect(screen.getByRole('cell', { name: '86.00' })).toHaveClass('whitespace-nowrap');
     const collapse = screen.getByRole('button', { name: '收起' });
     expect(collapse).toHaveAccessibleDescription('AAPL');
@@ -1226,6 +1251,8 @@ describe('StockScreeningPage', () => {
         warnings: ['美股策略所需日线数据可用 45/50 只，缺少所需数据的标的已跳过。'],
         riskEnabled: false, dsaEnrichment: { enabled: false }, candidateCount: 1,
         candidates: [{ rank: 1, code: 'NVDA', name: 'NVIDIA', score: 93.25, price: 243.75, raw: {}, changePct: 2.1,
+          basicRisk: { ...basicRiskFixture, status: 'partial', level: null, flags: [],
+            coverage: { measured: 2, required: 3, missing: ['high_volatility'] }, sourceUrl: null },
           factorScores: { breakoutPrior20dPct: 93.25 },
           whyNow: [
             { code: 'breakout_prior_20d_pct', text: '复权突破', value: 2.125, source: 'yfinance_us_daily', quality: 'observed' },
@@ -1256,6 +1283,10 @@ describe('StockScreeningPage', () => {
       expect(screen.getByText('20-day breakout margin').nextElementSibling).toHaveTextContent('93.25');
       expect(screen.getAllByText(/Source: Yahoo Finance daily bars.*Completed-session data/)).toHaveLength(2);
       expect(screen.getAllByText("Outside this screen's scope")).toHaveLength(2);
+      const risk = within(screen.getByRole('region', { name: 'Basic risk' }));
+      expect(risk.getByText('Checks not evaluated · High annualized volatility')).toBeVisible();
+      expect(risk.getByText('The available checks did not trigger. Some data is still missing.')).toBeVisible();
+      expect(screen.queryByText('Low risk')).not.toBeInTheDocument();
     } finally {
       localStorage.removeItem('dsa.uiLanguage');
     }
@@ -1265,7 +1296,7 @@ describe('StockScreeningPage', () => {
     getScreeningStatus.mockResolvedValueOnce({ enabled: true, available: true });
     const run = { runId: 'saved-low-vol', strategy: 'us_low_volatility_63d', market: 'us', candidateCount: 1 };
     getHistory.mockResolvedValue({ runs: [run] });
-    getRun.mockResolvedValue({ ...run, result: { enabled: true, candidates: [{ rank: 1, code: 'MSFT', raw: {} }],
+    getRun.mockResolvedValue({ ...run, result: { enabled: true, candidates: [{ rank: 1, code: 'MSFT', riskLevel: 'low', raw: {} }],
       candidateCount: 1, snapshotAsOf: '2026-12-04', dsaEnrichment: { enabled: false },
     } });
 
@@ -1274,6 +1305,53 @@ describe('StockScreeningPage', () => {
     expect(await screen.findByText('63 日低波动 · 美股')).toBeVisible();
     expect(screen.getByRole('columnheader', { name: /复权收盘价/ })).toBeVisible();
     expect(screen.getByText('这次运行未保存行情证据。重新运行可查看最新已收盘行情。')).toBeVisible();
+    expect(screen.getByTestId('screening-basic-risk')).toHaveAttribute('data-risk-status', 'unrecorded');
+    expect(screen.getByText('该次选股未保存基础风险数据。')).toBeVisible();
+    expect(screen.queryByText('低风险')).not.toBeInTheDocument();
+    expect(startScreenTask).not.toHaveBeenCalled();
+  });
+
+  it('uses frozen risk from saved US runs and leaves unavailable levels and sources unset', async () => {
+    const run = { runId: 'archived-risk', strategy: 'us_near_52w_high', market: 'us', candidateCount: 3 };
+    const missing = ['daily_drop', 'volume_spike', 'high_volatility'] as const;
+    getScreeningStatus.mockResolvedValue({ enabled: true, available: true });
+    getHistory.mockResolvedValue({ runs: [run] });
+    getRun.mockResolvedValue({ ...run, result: { enabled: true, candidateCount: 3, riskEnabled: false, candidates: [
+      { rank: 1, code: 'AAPL', score: 89.25, raw: {}, basicRisk: { ...basicRiskFixture,
+        status: 'partial', level: 'medium', coverage: { measured: 2, required: 3, missing: ['high_volatility'] },
+        flags: basicRiskFixture.flags.slice(1, 2),
+      } },
+      { rank: 2, code: 'NVDA', score: 87, raw: {}, riskLevel: 'high', basicRisk: { ...basicRiskFixture,
+        sessionDate: null, source: null, sourceUrl: null, status: 'unavailable', level: null,
+        coverage: { measured: 0, required: 3, missing }, flags: [],
+      } },
+      { rank: 3, code: 'MSFT', score: 85, raw: {}, basicRisk: { ...basicRiskFixture,
+        sourceUrl: 'https://finance.yahoo.com/quote/AAPL/history/', status: 'evaluated', level: 'low', flags: [],
+      } },
+    ] } });
+
+    render(<StockScreeningPage />);
+    fireEvent.click(await screen.findByRole('button', { name: /接近 52 周高点.*美股/ }));
+    const card = await screen.findByRole('region', { name: '基础风险' });
+    expect(card).toHaveAttribute('data-risk-status', 'partial');
+    expect(within(card).getByText('已评估 2 / 3 项')).toBeVisible();
+    expect(within(card).getByText('未评估项目 · 年化波动率偏高')).toBeVisible();
+    expect(within(card).getByText('评级只反映已评估的项目。')).toBeVisible();
+    expect(screen.getByRole('cell', { name: '89.25' })).toBeVisible();
+
+    const expand = (code: string) => screen.getByRole('button', { name: '展开查看', description: code });
+    fireEvent.click(expand('NVDA'));
+    const unavailable = screen.getByRole('region', { name: '基础风险' });
+    expect(unavailable).toHaveAttribute('data-risk-status', 'unavailable');
+    expect(within(unavailable).getByText('没有足够的日线证据评估风险。')).toBeVisible();
+    expect(within(unavailable).queryByRole('link', { name: 'Yahoo Finance 日线' })).not.toBeInTheDocument();
+    expect(screen.queryByText('高风险')).not.toBeInTheDocument();
+
+    fireEvent.click(expand('MSFT'));
+    const evaluated = screen.getByRole('region', { name: '基础风险' });
+    expect(evaluated).toHaveAttribute('data-risk-status', 'evaluated');
+    expect(within(evaluated).getByText('已评估的项目均未触发阈值。')).toBeVisible();
+    expect(within(evaluated).queryByRole('link', { name: 'Yahoo Finance 日线' })).not.toBeInTheDocument();
     expect(startScreenTask).not.toHaveBeenCalled();
   });
 
@@ -2089,6 +2167,7 @@ describe('StockScreeningPage', () => {
 
     expect(screen.getByText('风险摘要')).toBeInTheDocument();
     expect(screen.getByText('资产质量仍需持续观察')).toBeInTheDocument();
+    expect(screen.queryByTestId('screening-basic-risk')).not.toBeInTheDocument();
     expect(screen.getByText('主要优势：估值 88')).toBeInTheDocument();
   });
 

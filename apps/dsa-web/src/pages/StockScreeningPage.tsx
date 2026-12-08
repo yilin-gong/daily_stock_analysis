@@ -46,9 +46,11 @@ import { getParsedApiError, toApiErrorMessage, type ParsedApiError } from '../ap
 import { useUiLanguage } from '../contexts/UiLanguageContext';
 import type { UiLanguage } from '../i18n/uiText';
 import { SCREENING_SELECTION_STATUS, SCREENING_TEXT, screeningText, type ScreeningTextKey } from '../locales/screening';
+import { SCREENING_BASIC_RISK_TEXT } from '../locales/screeningBasicRisk';
 import { getUsScreeningStrategy } from '../locales/usScreeningStrategies';
 import { AppPage, Button, InlineAlert, Select } from '../components/common';
 import { ScreeningRunScorecard } from '../components/screening/ScreeningRunScorecard';
+import { ScreeningBasicRiskBadge, ScreeningBasicRiskDetails } from '../components/screening/ScreeningBasicRisk';
 
 const MARKET_IDS = ['us', 'cn'];
 const DEFAULT_STRATEGIES: Record<string, string> = { us: 'us_momentum_liquidity', cn: 'dual_low' };
@@ -2270,7 +2272,9 @@ const StockScreeningPage: React.FC = () => {
                   </th>
                   <th scope="col" className="w-10 whitespace-nowrap px-1 py-3 font-semibold sm:w-[19%] sm:px-3 xl:w-auto">{copy.score}</th>
                   <th scope="col" className="hidden px-3 py-3 font-semibold xl:table-cell">{copy.rankingBasis}</th>
-                  <th scope="col" className="hidden px-3 py-3 font-semibold xl:table-cell">{copy.risk}</th>
+                  <th scope="col" className="hidden px-3 py-3 font-semibold xl:table-cell">
+                    {isUsDailyResult ? SCREENING_BASIC_RISK_TEXT[language].title : copy.risk}
+                  </th>
                   <th scope="col" className={`${showSelection ? 'sm:w-auto' : 'sm:w-[25%]'} w-9 px-1 py-3 font-semibold sm:px-3 xl:w-auto`}>
                     <span className="sr-only sm:not-sr-only">{copy.details}</span>
                   </th>
@@ -2322,6 +2326,9 @@ const StockScreeningPage: React.FC = () => {
                           {item.name && item.name !== item.code ? (
                             <span className="mt-1 block text-xs font-normal text-secondary-text">{item.name}</span>
                           ) : null}
+                          {isUsDailyResult ? (
+                            <ScreeningBasicRiskBadge risk={item.basicRisk} language={language} className="mt-1 xl:hidden" />
+                          ) : null}
                         </th>
                         <td className="hidden px-3 py-3 text-secondary-text xl:table-cell">{item.industry || '—'}</td>
                         <td className="whitespace-nowrap px-1 py-3 text-secondary-text tabular-nums sm:px-3">
@@ -2333,9 +2340,11 @@ const StockScreeningPage: React.FC = () => {
                         <td className="whitespace-nowrap px-1 py-3 text-xs font-bold tabular-nums text-cyan sm:px-3 sm:text-sm">{formatScore(item.score)}</td>
                         <td className="hidden px-3 py-3 text-secondary-text xl:table-cell">{factorRanking ? copy.factorRanking : formatScore(item.llmScore)}</td>
                         <td className="hidden px-3 py-3 xl:table-cell">
-                          <span className={`rounded-lg px-2.5 py-1 text-xs font-semibold ${getRiskClassName(riskWasSkipped ? undefined : item.riskLevel)}`}>
-                            {riskWasSkipped ? copy.riskNotAssessed : getRiskLabel(language, item.riskLevel)}
-                          </span>
+                          {isUsDailyResult ? <ScreeningBasicRiskBadge risk={item.basicRisk} language={language} /> : (
+                            <span className={`rounded-lg px-2.5 py-1 text-xs font-semibold ${getRiskClassName(riskWasSkipped ? undefined : item.riskLevel)}`}>
+                              {riskWasSkipped ? copy.riskNotAssessed : getRiskLabel(language, item.riskLevel)}
+                            </span>
+                          )}
                         </td>
                         <td className="py-1 sm:px-2">
                           <button
@@ -2381,6 +2390,9 @@ const StockScreeningPage: React.FC = () => {
                                     ) : null}
                                   </div>
                                 </div>
+                                {isUsDailyResult ? (
+                                  <ScreeningBasicRiskDetails risk={item.basicRisk} language={language} code={item.code} />
+                                ) : null}
                                 <div>
                                   <p className="text-xs font-semibold text-secondary-text">{copy.summary}</p>
                                   <p className="mt-1 text-sm leading-6 text-foreground">{getCandidateReason(language, item)}</p>
@@ -2413,14 +2425,16 @@ const StockScreeningPage: React.FC = () => {
                                     </p>
                                   </div>
                                 ) : null}
-                                <div>
-                                  <p className="text-xs font-semibold text-secondary-text">{copy.riskFlags}</p>
-                                  <p className="mt-1 text-sm text-foreground">
-                                    {riskFlags.length ? riskFlags.join(language === 'en' ? ', ' : '，')
-                                      : riskWasSkipped ? copy.riskNotAssessed : copy.none}
-                                  </p>
-                                </div>
-                                {item.riskSummary ? (
+                                {!isUsDailyResult ? (
+                                  <div>
+                                    <p className="text-xs font-semibold text-secondary-text">{copy.riskFlags}</p>
+                                    <p className="mt-1 text-sm text-foreground">
+                                      {riskFlags.length ? riskFlags.join(language === 'en' ? ', ' : '，')
+                                        : riskWasSkipped ? copy.riskNotAssessed : copy.none}
+                                    </p>
+                                  </div>
+                                ) : null}
+                                {!isUsDailyResult && item.riskSummary ? (
                                   <div>
                                     <p className="text-xs font-semibold text-secondary-text">{copy.riskSummary}</p>
                                     <p className="mt-1 text-sm text-foreground">{item.riskSummary}</p>

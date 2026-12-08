@@ -599,6 +599,24 @@ export interface DuplicateTaskError {
 
 // ============ History Types ============
 
+export interface MarketReviewHistoryMove {
+  name: string;
+  code?: string | null;
+  changePct: number;
+  sessionDate?: string | null;
+}
+
+export interface MarketReviewHistoryMarket {
+  region?: string | null;
+  sessionDate?: string | null;
+  indices: MarketReviewHistoryMove[];
+  sectors: MarketReviewHistoryMove[];
+}
+
+export interface MarketReviewHistorySummary extends MarketReviewHistoryMarket {
+  markets?: MarketReviewHistoryMarket[];
+}
+
 /** History item summary */
 export interface HistoryItem {
   id: number;  // Record primary key ID, always present for persisted history items
@@ -607,6 +625,7 @@ export interface HistoryItem {
   stockName?: string;
   reportType?: ReportType;
   region?: string;
+  marketReview?: MarketReviewHistorySummary | null;
   trendPrediction?: string;
   analysisSummary?: string;
   sentimentScore?: number;

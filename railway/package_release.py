@@ -140,6 +140,7 @@ REPAIR_SOURCES = (
     "src/services/generation_backend_status_service.py",
     "src/services/history_comparison_service.py",
     "src/services/history_service.py",
+    "src/services/market_review_history.py",
     "src/services/home_attention.py",
     "src/services/home_daily_backfill.py",
     "src/services/home_daily_evidence.py",

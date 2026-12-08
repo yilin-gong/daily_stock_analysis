@@ -169,6 +169,24 @@ class StockSessionChart(_TechnicalChartPriceWindow):
     market_session: ReportTechnicalChartSession
 
 
+class MarketReviewHistoryMove(BaseModel):
+    name: str
+    code: Optional[str] = None
+    change_pct: FiniteFloat
+    session_date: Optional[date] = None
+
+
+class MarketReviewHistoryMarket(BaseModel):
+    region: Optional[str] = None
+    session_date: Optional[date] = None
+    indices: List[MarketReviewHistoryMove] = Field(default_factory=list)
+    sectors: List[MarketReviewHistoryMove] = Field(default_factory=list)
+
+
+class MarketReviewHistorySummary(MarketReviewHistoryMarket):
+    markets: List[MarketReviewHistoryMarket] = Field(default_factory=list)
+
+
 class HistoryItem(BaseModel):
     """历史记录摘要（列表展示用）"""
 
@@ -180,6 +198,10 @@ class HistoryItem(BaseModel):
     region: Optional[str] = Field(
         None,
         description="大盘复盘实际执行的 canonical 市场范围",
+    )
+    market_review: Optional[MarketReviewHistorySummary] = Field(
+        None,
+        description="大盘复盘存档中的交易日与指数、板块行情。仅使用该报告保存的观测。",
     )
     trend_prediction: Optional[str] = Field(None, description="趋势预测")
     analysis_summary: Optional[str] = Field(None, description="分析摘要")

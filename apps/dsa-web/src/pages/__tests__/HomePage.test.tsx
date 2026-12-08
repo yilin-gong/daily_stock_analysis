@@ -798,7 +798,9 @@ describe('HomePage', () => {
           total: 1,
           page: 1,
           limit: 10,
-          items: [marketReviewHistoryItem],
+          items: [{ ...marketReviewHistoryItem, marketReview: {
+            region: 'us', sessionDate: '2026-03-18', indices: [], sectors: [],
+          } }],
         });
       }
       return Promise.resolve({
@@ -817,6 +819,8 @@ describe('HomePage', () => {
     );
 
     const shortcut = await screen.findByRole('button', { name: /^大盘复盘历史/ });
+    expect(shortcut.querySelector('time')).toHaveAttribute('datetime', '2026-03-18');
+    expect(within(shortcut).getByText(/交易日/)).toBeInTheDocument();
     const watchlist = screen.getByTestId('home-stock-workspace');
     expect(shortcut.compareDocumentPosition(watchlist) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     fireEvent.click(shortcut);
@@ -3913,7 +3917,7 @@ describe('HomePage', () => {
     expect(screen.queryByRole('button', { name: /重新分析/ })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: '就这份报告提问' })).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: '重新复盘' })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: '历史趋势' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '大盘复盘历史' })).toBeInTheDocument();
     expect(historyApi.getMarkdown).toHaveBeenCalledWith(marketReviewHistoryReport.meta.id);
 
     expect(analysisApi.analyzeAsync).not.toHaveBeenCalled();

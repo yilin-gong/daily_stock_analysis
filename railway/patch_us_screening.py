@@ -127,6 +127,19 @@ def patch_service(source: str) -> str:
     )
     source = replace(
         source,
+        '        warnings = _collect_screening_warning_messages(raw_data)\n        response = {',
+        '        if market == "us" and strategy in US_COMPLETED_SESSION_STRATEGIES:\n'
+        '            from src.services.screening.snapshot_us_watchlist import us_basic_risk\n'
+        '\n'
+        '            for candidate in selected:\n'
+        '                candidate["basic_risk"] = us_basic_risk(\n'
+        '                    candidate.get("code"), candidate.get("daily_observation"),\n'
+        '                    snapshot_session=raw_data.get("snapshot_as_of"),\n'
+        '                )\n'
+        '        warnings = _collect_screening_warning_messages(raw_data)\n        response = {',
+    )
+    source = replace(
+        source,
         '    if not why_now:\n        why_now.append(',
         '''\
     raw = candidate.get("raw")

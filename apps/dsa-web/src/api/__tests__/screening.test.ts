@@ -80,6 +80,31 @@ describe('screeningApi', () => {
     expect(mapped.candidates[0].explanationQuality).toEqual({ whySelected: 'partial', whyNow: 'ok' });
   });
 
+  it.each(['task', 'history'])('reads the %s basic risk evidence without backfilling a missing historical value', async (entry) => {
+    get.mockResolvedValueOnce({ data: { task_id: 'task', run_id: 'run', result: {
+      candidates: [
+        { code: 'AAPL', basic_risk: {
+          status: 'partial', level: 'medium', session_date: '2026-12-03', source: 'yfinance_us_daily',
+          source_url: 'https://finance.yahoo.com/quote/AAPL/history/',
+          coverage: { measured: 2, required: 3, missing: ['high_volatility'] },
+          period: { daily_change_sessions: 1, volume_baseline_sessions: 20, volatility_sessions: 63 },
+          flags: [{ code: 'volume_spike', level: 'medium', value: 2.75, threshold: 2.5, comparison: 'gte', unit: 'ratio' }],
+        } },
+        { code: 'NVDA', risk_level: 'low' },
+      ],
+    } } });
+
+    const result = entry === 'task' ? (await screeningApi.getScreenTask('task')).result : (await screeningApi.getRun('run')).result;
+
+    expect(result?.candidates[0].basicRisk).toMatchObject({
+      status: 'partial', sessionDate: '2026-12-03', sourceUrl: 'https://finance.yahoo.com/quote/AAPL/history/',
+      coverage: { measured: 2, missing: ['high_volatility'] }, period: { volumeBaselineSessions: 20, volatilitySessions: 63 },
+      flags: [{ code: 'volume_spike', value: 2.75, threshold: 2.5, comparison: 'gte', unit: 'ratio' }],
+    });
+    expect(result?.candidates[1].basicRisk).toBeUndefined();
+    expect(post).not.toHaveBeenCalled();
+  });
+
   it('enables the config and checks built-in screening availability', async () => {
     getConfig.mockResolvedValueOnce({ configVersion: 'v1', maskToken: '******' });
     updateConfig.mockResolvedValueOnce({ success: true });

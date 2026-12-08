@@ -13,6 +13,8 @@ import { Badge, Button, Card } from '../common';
 import { DashboardStateBlock } from '../dashboard';
 import { useUiLanguage } from '../../contexts/UiLanguageContext';
 import type { UiTextKey } from '../../i18n/uiText';
+import { MarketReviewHistoryRows } from './MarketReviewHistoryRows';
+import { MARKET_REVIEW_HISTORY_TEXT } from './marketReviewHistoryText';
 
 interface StockHistoryTrendDrawerProps {
   report: AnalysisReport;
@@ -157,6 +159,7 @@ const RangeControls: React.FC<{
         <button
           key={option.value}
           type="button"
+          aria-pressed={filters.range === option.value}
           onClick={() => onRangeChange(option.value)}
           className={`rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors ${
             filters.range === option.value
@@ -186,13 +189,15 @@ export const StockHistoryTrendDrawer: React.FC<StockHistoryTrendDrawerProps> = (
   onSelectRecord,
   onRetry,
 }) => {
-  const { t } = useUiLanguage();
+  const { language, t } = useUiLanguage();
   const currentRecordId = report.meta.id;
+  const isMarketReview = report.meta.reportType === 'market_review' || report.meta.stockCode.trim().toUpperCase() === 'MARKET';
+  const marketCopy = MARKET_REVIEW_HISTORY_TEXT[language];
   const [selectedRecordId, setSelectedRecordId] = useState(currentRecordId);
   const actionLabels = useMemo(() => buildDecisionActionLabelMap(t), [t]);
   const summary = useMemo(
-    () => summarizeView(items, report, t, actionLabels, currentRecordId),
-    [actionLabels, currentRecordId, items, report, t],
+    () => isMarketReview ? null : summarizeView(items, report, t, actionLabels, currentRecordId),
+    [actionLabels, currentRecordId, isMarketReview, items, report, t],
   );
 
   useEffect(() => {
@@ -210,10 +215,10 @@ export const StockHistoryTrendDrawer: React.FC<StockHistoryTrendDrawerProps> = (
               </svg>
             </div>
             <div>
-              <h2 className="text-2xl font-bold text-foreground">{t('stockTrend.title')}</h2>
-              <p className="mt-1 text-sm text-secondary-text">
+              <h2 className="text-2xl font-bold text-foreground">{t(isMarketReview ? 'home.marketReviewHistoryTitle' : 'stockTrend.title')}</h2>
+              {!isMarketReview && <p className="mt-1 text-sm text-secondary-text">
                 {report.meta.stockName || report.meta.stockCode} · {report.meta.stockCode}
-              </p>
+              </p>}
             </div>
           </div>
           <Button variant="secondary" size="sm" onClick={onClose}>
@@ -223,10 +228,10 @@ export const StockHistoryTrendDrawer: React.FC<StockHistoryTrendDrawerProps> = (
       </Card>
 
       {isLoading ? (
-        <DashboardStateBlock loading title={t('stockTrend.loading')} />
+        <DashboardStateBlock loading title={isMarketReview ? marketCopy.loading : t('stockTrend.loading')} />
       ) : error ? (
         <DashboardStateBlock
-          title={t('stockTrend.loadFailed')}
+          title={t(isMarketReview ? 'home.marketReviewHistoryLoadFailed' : 'stockTrend.loadFailed')}
           description={t('common.retry')}
           action={(
             <Button variant="secondary" size="sm" onClick={onRetry}>
@@ -238,17 +243,17 @@ export const StockHistoryTrendDrawer: React.FC<StockHistoryTrendDrawerProps> = (
         <Card variant="bordered" padding="md" className="home-panel-card">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
-              <h3 className="text-base font-semibold text-foreground">{t('stockTrend.moreEmptyTitle')}</h3>
-              <p className="mt-1 text-sm text-secondary-text">
+              <h3 className="text-base font-semibold text-foreground">{isMarketReview ? marketCopy.rangeEmpty : t('stockTrend.moreEmptyTitle')}</h3>
+              {!isMarketReview && <p className="mt-1 text-sm text-secondary-text">
                 {t('stockTrend.moreEmptyDescription')}
-              </p>
+              </p>}
             </div>
             <RangeControls filters={filters} onRangeChange={onRangeChange} />
           </div>
         </Card>
       ) : (
         <>
-          <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-4">
+          {summary && <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-4">
             <MetricCard
               label={t('stockTrend.records')}
               value={t('stockTrend.modelCountSuffix', { count: total || items.length })}
@@ -266,14 +271,15 @@ export const StockHistoryTrendDrawer: React.FC<StockHistoryTrendDrawerProps> = (
               hint={t('stockTrend.historyModelCount', { count: summary.modelCount })}
               title={summary.modelSummary}
             />
-          </div>
+          </div>}
 
           <Card variant="bordered" padding="md" className="home-panel-card">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
-                <h3 className="text-base font-semibold text-foreground">{t('stockTrend.records')}</h3>
+                <h3 className="text-base font-semibold text-foreground">{isMarketReview ? marketCopy.records : t('stockTrend.records')}</h3>
                 <p className="mt-1 text-sm text-secondary-text">
-                  {t('stockTrend.loadedSummary', { loaded: items.length, total: total || items.length })}
+                  {isMarketReview ? marketCopy.loaded(items.length, total || items.length)
+                    : t('stockTrend.loadedSummary', { loaded: items.length, total: total || items.length })}
                 </p>
               </div>
               <div className="flex flex-wrap items-center gap-2">
@@ -292,7 +298,12 @@ export const StockHistoryTrendDrawer: React.FC<StockHistoryTrendDrawerProps> = (
               </div>
             </div>
 
-            <div className="mt-4 overflow-hidden rounded-xl border border-border/60 bg-card/30">
+            {isMarketReview ? (
+              <MarketReviewHistoryRows items={items} currentRecordId={currentRecordId} onOpenRecord={(id) => {
+                onSelectRecord(id);
+                onClose();
+              }} />
+            ) : <div className="mt-4 overflow-hidden rounded-xl border border-border/60 bg-card/30">
               <table className="w-full table-fixed text-left text-sm">
                 <colgroup>
                   <col className="w-[15%]" />
@@ -383,7 +394,7 @@ export const StockHistoryTrendDrawer: React.FC<StockHistoryTrendDrawerProps> = (
                   })}
                 </tbody>
               </table>
-            </div>
+            </div>}
           </Card>
         </>
       )}

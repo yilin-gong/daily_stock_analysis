@@ -1535,9 +1535,11 @@ const HomePage: React.FC = () => {
 
   const latestMarketReview = marketReviewHistoryItems[0];
   const showMarketReviewShortcut = activeWorkspaceTab === 'watchlist';
-  const marketReviewTime = latestMarketReview ? parseAnalysisTime(latestMarketReview.createdAt) : 0;
+  const marketReviewSession = latestMarketReview?.marketReview?.sessionDate;
+  const marketReviewTime = marketReviewSession ? parseAnalysisTime(`${marketReviewSession}T12:00:00Z`)
+    : latestMarketReview ? parseAnalysisTime(latestMarketReview.createdAt) : 0;
   const marketReviewDate = marketReviewTime ? new Intl.DateTimeFormat(uiLanguage === 'en' ? 'en-US' : 'zh-CN', {
-    year: 'numeric', month: 'short', day: 'numeric', timeZone: usEdition ? 'America/New_York' : 'Asia/Shanghai',
+    year: 'numeric', month: 'short', day: 'numeric', timeZone: marketReviewSession ? 'UTC' : 'America/New_York',
   }).format(marketReviewTime) : null;
   const marketReviewLabel = t('home.marketReviewHistoryTitle');
   const mergedStockBarItems = useMemo<StockBarItem[]>(() => {
@@ -1751,7 +1753,11 @@ const HomePage: React.FC = () => {
               }}>
                 <BarChart3 size={17} aria-hidden="true" />
                 <span className="research-review-shortcut__label">{marketReviewLabel}</span>
-                {marketReviewDate ? <time className="research-review-shortcut__status" dateTime={new Date(marketReviewTime).toISOString()}>{marketReviewDate}</time> : null}
+                {marketReviewDate ? (
+                  <time className="research-review-shortcut__status" dateTime={marketReviewSession || new Date(marketReviewTime).toISOString()}>
+                    {t(marketReviewSession ? 'home.marketReviewTradingDate' : 'home.marketReviewSavedDate', { date: marketReviewDate })}
+                  </time>
+                ) : null}
                 <ArrowRight size={16} aria-hidden="true" />
               </button>
             ) : (
@@ -1980,7 +1986,7 @@ const HomePage: React.FC = () => {
                     }}
                   >
                     <BarChart3 className="h-4 w-4" />
-                    {t('home.historyTrend')}
+                    {t(isMarketReviewHistoryReport ? 'home.marketReviewHistoryTitle' : 'home.historyTrend')}
                   </Button>
                   <Button
                     variant="home-action-ai"

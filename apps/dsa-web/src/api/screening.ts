@@ -22,6 +22,27 @@ export type ScreeningStatus = {
   diagnostics?: Record<string, string>;
 };
 
+export type ScreeningBasicRiskCode = 'daily_drop' | 'volume_spike' | 'high_volatility';
+export type ScreeningBasicRiskLevel = 'low' | 'medium' | 'high';
+
+export type ScreeningBasicRisk = {
+  status: 'evaluated' | 'partial' | 'unavailable';
+  level: ScreeningBasicRiskLevel | null;
+  sessionDate: string | null;
+  source: 'yfinance_us_daily' | null;
+  sourceUrl: string | null;
+  coverage: { measured: number; required: number; missing: ScreeningBasicRiskCode[] };
+  period: { dailyChangeSessions: number; volumeBaselineSessions: number; volatilitySessions: number };
+  flags: Array<{
+    code: ScreeningBasicRiskCode;
+    level: Exclude<ScreeningBasicRiskLevel, 'low'>;
+    value: number;
+    threshold: number;
+    comparison: 'gte' | 'lte';
+    unit: 'pct' | 'ratio';
+  }>;
+};
+
 export type ScreeningCandidate = {
   rank: number;
   code: string;
@@ -32,6 +53,7 @@ export type ScreeningCandidate = {
   riskSummary?: string;
   riskLevel?: string;
   riskFlags?: string[];
+  basicRisk?: ScreeningBasicRisk | null;
   llmScore?: number | null;
   llmConfidence?: number | null;
   llmSector?: string;

@@ -106,23 +106,24 @@ const noBreadthMarketReviewPayload: MarketReviewPayload = {
 };
 
 describe('MarketReviewReportView', () => {
-  it('uses localized summary card labels and fallbacks for English reports', () => {
+  it('shows the archived summary without the compatibility score or stock advice', () => {
     render(
       <MarketReviewReportView
-        report={englishMarketReviewReport}
+        report={{ ...englishMarketReviewReport, summary: {
+          analysisSummary: 'Technology led while energy lagged.',
+          sentimentScore: 50,
+          trendPrediction: 'Market review',
+          operationAdvice: 'View review',
+        } }}
         content="# Market Review"
         reportLanguage="en"
       />,
     );
 
     expect(screen.getByText('Review Summary')).toBeInTheDocument();
-    expect(screen.getByText('No review summary yet')).toBeInTheDocument();
-    expect(screen.getByText('Market Sentiment')).toBeInTheDocument();
-    expect(screen.getByText('No score yet')).toBeInTheDocument();
-    expect(screen.getByText('Rotation & Funds')).toBeInTheDocument();
-    expect(screen.getByText('No rotation view yet')).toBeInTheDocument();
-    expect(screen.getByText('Risks & Watchlist')).toBeInTheDocument();
-    expect(screen.getByText('No key observations yet')).toBeInTheDocument();
+    expect(screen.getByText('Technology led while energy lagged.')).toBeInTheDocument();
+    expect(screen.queryByText('50 / 100')).not.toBeInTheDocument();
+    expect(screen.queryByText('View review')).not.toBeInTheDocument();
     expect(screen.queryByText('复盘摘要')).not.toBeInTheDocument();
     expect(screen.queryByText('暂无摘要')).not.toBeInTheDocument();
   });

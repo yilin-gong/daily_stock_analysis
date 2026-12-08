@@ -5507,6 +5507,29 @@
           "report_type": {
             "type": "string"
           },
+          "region": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Region",
+            "description": "大盘复盘实际执行的 canonical 市场范围"
+          },
+          "market_review": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/MarketReviewHistorySummary"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "大盘复盘存档中的交易日与指数、板块行情。仅使用该报告保存的观测。"
+          },
           "sentiment_score": {
             "type": "integer",
             "minimum": 0,
@@ -5549,6 +5572,140 @@
           "stock_code",
           "created_at"
         ]
+      },
+      "MarketReviewHistoryMove": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "code": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Code"
+          },
+          "change_pct": {
+            "type": "number",
+            "title": "Change Pct"
+          },
+          "session_date": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Session Date"
+          }
+        },
+        "type": "object",
+        "required": [
+          "name",
+          "change_pct"
+        ],
+        "title": "MarketReviewHistoryMove"
+      },
+      "MarketReviewHistoryMarket": {
+        "properties": {
+          "region": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Region"
+          },
+          "session_date": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Session Date"
+          },
+          "indices": {
+            "items": {
+              "$ref": "#/components/schemas/MarketReviewHistoryMove"
+            },
+            "type": "array",
+            "title": "Indices"
+          },
+          "sectors": {
+            "items": {
+              "$ref": "#/components/schemas/MarketReviewHistoryMove"
+            },
+            "type": "array",
+            "title": "Sectors"
+          }
+        },
+        "type": "object",
+        "title": "MarketReviewHistoryMarket"
+      },
+      "MarketReviewHistorySummary": {
+        "properties": {
+          "region": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Region"
+          },
+          "session_date": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Session Date"
+          },
+          "indices": {
+            "items": {
+              "$ref": "#/components/schemas/MarketReviewHistoryMove"
+            },
+            "type": "array",
+            "title": "Indices"
+          },
+          "sectors": {
+            "items": {
+              "$ref": "#/components/schemas/MarketReviewHistoryMove"
+            },
+            "type": "array",
+            "title": "Sectors"
+          },
+          "markets": {
+            "items": {
+              "$ref": "#/components/schemas/MarketReviewHistoryMarket"
+            },
+            "type": "array",
+            "title": "Markets"
+          }
+        },
+        "type": "object",
+        "title": "MarketReviewHistorySummary"
       },
       "AnalysisReport": {
         "properties": {
