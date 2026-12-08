@@ -1607,6 +1607,18 @@ Open **Analyst price targets** in a US stock report to view the latest available
 
 Expand home coverage details to inspect latest closes, 21-session price and volume history, saved recommendation comparisons and earnings checks. The app fills missing windows for holdings and watchlist stocks after the close and caches comparable adjusted series in the database. The weekly calendar covers holdings.
 
+The US screener uses the AlphaSift engine embedded in the app to load rules, apply filters and rank candidates. On Railway, open **Screening → US → Strategy** to screen up to 60 watchlist and selected large-cap symbols. Strategies share cached Yahoo Finance daily bars through the last completed session. They require an adjusted close of at least $5 and estimated session dollar volume of at least $10 million. Expand a result to inspect the measured signal, session date, and source. The screener skips symbols missing the required history and displays coverage. Rule-based screening uses no model calls or news credits. [AlphaSift](https://github.com/ZhuLinsen/alphasift)
+
+| Strategy | Use it to find | Rules and ranking |
+| --- | --- | --- |
+| Momentum and liquidity | Actively traded symbols in the latest session | Daily move from −8% to +15%, ranked by 55% momentum and 45% liquidity |
+| 6–1 month momentum | Persistent strength in the candidate pool | Adjusted close 21 sessions ago at least 0.01% above the close 126 sessions ago, ranked by that return. [Momentum research](https://doi.org/10.1111/j.1540-6261.1993.tb04702.x) |
+| Near a 52-week high | Symbols near their longer-term peaks | Latest adjusted close within 10% of the highest adjusted intraday price over 252 sessions, ranked by proximity. [52-week high research](https://doi.org/10.1111/j.1540-6261.2004.00695.x) |
+| 20-session volume breakout | Recent breakouts with increased volume | Latest adjusted close at least 0.01% above the previous 20-session high and volume at least 1.5× the prior 20-session average, ranked by the breakout percentage |
+| 63-session low volatility | Symbols with smaller recent price swings | Annualized sample standard deviation of 63 daily returns up to 35%, ranked from lowest volatility |
+
+Use medium-term momentum and 52-week highs to screen for trends, volume breakouts for shorter-term opportunities, and low volatility for a defensive watchlist. These thresholds are the application's rules. To evaluate outcomes, use matched universes, screening dates, execution times, and trading-cost assumptions.
+
 Open a US screening result or a saved run to see entrants, exits and rank changes. Performance uses the first regular NYSE open after the run was saved and the close of the first, fifth or tenth NYSE session. The five- and ten-session results appear first. Expand the first-session result for a shorter view. For each mature window, compare the equal-weight return of the saved basket with SPY and check price coverage. The basket return requires prices for every selection.
 
 The US homepage compares the 11 S&P 500 Select Sector SPDR ETFs using the two most recent completed sessions. Expand the panel for each ETF’s percentage change, closing-price source and original news coverage. A publisher must explicitly attribute a move to an event for the article to be labeled as an explanation. When configured, Codex can run one grouped web search per completed session if free sources lack an attributed driver. The panel identifies missing quotes and unverified explanations separately. New US market reviews retain their dated prices and source links. The API is `GET /api/v1/market/sectors?market=us`.

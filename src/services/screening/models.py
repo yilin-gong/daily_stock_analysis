@@ -48,6 +48,11 @@ class HardFilterConfig:
     max_drawdown_20d_pct_max: float | None = None
     atr_20_pct_min: float | None = None
     atr_20_pct_max: float | None = None
+    momentum_6_1_pct_min: float | None = None
+    distance_52w_high_pct_min: float | None = None
+    breakout_prior_20d_pct_min: float | None = None
+    prior_20d_volume_ratio_min: float | None = None
+    volatility_63d_pct_max: float | None = None
 
 
 @dataclass

@@ -1212,6 +1212,71 @@ describe('StockScreeningPage', () => {
     expect(screen.getByRole('heading', { name: '热点题材' })).toBeInTheDocument();
   });
 
+  it('compares only available U.S. rules and shows observed breakout values separately from scores', async () => {
+    localStorage.setItem('dsa.uiLanguage', 'en');
+    try {
+      const ids = ['us_momentum_liquidity', 'us_momentum_6_1', 'us_near_52w_high', 'us_volume_breakout_20d', 'us_low_volatility_63d'];
+      const names = ['U.S. Momentum & Liquidity', '6–1 month momentum', 'Near 52-week high', '20-day volume breakout', '63-day low volatility'];
+      getScreeningStatus.mockResolvedValueOnce({ enabled: true, available: true });
+      getStrategies.mockResolvedValueOnce({ enabled: true, strategyCount: 6,
+        strategies: [...mockStrategiesResponse.strategies, ...ids.map((id) => ({ id, name: 'Catalog name', description: '', marketScope: ['us'] }))],
+      });
+      screenStocks.mockResolvedValueOnce({ enabled: true, market: 'us', strategy: 'us_volume_breakout_20d',
+        snapshotAsOf: '2026-12-04', snapshotSource: 'yfinance_us_daily', snapshotCount: 50, snapshotUniverseCount: 60,
+        warnings: ['美股策略所需日线数据可用 45/50 只，缺少所需数据的标的已跳过。'],
+        riskEnabled: false, dsaEnrichment: { enabled: false }, candidateCount: 1,
+        candidates: [{ rank: 1, code: 'NVDA', name: 'NVIDIA', score: 93.25, price: 243.75, raw: {}, changePct: 2.1,
+          factorScores: { breakoutPrior20dPct: 93.25 },
+          whyNow: [
+            { code: 'breakout_prior_20d_pct', text: '复权突破', value: 2.125, source: 'yfinance_us_daily', quality: 'observed' },
+            { code: 'prior_20d_volume_ratio', text: '放量', value: 1.8, source: 'yfinance_us_daily', quality: 'observed' },
+          ],
+        }],
+      });
+
+      render(<UiLanguageProvider><StockScreeningPage /></UiLanguageProvider>);
+      const selector = screen.getByLabelText('Strategy');
+      await screen.findByRole('option', { name: names[0] });
+      expect(selector).toHaveValue(ids[0]);
+      const choices = within(selector).getAllByRole('option').map((option) => option.textContent);
+      expect(choices.slice(0, names.length)).toEqual(names);
+      expect(choices).not.toContain('Dual Low');
+      const guide = within(screen.getByTestId('screening-us-strategy-guide'));
+      fireEvent.click(guide.getByText('Compare U.S. strategies'));
+      expect(guide.getByText(/126 to 21 sessions ago/)).toBeVisible();
+      expect(guide.getByText(/comparable coverage and time horizons/)).toBeVisible();
+
+      fireEvent.change(selector, { target: { value: 'us_volume_breakout_20d' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Run US screening' }));
+      expect(startScreenTask).toHaveBeenCalledWith({ market: 'us', strategy: 'us_volume_breakout_20d', maxResults: 3 });
+      expect(await screen.findByRole('columnheader', { name: /Adj\. close \(USD\)/ })).toBeInTheDocument();
+      expect(screen.getByText(/Required daily history was available for 45 of 50 stocks/)).toBeVisible();
+      expect(screen.getByText('20-day breakout margin · 2.125%')).toBeVisible();
+      expect(screen.getByText('Volume versus prior 20-session average · 1.8×')).toBeVisible();
+      expect(screen.getByText('20-day breakout margin').nextElementSibling).toHaveTextContent('93.25');
+      expect(screen.getAllByText(/Source: Yahoo Finance daily bars.*Completed-session data/)).toHaveLength(2);
+      expect(screen.getAllByText("Outside this screen's scope")).toHaveLength(2);
+    } finally {
+      localStorage.removeItem('dsa.uiLanguage');
+    }
+  });
+
+  it('retains the strategy name and quote scope for a saved U.S. built-in after it leaves the catalog', async () => {
+    getScreeningStatus.mockResolvedValueOnce({ enabled: true, available: true });
+    const run = { runId: 'saved-low-vol', strategy: 'us_low_volatility_63d', market: 'us', candidateCount: 1 };
+    getHistory.mockResolvedValue({ runs: [run] });
+    getRun.mockResolvedValue({ ...run, result: { enabled: true, candidates: [{ rank: 1, code: 'MSFT', raw: {} }],
+      candidateCount: 1, snapshotAsOf: '2026-12-04', dsaEnrichment: { enabled: false },
+    } });
+
+    render(<StockScreeningPage />);
+    fireEvent.click(await screen.findByRole('button', { name: /63 日低波动.*美股/ }));
+    expect(await screen.findByText('63 日低波动 · 美股')).toBeVisible();
+    expect(screen.getByRole('columnheader', { name: /复权收盘价/ })).toBeVisible();
+    expect(screen.getByText('这次运行未保存行情证据。重新运行可查看最新已收盘行情。')).toBeVisible();
+    expect(startScreenTask).not.toHaveBeenCalled();
+  });
+
   it('clears previous screening candidates when strategy changes', async () => {
     getStrategies.mockResolvedValueOnce({
       enabled: true,

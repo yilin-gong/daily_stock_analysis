@@ -1,0 +1,19 @@
+name: us_momentum_6_1
+display_name: 中期动量（6–1 月）
+description: 比较 126 到 21 个交易日前的复权收盘价，筛出区间涨幅至少 0.01% 的股票，涨幅越高排名越前。
+version: "1.0"
+category: momentum
+tags: [momentum, trend]
+analysis_skills: [bull_trend]
+
+screening:
+  enabled: true
+  market_scope: [us]
+  hard_filters:
+    exclude_st: false
+    price_min: 5
+    amount_min: 10000000
+    momentum_6_1_pct_min: 0.01
+  factor_weights:
+    momentum_6_1_pct: 1.0
+  max_output: 20

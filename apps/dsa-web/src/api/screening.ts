@@ -234,6 +234,7 @@ export type ScreeningScreenResponse = {
   strategy?: string;
   market?: string;
   snapshotCount?: number;
+  snapshotSource?: string | null;
   snapshotAsOf?: string | null;
   snapshotUniverseCount?: number | null;
   afterFilterCount?: number;

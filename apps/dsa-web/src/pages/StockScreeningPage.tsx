@@ -46,6 +46,7 @@ import { getParsedApiError, toApiErrorMessage, type ParsedApiError } from '../ap
 import { useUiLanguage } from '../contexts/UiLanguageContext';
 import type { UiLanguage } from '../i18n/uiText';
 import { SCREENING_SELECTION_STATUS, SCREENING_TEXT, screeningText, type ScreeningTextKey } from '../locales/screening';
+import { getUsScreeningStrategy } from '../locales/usScreeningStrategies';
 import { AppPage, Button, InlineAlert, Select } from '../components/common';
 import { ScreeningRunScorecard } from '../components/screening/ScreeningRunScorecard';
 
@@ -105,9 +106,9 @@ const formatRunCreatedAt = (language: UiLanguage, value: string | null | undefin
 };
 
 // Retain the stored strategy ID when a strategy is no longer in the catalog.
-const formatHistoryStrategyName = (language: UiLanguage, strategyId: string, strategies: ScreeningStrategy[]): string => {
+const formatHistoryStrategyName = (language: UiLanguage, market: string | undefined, strategyId: string, strategies: ScreeningStrategy[]): string => {
   const matched = strategies.find((item) => item.id === strategyId);
-  return matched?.name || matched?.title || strategyId || SCREENING_TEXT[language].unknownStrategy;
+  return getUsScreeningStrategy(language, market, strategyId)?.title || matched?.name || matched?.title || strategyId || SCREENING_TEXT[language].unknownStrategy;
 };
 
 const formatHistoryMarketLabel = (language: UiLanguage, marketId: string | null | undefined): string => {
@@ -240,6 +241,30 @@ const FACTOR_LABELS: Record<string, ScreeningTextKey> = {
   theme_heat: 'themeHeat',
   topicAlignment: 'topicAlignment',
   topic_alignment: 'topicAlignment',
+  momentum61Pct: 'momentumSixOne',
+  momentum_6_1_pct: 'momentumSixOne',
+  distance52wHighPct: 'distanceYearHigh',
+  distance_52w_high_pct: 'distanceYearHigh',
+  breakoutPrior20dPct: 'breakoutTwenty',
+  breakout_prior_20d_pct: 'breakoutTwenty',
+  volatility63dPct: 'volatilitySixtyThree',
+  volatility_63d_pct: 'volatilitySixtyThree',
+};
+
+const US_DAILY_SOURCE = 'yfinance_us_daily';
+const US_SIGNAL_LABELS: Record<string, ScreeningTextKey> = {
+  momentum_6_1_pct: 'momentumSixOne',
+  distance_52w_high_pct: 'distanceYearHigh',
+  breakout_prior_20d_pct: 'breakoutTwenty',
+  prior_20d_volume_ratio: 'volumeRatioTwenty',
+  volatility_63d_pct: 'volatilitySixtyThree',
+};
+
+const formatUsSignalEvidence = (language: UiLanguage, item: ScreeningExplanationItem) => {
+  if (item.source !== US_DAILY_SOURCE || item.quality !== 'observed' || !Object.hasOwn(US_SIGNAL_LABELS, item.code)
+    || typeof item.value !== 'number' || !Number.isFinite(item.value)) return undefined;
+  const value = new Intl.NumberFormat(language === 'en' ? 'en-US' : 'zh-CN', { maximumSignificantDigits: 5 }).format(item.value);
+  return `${SCREENING_TEXT[language][US_SIGNAL_LABELS[item.code]]} · ${value}${item.code === 'prior_20d_volume_ratio' ? '×' : '%'}`;
 };
 
 const HOTSPOT_QUALITY_LABELS: Record<string, ScreeningTextKey> = {
@@ -353,7 +378,8 @@ const ExplanationItems = ({ items, emptyText, dailyObservation }: {
   return (
     <ul className="mt-2 space-y-2">
       {items.map((item, index) => {
-        const observation = item.code === 'completed_us_session' && item.source === 'yfinance_us_daily'
+        const usDailySource = item.source === US_DAILY_SOURCE;
+        const observation = item.code === 'completed_us_session' && usDailySource
           ? dailyObservation
           : undefined;
         return (
@@ -364,11 +390,11 @@ const ExplanationItems = ({ items, emptyText, dailyObservation }: {
                 close: formatNumber(observation.adjustedClose),
                 change: formatCandidateChange(observation.changePct),
                 amount: formatAmount(language, observation.estimatedDollarVolume),
-              }) : item.text}
+              }) : formatUsSignalEvidence(language, item) ?? item.text}
             </p>
             <p className="mt-1 text-xs text-secondary-text">
-              {copy.sourceLabel}{observation ? copy.usDailySource : item.source || 'unknown'}{' '}
-              {copy.qualityLabel}{observation ? copy.usDailyObserved : item.quality || 'unknown'}
+              {copy.sourceLabel}{usDailySource ? copy.usDailySource : item.source || 'unknown'}{' '}
+              {copy.qualityLabel}{usDailySource && item.quality === 'observed' ? copy.usDailyObserved : item.quality || 'unknown'}
             </p>
           </li>
         );
@@ -450,6 +476,10 @@ const formatEnrichmentSummary = (language: UiLanguage, value: string) =>
     .replace(/DSA事件\s*[:：]\s*/gi, SCREENING_TEXT[language].eventPrefix);
 
 const formatScreenMessage = (language: UiLanguage, value: string) => {
+  const signalCoverage = value.match(/^美股策略所需日线数据可用 (\d+)\/(\d+) 只，缺少所需数据的标的已跳过。$/);
+  if (signalCoverage) {
+    return screeningText(language, 'usStrategyCoverage', { available: signalCoverage[1], total: signalCoverage[2] });
+  }
   if (/^DSA provider context applied \d+ of \d+ candidates/i.test(value)) {
     return '';
   }
@@ -1014,11 +1044,18 @@ const StockScreeningPage: React.FC = () => {
   if (!marketOptions.includes(market)) marketOptions.push(market);
   const marketStrategies = strategies.filter((item) => supportsMarket(item, market));
   const selectedStrategy = useMemo(() => strategies.find((item) => item.id === strategy), [strategies, strategy]);
-  const selectedStrategyTitle = selectedStrategy?.name || selectedStrategy?.title || copy.customStrategy;
+  const selectedUsStrategy = selectedStrategy && supportsMarket(selectedStrategy, market)
+    ? getUsScreeningStrategy(language, market, selectedStrategy.id) : undefined;
+  const availableUsStrategies = marketStrategies.flatMap((item) => {
+    const details = getUsScreeningStrategy(language, market, item.id);
+    return details ? [{ ...details, id: item.id }] : [];
+  });
+  const selectedStrategyTitle = selectedUsStrategy?.title || selectedStrategy?.name || selectedStrategy?.title || copy.customStrategy;
   const selectedStrategyTag = formatStrategyCategory(language,
     selectedStrategy?.category || selectedStrategy?.tag || selectedStrategy?.tags?.[0],
   );
-  const displayedStrategy = selectedStrategy ? selectedStrategyTitle : screeningText(language, 'customStrategyValue', { strategy });
+  const displayedStrategy = getUsScreeningStrategy(language, screenMeta?.market ?? market, screenMeta?.strategy ?? strategy)?.title
+    ?? (selectedStrategy ? selectedStrategyTitle : screeningText(language, 'customStrategyValue', { strategy }));
   const selectionRunId = !loading && screenMeta?.market === 'us' ? screenMeta.runId?.trim() : undefined;
   const selectableCodes = useMemo(() => [...new Set(candidates.flatMap(({ code }) => selectionSymbol(code) ?? []))], [candidates]);
   const showSelection = Boolean(selectionRunId && selectableCodes.length);
@@ -1032,8 +1069,9 @@ const StockScreeningPage: React.FC = () => {
     [hotspots, selectedHotspotTopic],
   );
   const factorRanking = Boolean(screenMeta && (screenMeta.rankingMode === 'factor' || screenMeta.llmRanked === false));
-  const isUsDailyResult = (screenMeta?.market ?? market) === 'us'
-    && (screenMeta?.strategy ?? strategy) === DEFAULT_STRATEGIES.us;
+  const resultMarket = screenMeta?.market ?? market;
+  const isUsDailyResult = resultMarket === 'us' && (screenMeta?.snapshotSource === US_DAILY_SOURCE
+    || Boolean(getUsScreeningStrategy(language, resultMarket, screenMeta?.strategy ?? strategy)));
   const llmFailed = Boolean(factorRanking && screenMeta?.llmFailureReason);
   const alertMessages = llmFailed
     ? screenMessages.length > 0
@@ -2001,7 +2039,7 @@ const StockScreeningPage: React.FC = () => {
               options={[
                 ...marketStrategies.map((item) => ({
                   value: item.id,
-                  label: item.name || item.title || item.id,
+                  label: getUsScreeningStrategy(language, market, item.id)?.title || item.name || item.title || item.id,
                 })),
                 { value: CUSTOM_STRATEGY_OPTION_VALUE, label: copy.customStrategyOption },
               ]}
@@ -2061,8 +2099,22 @@ const StockScreeningPage: React.FC = () => {
         <div className="mt-3 rounded-xl border border-border/75 bg-surface/55 px-3 py-2 text-xs leading-5 text-secondary-text">
           {strategyLoadError
             ? strategyLoadError
-            : selectedStrategy?.description || copy.strategyHint}
-          {market === 'us' && selectedStrategy?.id === DEFAULT_STRATEGIES.us ? <p>{copy.usUniverse}</p> : null}
+            : selectedUsStrategy?.description || selectedStrategy?.description || copy.strategyHint}
+          {selectedUsStrategy ? <p>{copy.usUniverse}</p> : null}
+          {availableUsStrategies.length > 1 ? (
+            <details className="mt-2 border-t border-border/75" data-testid="screening-us-strategy-guide">
+              <summary className="w-fit cursor-pointer rounded py-2.5 text-foreground focus-visible:outline-2 focus-visible:outline-cyan">{copy.usStrategyGuide}</summary>
+              <dl className="grid gap-2 sm:grid-cols-2">
+                {availableUsStrategies.map(({ id, title, description }) => (
+                  <div key={id}>
+                    <dt className="font-semibold text-foreground">{title}</dt>
+                    <dd>{description}</dd>
+                  </div>
+                ))}
+              </dl>
+              <p className="mt-2">{copy.usStrategyMinimum} {copy.usStrategyComparison}</p>
+            </details>
+          ) : null}
         </div>
       </section>
 
@@ -2496,7 +2548,7 @@ const StockScreeningPage: React.FC = () => {
               >
                 <span className="min-w-0">
                   <span className="block truncate text-sm font-semibold text-foreground">
-                    {formatHistoryStrategyName(language, run.strategy, strategies)}
+                    {formatHistoryStrategyName(language, run.market, run.strategy, strategies)}
                     <span className="ml-2 text-xs font-normal text-secondary-text">
                       {formatHistoryMarketLabel(language, run.market)}
                     </span>

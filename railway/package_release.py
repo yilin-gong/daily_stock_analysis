@@ -26,6 +26,10 @@ RAILWAY_FILES = (
     "report_news.py",
     "screening_us_snapshot.py",
     "us_momentum_liquidity.yaml",
+    "us_momentum_6_1.yaml",
+    "us_near_52w_high.yaml",
+    "us_volume_breakout_20d.yaml",
+    "us_low_volatility_63d.yaml",
 )
 WATCHLIST_SOURCES = {
     "watchlist_app.py": "api/app.py",
@@ -169,6 +173,12 @@ REPAIR_SOURCES = (
     "src/services/screening_scorecard.py",
     "src/services/screening_funnel_service.py",
     "src/services/screening_service.py",
+    "src/services/screening/filter.py",
+    "src/services/screening/models.py",
+    "src/services/screening/pipeline.py",
+    "src/services/screening/scorer.py",
+    "src/services/screening/snapshot_signals.py",
+    "src/services/screening/strategy.py",
     "src/services/screening_scorecard_prices.py",
     "src/services/skill_opinion_outcome_service.py",
     "src/services/stock_daily_window_resolver.py",

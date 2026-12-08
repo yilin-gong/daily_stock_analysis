@@ -8,7 +8,8 @@ export const SCORECARD_TEXT = {
     entered: '新入', exited: '退出', retained: '留榜', noChanges: '两期均无入选标的。',
     comparisonDetails: '查看排名与因子变化', rank: (rank: number) => `第 ${rank} 名`,
     rankUp: (count: number) => `升 ${count} 位`, rankDown: (count: number) => `降 ${count} 位`, rankSame: '持平',
-    factors: { momentum: '动量', liquidity: '流动性', value: '估值', activity: '活跃度', stability: '稳定性', size: '规模', reversal: '反转', theme_heat: '题材热度', topic_alignment: '题材匹配' },
+    factors: { momentum: '动量', liquidity: '流动性', value: '估值', activity: '活跃度', stability: '稳定性', size: '规模', reversal: '反转', theme_heat: '题材热度', topic_alignment: '题材匹配',
+      momentum_6_1_pct: '6–1 月动量分', distance_52w_high_pct: '距 52 周高点得分', breakout_prior_20d_pct: '20 日突破得分', volatility_63d_pct: '63 日低波动得分' },
     comparisonReasons: {
       no_previous_run: '还没有更早的同策略美股记录。',
       no_comparable_run: '暂无筛选口径可比的往期记录。',
@@ -46,7 +47,8 @@ export const SCORECARD_TEXT = {
     entered: 'New', exited: 'Dropped', retained: 'Retained', noChanges: 'Neither run returned any picks.',
     comparisonDetails: 'View rank and factor changes', rank: (rank: number) => `Rank ${rank}`,
     rankUp: (count: number) => `Up ${count}`, rankDown: (count: number) => `Down ${count}`, rankSame: 'Unchanged',
-    factors: { momentum: 'Momentum', liquidity: 'Liquidity', value: 'Valuation', activity: 'Activity', stability: 'Stability', size: 'Size', reversal: 'Reversal', theme_heat: 'Theme activity', topic_alignment: 'Topic alignment' },
+    factors: { momentum: 'Momentum', liquidity: 'Liquidity', value: 'Valuation', activity: 'Activity', stability: 'Stability', size: 'Size', reversal: 'Reversal', theme_heat: 'Theme activity', topic_alignment: 'Topic alignment',
+      momentum_6_1_pct: '6–1 month momentum score', distance_52w_high_pct: '52-week high proximity score', breakout_prior_20d_pct: '20-day breakout score', volatility_63d_pct: '63-day low-volatility score' },
     comparisonReasons: {
       no_previous_run: 'There is no earlier US run for this strategy.',
       no_comparable_run: 'No earlier run meets the comparison criteria.',
@@ -84,7 +86,8 @@ export const SCORECARD_TEXT = {
     entered: '신규', exited: '제외', retained: '유지', noChanges: '두 기록 모두 선정 종목이 없습니다.',
     comparisonDetails: '순위 및 팩터 변화 보기', rank: (rank: number) => `${rank}위`,
     rankUp: (count: number) => `${count}계단 상승`, rankDown: (count: number) => `${count}계단 하락`, rankSame: '변동 없음',
-    factors: { momentum: '모멘텀', liquidity: '유동성', value: '밸류에이션', activity: '활동성', stability: '안정성', size: '규모', reversal: '반전', theme_heat: '테마 활동', topic_alignment: '주제 일치' },
+    factors: { momentum: '모멘텀', liquidity: '유동성', value: '밸류에이션', activity: '활동성', stability: '안정성', size: '규모', reversal: '반전', theme_heat: '테마 활동', topic_alignment: '주제 일치',
+      momentum_6_1_pct: '6–1개월 모멘텀 점수', distance_52w_high_pct: '52주 고점 근접도 점수', breakout_prior_20d_pct: '20일 돌파 점수', volatility_63d_pct: '63일 저변동성 점수' },
     comparisonReasons: {
       no_previous_run: '같은 전략의 이전 미국 주식 기록이 없습니다.',
       no_comparable_run: '비교할 수 있는 이전 기록이 없습니다.',
