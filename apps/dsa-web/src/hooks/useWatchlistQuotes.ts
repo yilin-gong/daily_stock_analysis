@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { watchlistQuotesApi, type WatchlistQuotesSnapshot } from '../api/watchlistQuotes';
-import { getWatchlistUpdates } from '../utils/watchlistUpdateSchedule';
+import { getWatchlistUpdates, watchlistScheduleInstant } from '../utils/watchlistUpdateSchedule';
 
 const READ_INTERVAL_MS = 60_000;
 const SLOT_GRACE_MS = 3_000;
@@ -8,12 +8,14 @@ const SLOT_RETRY_MS = 15_000;
 const MAX_TIMEOUT_MS = 2_147_483_647;
 
 function nextReadDelay(snapshot: WatchlistQuotesSnapshot): number {
-  const next = getWatchlistUpdates(snapshot)[0];
-  if (!next) return READ_INTERVAL_MS;
-
-  const timeToSlot = next.at - Date.now();
-  const delay = timeToSlot < 0 ? SLOT_RETRY_MS : timeToSlot + SLOT_GRACE_MS;
-  return Math.min(delay, snapshot.marketState !== 'closed' ? READ_INTERVAL_MS : MAX_TIMEOUT_MS);
+  const next = getWatchlistUpdates(snapshot, { includeExtendedCatchUp: true })[0];
+  const phaseAt = watchlistScheduleInstant(snapshot.nextMarketPhaseAt);
+  const now = Date.now();
+  const delayFor = (at: number | null | undefined) => at == null ? Infinity
+    : at < now ? SLOT_RETRY_MS : at - now + SLOT_GRACE_MS;
+  const unverifiedExtendedBoundary = phaseAt === null && snapshot.extendedMarketPhase != null;
+  const limit = next && snapshot.marketState === 'closed' && !unverifiedExtendedBoundary ? MAX_TIMEOUT_MS : READ_INTERVAL_MS;
+  return Math.min(delayFor(next?.at), delayFor(phaseAt), limit);
 }
 
 export type WatchlistQuotesState = ReturnType<typeof useWatchlistQuotes>;

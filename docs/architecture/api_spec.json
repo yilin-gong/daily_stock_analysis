@@ -16812,6 +16812,45 @@
             ],
             "title": "Market State"
           },
+          "next_market_phase_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Next verified US session phase boundary, independent of quote jobs.",
+            "title": "Next Market Phase At"
+          },
+          "regular_session_open_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Regular open for the current New York date when it is a US trading session.",
+            "title": "Regular Session Open At"
+          },
+          "regular_session_close_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Regular close for the current New York date when it is a US trading session.",
+            "title": "Regular Session Close At"
+          },
           "updated_at": {
             "anyOf": [
               {
@@ -16874,6 +16913,19 @@
               }
             ],
             "title": "Next Extended Refresh At"
+          },
+          "next_scheduled_extended_refresh_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Next nominal extended-hours quote slot, excluding catch-up and retries.",
+            "title": "Next Scheduled Extended Refresh At"
           },
           "auto_quotes_enabled": {
             "type": "boolean",

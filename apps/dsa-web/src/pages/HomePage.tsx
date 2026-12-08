@@ -1443,11 +1443,13 @@ const HomePage: React.FC = () => {
     let acceptedCount = 0;
     let duplicateCount = 0;
     let rejectedCount = 0;
-    let rejectedReasons: string[] = [];
+    let rejectionReason: string | undefined;
+    let attemptedCodeCount = 0;
     let confirmedCodeCount = 0;
     let submissionError: ParsedApiError | null = null;
     try {
       for (const chunk of chunkStockCodes(targetCodes)) {
+        attemptedCodeCount += chunk.length;
         try {
           const result = await analysisApi.analyzeAsync({
             stockCodes: chunk,
@@ -1459,10 +1461,9 @@ const HomePage: React.FC = () => {
           acceptedCount += counts.accepted;
           duplicateCount += counts.duplicates;
           rejectedCount += counts.rejected;
-          if (counts.rejected > 0 && 'rejected' in result && result.rejected) {
-            rejectedReasons = rejectedReasons.concat(
-              result.rejected.map((entry) => `${entry.stockCode}: ${entry.message}`),
-            );
+          const rejected = 'rejected' in result ? result.rejected?.[0] : undefined;
+          if (!rejectionReason && rejected) {
+            rejectionReason = `${rejected.stockCode}: ${rejected.message}`;
           }
           // accepted + duplicates + rejected is the server's full disposition of
           // this chunk. Rejected entries are an explicit server response (not a
@@ -1493,49 +1494,23 @@ const HomePage: React.FC = () => {
       await refreshActiveTasks();
       setSidebarWorkspaceTab('watchlist');
 
-      if (submissionError) {
-        if (acceptedCount > 0 || duplicateCount > 0 || rejectedCount > 0) {
-          const partialKey = rejectedCount > 0
-            ? 'watchlist.batchPartiallySubmittedWithRejected'
-            : 'watchlist.batchPartiallySubmitted';
-          setBatchAnalyzeStatus({
-            variant: 'warning',
-            message: t(partialKey, {
-              accepted: acceptedCount,
-              duplicates: duplicateCount,
-              rejected: rejectedCount,
-              unconfirmed: targetCodes.length - confirmedCodeCount,
-              error: submissionError.message || t('watchlist.batchFailed'),
-            }),
-          });
-        } else {
-          setBatchAnalyzeStatus({
-            variant: 'danger',
-            message: submissionError.message || t('watchlist.batchFailed'),
-          });
-        }
-        return;
-      }
-
-      if (rejectedCount > 0) {
-        setBatchAnalyzeStatus({
-          variant: 'warning',
-          message: t('watchlist.batchSubmittedWithRejected', {
-            accepted: acceptedCount,
-            duplicates: duplicateCount,
-            rejected: rejectedCount,
-            reason: rejectedReasons[0] ?? t('watchlist.batchFailed'),
-          }),
-        });
-        return;
-      }
-
+      // This receipt describes this submission. The task panel and stock rows
+      // show current work, which can change before the receipt is even rendered.
+      const unconfirmedCount = attemptedCodeCount - confirmedCodeCount;
+      const unsentCount = targetCodes.length - attemptedCodeCount;
+      const messages = [
+        acceptedCount > 0 && t('watchlist.batchQueued', { count: acceptedCount }),
+        duplicateCount > 0 && t('watchlist.batchAlreadyQueued', { count: duplicateCount }),
+        rejectedCount > 0 && t('watchlist.batchRejected', { count: rejectedCount }),
+        unconfirmedCount > 0 && t('watchlist.batchUnconfirmed', { count: unconfirmedCount }),
+        unsentCount > 0 && t('watchlist.batchNotSent', { count: unsentCount }),
+        rejectionReason && t('watchlist.batchRejectionReason', { reason: rejectionReason }),
+        submissionError && t('watchlist.batchInterrupted', { error: submissionError.message || t('watchlist.batchFailed') }),
+      ];
+      const allAccepted = !submissionError && acceptedCount === targetCodes.length;
       setBatchAnalyzeStatus({
-        variant: acceptedCount > 0 ? 'success' : 'warning',
-        message: t('watchlist.batchSubmitted', {
-          accepted: acceptedCount,
-          duplicates: duplicateCount,
-        }),
+        variant: allAccepted ? 'success' : submissionError && confirmedCodeCount === 0 ? 'danger' : 'warning',
+        message: messages.filter(Boolean).join(t('watchlist.batchResultSeparator')),
       });
     } catch (error: unknown) {
       const parsed = getParsedApiError(error);

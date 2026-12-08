@@ -65,6 +65,18 @@ describe('useWatchlistQuotes', () => {
     expect(getSnapshot).toHaveBeenCalledTimes(2);
   });
 
+  it('rechecks a legacy extended-session snapshot without a known phase boundary', async () => {
+    getSnapshot.mockResolvedValue({
+      ...openSnapshot, marketState: 'closed', extendedMarketPhase: 'premarket',
+      nextRefreshAt: '2026-12-04T17:30:00Z',
+    });
+    renderHook(() => useWatchlistQuotes(true, 'AAPL'));
+    await advance(59_999);
+    expect(getSnapshot).toHaveBeenCalledOnce();
+    await advance(1);
+    expect(getSnapshot).toHaveBeenCalledTimes(2);
+  });
+
   it('checks an overdue slot again while the server snapshot is pending', async () => {
     getSnapshot.mockResolvedValue({
       ...openSnapshot,
@@ -81,6 +93,7 @@ describe('useWatchlistQuotes', () => {
     const snapshot = {
       ...openSnapshot, marketState: 'closed' as const,
       nextRefreshAt: '2026-12-07T14:30:00Z', nextExtendedRefreshAt: '2026-12-04T16:30:00Z',
+      nextScheduledExtendedRefreshAt: '2026-12-04T17:00:00Z',
     };
     getSnapshot.mockResolvedValue(snapshot);
     renderHook(() => useWatchlistQuotes(true, 'AAPL'));
@@ -88,6 +101,39 @@ describe('useWatchlistQuotes', () => {
     expect(getSnapshot).toHaveBeenCalledOnce();
     await advance(1);
     expect(getSnapshot).toHaveBeenCalledTimes(2);
+  });
+
+  it('reads at the verified opening even when the next scheduled job is hours away', async () => {
+    vi.setSystemTime(new Date('2026-12-08T14:29:55Z'));
+    getSnapshot.mockResolvedValueOnce({
+      ...openSnapshot, marketState: 'closed', extendedMarketPhase: 'premarket',
+      autoQuotesEnabled: false, hourlyAnalysisEnabled: false, nextRefreshAt: null,
+      nextReviewAt: '2026-12-08T21:16:00Z', nextMarketPhaseAt: '2026-12-08T14:30:00Z',
+    }).mockResolvedValueOnce({ ...openSnapshot, nextMarketPhaseAt: '2026-12-08T21:00:00Z' });
+    const { result } = renderHook(() => useWatchlistQuotes(true, 'AAPL'));
+
+    await advance(7_999);
+    expect(getSnapshot).toHaveBeenCalledOnce();
+    await advance(1);
+    expect(getSnapshot).toHaveBeenCalledTimes(2);
+    expect(result.current.snapshot?.marketState).toBe('open');
+  });
+
+  it('refreshes the market phase at an early close with automatic jobs disabled', async () => {
+    vi.setSystemTime(new Date('2026-11-27T17:59:55Z'));
+    getSnapshot.mockResolvedValueOnce({
+      ...openSnapshot, autoQuotesEnabled: false, hourlyAnalysisEnabled: false,
+      afterCloseReviewDelayMinutes: null, nextMarketPhaseAt: '2026-11-27T13:00:00-05:00',
+    }).mockResolvedValueOnce({
+      ...openSnapshot, marketState: 'closed', extendedMarketPhase: 'postmarket',
+    });
+    const { result } = renderHook(() => useWatchlistQuotes(true, 'AAPL'));
+
+    await advance(7_999);
+    expect(getSnapshot).toHaveBeenCalledOnce();
+    await advance(1);
+    expect(getSnapshot).toHaveBeenCalledTimes(2);
+    expect(result.current.snapshot?.extendedMarketPhase).toBe('postmarket');
   });
 
   it('keeps the previous snapshot when a cache read fails and retries after one minute', async () => {
