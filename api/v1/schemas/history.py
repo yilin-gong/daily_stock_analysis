@@ -347,6 +347,9 @@ class ReportSummary(BaseModel):
     action: Optional[DecisionAction] = Field(None, description="结构化建议动作 taxonomy")
     action_label: Optional[str] = Field(None, description="建议动作展示标签")
     trend_prediction: Optional[str] = Field(None, description="趋势预测")
+    trend_prediction_source: Optional[Literal["model", "technical", "rule", "unavailable"]] = Field(
+        None, description="方向来源，旧报告可能未记录",
+    )
     sentiment_score: Optional[int] = Field(
         None,
         description="情绪评分（历史数据可能超出 0-100 范围，读取时不做约束）",
@@ -540,6 +543,48 @@ class StockMoveExplanation(BaseModel):
     comparisons: list[StockMoveComparison] = Field(default_factory=list)
 
 
+class ReportReviewMarketSource(BaseModel):
+    symbol: str | None = None
+    title: str
+    summary: str | None = None
+    publisher: str
+    url: str
+    published_at: AwareDatetime | date | None = None
+    updated_at: AwareDatetime | None = None
+    session_date: date | None = None
+    relationship: Literal["reported_explanation", "context"]
+
+
+class ReportReviewMarketBackground(MarketReviewHistoryMarket):
+    catalysts: list[ReportReviewMarketSource] = Field(default_factory=list)
+
+
+class _ReportReviewArchive(BaseModel):
+    record_id: int = Field(gt=0)
+    created_at: AwareDatetime
+    session_date: date | None = None
+    summary: str | None = None
+
+
+class ReportReviewPreviousStock(_ReportReviewArchive):
+    stock_code: str
+    action: str | None = None
+    action_label: str | None = None
+    operation_advice: str | None = None
+
+
+class ReportReviewPreviousMarket(_ReportReviewArchive):
+    region: str
+    background: ReportReviewMarketBackground | None = None
+
+
+class ReportReviewContinuity(BaseModel):
+    status: Literal["available", "empty", "unavailable"]
+    previous_reports: list[ReportReviewPreviousStock] = Field(default_factory=list)
+    market_reviews: list[ReportReviewPreviousMarket] = Field(default_factory=list)
+    current_market_background: ReportReviewMarketBackground | None = None
+
+
 class ReportDetails(BaseModel):
     """报告详情区"""
 
@@ -563,6 +608,7 @@ class ReportDetails(BaseModel):
     market_structure: Optional[Any] = Field(None, description="市场结构上下文（题材层 + 个股位置层）")
     us_volume_profile: Optional[UsVolumeProfile] = Field(None, description="美股分时成交量分布估算")
     stock_move_explanation: StockMoveExplanation | None = Field(None, description="本次报告的可核实价格变动与关联消息")
+    review_continuity: ReportReviewContinuity | None = Field(None, description="按报告保存时点回看近期报告及已归档的大盘证据")
 
     @model_validator(mode="after")
     def populate_context_derived_details(self) -> "ReportDetails":

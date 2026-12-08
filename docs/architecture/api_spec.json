@@ -5749,6 +5749,12 @@
                 "type": "string",
                 "description": "趋势预测"
               },
+              "trend_prediction_source": {
+                "type": "string",
+                "nullable": true,
+                "description": "方向来源，旧报告可能未记录",
+                "enum": ["model", "technical", "rule", "unavailable"]
+              },
               "sentiment_score": {
                 "type": "integer",
                 "description": "情绪评分 (0-100)"
@@ -12399,11 +12405,347 @@
             ],
             "default": null,
             "description": "本次报告的可核实价格变动与关联消息"
+          },
+          "review_continuity": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ReportReviewContinuity"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "按报告保存时点回看近期报告及已归档的大盘证据"
           }
         },
         "type": "object",
         "title": "ReportDetails",
         "description": "报告详情区"
+      },
+      "ReportReviewMarketSource": {
+        "properties": {
+          "symbol": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Symbol"
+          },
+          "title": {
+            "type": "string",
+            "title": "Title"
+          },
+          "publisher": {
+            "type": "string",
+            "title": "Publisher"
+          },
+          "url": {
+            "type": "string",
+            "title": "Url"
+          },
+          "published_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "string",
+                "format": "date"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Published At"
+          },
+          "updated_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Updated At"
+          },
+          "session_date": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Session Date"
+          },
+          "relationship": {
+            "type": "string",
+            "enum": [
+              "reported_explanation",
+              "context"
+            ],
+            "title": "Relationship"
+          },
+          "summary": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Summary"
+          }
+        },
+        "type": "object",
+        "required": [
+          "title",
+          "publisher",
+          "url",
+          "relationship"
+        ],
+        "title": "ReportReviewMarketSource"
+      },
+      "ReportReviewMarketBackground": {
+        "properties": {
+          "region": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Region"
+          },
+          "session_date": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Session Date"
+          },
+          "indices": {
+            "items": {
+              "$ref": "#/components/schemas/MarketReviewHistoryMove"
+            },
+            "type": "array",
+            "title": "Indices"
+          },
+          "sectors": {
+            "items": {
+              "$ref": "#/components/schemas/MarketReviewHistoryMove"
+            },
+            "type": "array",
+            "title": "Sectors"
+          },
+          "catalysts": {
+            "items": {
+              "$ref": "#/components/schemas/ReportReviewMarketSource"
+            },
+            "type": "array",
+            "title": "Catalysts"
+          }
+        },
+        "type": "object",
+        "title": "ReportReviewMarketBackground"
+      },
+      "ReportReviewPreviousStock": {
+        "properties": {
+          "record_id": {
+            "type": "integer",
+            "exclusiveMinimum": 0.0,
+            "title": "Record Id"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          },
+          "session_date": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Session Date"
+          },
+          "summary": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Summary"
+          },
+          "stock_code": {
+            "type": "string",
+            "title": "Stock Code"
+          },
+          "action": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Action"
+          },
+          "action_label": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Action Label"
+          },
+          "operation_advice": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Operation Advice"
+          }
+        },
+        "type": "object",
+        "required": [
+          "record_id",
+          "created_at",
+          "stock_code"
+        ],
+        "title": "ReportReviewPreviousStock"
+      },
+      "ReportReviewPreviousMarket": {
+        "properties": {
+          "record_id": {
+            "type": "integer",
+            "exclusiveMinimum": 0.0,
+            "title": "Record Id"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          },
+          "session_date": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Session Date"
+          },
+          "summary": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Summary"
+          },
+          "region": {
+            "type": "string",
+            "title": "Region"
+          },
+          "background": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ReportReviewMarketBackground"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "type": "object",
+        "required": [
+          "record_id",
+          "created_at",
+          "region"
+        ],
+        "title": "ReportReviewPreviousMarket"
+      },
+      "ReportReviewContinuity": {
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "available",
+              "empty",
+              "unavailable"
+            ],
+            "title": "Status"
+          },
+          "previous_reports": {
+            "items": {
+              "$ref": "#/components/schemas/ReportReviewPreviousStock"
+            },
+            "type": "array",
+            "title": "Previous Reports"
+          },
+          "market_reviews": {
+            "items": {
+              "$ref": "#/components/schemas/ReportReviewPreviousMarket"
+            },
+            "type": "array",
+            "title": "Market Reviews"
+          },
+          "current_market_background": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ReportReviewMarketBackground"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "type": "object",
+        "required": [
+          "status"
+        ],
+        "title": "ReportReviewContinuity"
       },
       "ReportMeta": {
         "properties": {

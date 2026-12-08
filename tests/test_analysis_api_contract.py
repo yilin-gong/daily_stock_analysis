@@ -1404,14 +1404,19 @@ class AnalysisApiContractTestCase(unittest.TestCase):
             )
         ]
 
+        continuity = {"status": "available", "previous_reports": [], "market_reviews": [
+            {"record_id": 9, "region": "jp", "created_at": "2026-12-04T09:00:00Z", "summary": "Earlier report"},
+        ]}
         with patch("api.v1.endpoints.analysis.get_task_queue", return_value=mock_queue), \
-             patch("src.storage.DatabaseManager.get_instance", return_value=mock_db):
+             patch("src.storage.DatabaseManager.get_instance", return_value=mock_db), \
+             patch("src.services.history_service.HistoryService.load_report_review_continuity", return_value=continuity):
             result = get_analysis_status("market-task-1")
 
         self.assertEqual(result.status, "completed")
         self.assertEqual(result.market_review_report, "# 🎯 大盘复盘\n\n复盘正文")
         self.assertEqual(result.region, "jp,kr")
         self.assertEqual(result.market_review_payload["region"], "jp,kr")
+        self.assertEqual(result.market_review_payload["review_continuity"], continuity)
         self.assertIsNone(result.result)
 
     def test_get_analysis_status_completed_db_snapshot_reads_change_pct_from_raw_when_price_present(self) -> None:

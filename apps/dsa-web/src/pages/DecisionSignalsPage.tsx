@@ -51,6 +51,7 @@ import { buildDecisionActionLabelMap } from '../utils/decisionAction';
 import {
   getDecisionSignalMarketLabel,
   getDecisionSignalMarketPhaseLabel,
+  getDecisionSignalRecordedHorizon,
   getDecisionSignalSourceTypeLabel,
 } from '../utils/decisionSignalLabels';
 import { getDecisionProfile } from '../utils/decisionSignalProfile';
@@ -1150,7 +1151,7 @@ const DecisionSignalsPage: React.FC = () => {
               </div>
               <div className="rounded-lg border border-border/50 bg-background/40 p-3">
                 <p className="text-xs text-secondary-text">{t('decisionSignals.horizon')}</p>
-                <p className="mt-1 text-sm font-semibold text-foreground">{preview.horizon ?? '-'}</p>
+                <p className="mt-1 text-sm font-semibold text-foreground">{getDecisionSignalRecordedHorizon(preview.horizon, t)}</p>
               </div>
             </div>
             <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">

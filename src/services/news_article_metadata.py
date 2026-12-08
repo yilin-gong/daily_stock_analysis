@@ -56,6 +56,17 @@ def _is_article(item):
     return any(isinstance(k, str) and (k.endswith("Article") or k == "BlogPosting") for k in kinds)
 
 
+def _publisher_date(value: str) -> str | None:
+    try:
+        if re.fullmatch(r"\d{4}-\d{2}-\d{2}(?:Z|[+-]\d{2}:\d{2})?", value):
+            # Some publishers use an XML Schema date with an explicit zone.
+            return date.fromisoformat(value[:10]).isoformat()
+        stamp = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        return stamp.isoformat() if stamp.tzinfo is not None else stamp.date().isoformat()
+    except ValueError:
+        return None
+
+
 def _parse_metadata(content: bytes, url: str, encoding: str | None) -> dict | None:
     try:
         root = etree.fromstring(content, etree.HTMLParser(encoding=encoding, no_network=True))
@@ -81,24 +92,18 @@ def _parse_metadata(content: bytes, url: str, encoding: str | None) -> dict | No
         if len(set(times)) == 1:
             date_value = _clean(times[0], 64)
     title = _clean(article.get("headline") or meta.get("og:title") or root.findtext(".//title"), 240)
-    if not title or not date_value:
-        return None
-    try:
-        if re.fullmatch(r"\d{4}-\d{2}-\d{2}(?:Z|[+-]\d{2}:\d{2})?", date_value):
-            # Some publishers use an XML Schema date with an explicit zone.
-            published = date.fromisoformat(date_value[:10]).isoformat()
-        else:
-            stamp = datetime.fromisoformat(date_value.replace("Z", "+00:00"))
-            published = stamp.isoformat() if stamp.tzinfo is not None else stamp.date().isoformat()
-    except ValueError:
+    published = _publisher_date(date_value)
+    if not title or not published:
         return None
     publisher = article.get("publisher")
     name = publisher.get("name") if isinstance(publisher, dict) else publisher
+    modified = _clean(article.get("dateModified") or meta.get("article:modified_time") or meta.get("datemodified"), 64)
     return {
         "title": title,
         "publisher": _clean(name or meta.get("og:site_name") or urlsplit(url).hostname, 100),
         "summary": _clean(article.get("description") or meta.get("og:description") or meta.get("description"), 300),
         "published_at": published,
+        **({"updated_at": _publisher_date(modified) or modified} if modified else {}),
         "url": url,
     }
 

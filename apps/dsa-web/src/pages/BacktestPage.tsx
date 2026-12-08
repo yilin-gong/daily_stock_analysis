@@ -719,13 +719,14 @@ const BacktestPage: React.FC = () => {
                 aria-labelledby="backtest-results-title"
                 tabIndex={0}
               >
-                <table className="backtest-table min-w-[900px] w-full text-sm">
+                <table className="backtest-table min-w-[1020px] w-full text-sm">
                   <thead className="backtest-table-head">
                     <tr className="text-left">
                       <th scope="col" className="backtest-table-head-cell">{text.stock}</th>
                       <th scope="col" className="backtest-table-head-cell">{text.analysisDate}</th>
                       <th scope="col" className="backtest-table-head-cell">{text.phase}</th>
-                      <th scope="col" className="backtest-table-head-cell">{text.aiPrediction}</th>
+                      <th scope="col" className="backtest-table-head-cell">{text.reportPrediction}</th>
+                      <th scope="col" className="backtest-table-head-cell">{text.adviceBasis}</th>
                       <th scope="col" className="backtest-table-head-cell">
                         {isNextDayValidation ? text.actualPerformance : text.windowReturn}
                       </th>
@@ -739,8 +740,11 @@ const BacktestPage: React.FC = () => {
                   <tbody>
                     {results.map((row) => {
                       const actionLabel = getDecisionActionLabel(row.action, row.actionLabel, null, null, actionLabels);
-                      const predictionParts = [actionLabel, row.trendPrediction, row.operationAdvice]
-                        .filter((part): part is string => Boolean(part));
+                      const forecast = row.trendPrediction?.trim();
+                      const advice = row.operationAdvice?.trim();
+                      const ruleDirection = row.directionExpected === 'flat'
+                        ? advice ? text.ruleFlat : text.ruleDirectionUnverified
+                        : row.directionExpected ? labelFromMap(row.directionExpected, BACKTEST_DIRECTION_EXPECTED_LABELS[language]) : '';
 
                       return (
                         <tr
@@ -761,24 +765,19 @@ const BacktestPage: React.FC = () => {
                           </td>
                           <td className="backtest-table-cell text-secondary-text">{phaseLabel(row, language)}</td>
                           <td className="backtest-table-cell max-w-[220px] text-foreground">
-                            {predictionParts.length ? (
-                              <Tooltip
-                                content={predictionParts.join(' / ')}
-                                focusable
-                              >
-                                <div className="flex flex-col gap-1">
-                                  <span className="block truncate">{actionLabel || row.trendPrediction || '--'}</span>
-                                  {actionLabel && row.trendPrediction && (
-                                    <span className="block truncate text-xs text-secondary-text">{row.trendPrediction}</span>
-                                  )}
-                                  {row.operationAdvice && (
-                                    <span className="block truncate text-xs text-secondary-text">{row.operationAdvice}</span>
-                                  )}
-                                </div>
-                              </Tooltip>
-                            ) : (
-                              '--'
-                            )}
+                            {forecast ? <>
+                              <Tooltip content={forecast} focusable><span className="block truncate">{forecast}</span></Tooltip>
+                              <span className="mt-1 block text-xs text-secondary-text">{text.predictionSourceUnrecorded}</span>
+                            </> : <span className="text-secondary-text">{text.predictionUnrecorded}</span>}
+                          </td>
+                          <td className="backtest-table-cell max-w-[220px] text-foreground">
+                            {advice ? <Tooltip content={advice} focusable><span className="block truncate">{advice}</span></Tooltip>
+                              : <span className="text-secondary-text">{text.adviceUnrecorded}</span>}
+                            {actionLabel && actionLabel !== advice ? (
+                              <span className="mt-1 flex flex-wrap gap-x-1 text-xs text-secondary-text">
+                                <span>{text.recordedAction}</span><span>{actionLabel}</span>
+                              </span>
+                            ) : null}
                           </td>
                           <td className="backtest-table-cell">
                             <div className="flex items-center gap-2">
@@ -796,7 +795,7 @@ const BacktestPage: React.FC = () => {
                             <span className="flex items-center gap-2">
                               {boolIcon(row.directionCorrect, text)}
                               <span className="text-muted-text">
-                                {row.directionExpected ? labelFromMap(row.directionExpected, BACKTEST_DIRECTION_EXPECTED_LABELS[language]) : ''}
+                                {ruleDirection}
                               </span>
                             </span>
                           </td>

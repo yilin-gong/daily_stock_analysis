@@ -110,6 +110,7 @@ export type SentimentLabel =
   | '매우 낙관';
 
 export type DecisionAction = 'buy' | 'add' | 'hold' | 'reduce' | 'sell' | 'watch' | 'avoid' | 'alert';
+export type TrendPredictionSource = 'model' | 'technical' | 'rule' | 'unavailable';
 
 /** Report summary section */
 export interface ReportSummary {
@@ -118,6 +119,7 @@ export interface ReportSummary {
   action?: DecisionAction | null;
   actionLabel?: string | null;
   trendPrediction: string;
+  trendPredictionSource?: TrendPredictionSource | null;
   sentimentScore: number;
   sentimentLabel?: SentimentLabel;
 }
@@ -301,6 +303,8 @@ export interface UsSectorReview {
     url: string;
     publisher: string;
     publishedAt: string;
+    updatedAt?: string | null;
+    summary?: string | null;
   }[];
 }
 
@@ -325,6 +329,7 @@ export interface MarketReviewPayload {
   sections?: MarketReviewPayloadSection[];
   markets?: Record<string, MarketReviewPayload>;
   markdownReport?: string;
+  reviewContinuity?: ReportReviewContinuity | null;
 }
 
 export type AnalysisContextPackBlockStatus =
@@ -424,6 +429,48 @@ export interface UsVolumeProfile {
   bins: UsVolumeProfileBin[];
 }
 
+export interface ReportReviewMarketSource {
+  symbol?: string | null;
+  title: string;
+  summary?: string | null;
+  publisher: string;
+  url: string;
+  publishedAt?: string | null;
+  updatedAt?: string | null;
+  sessionDate?: string | null;
+  relationship: 'reported_explanation' | 'context';
+}
+
+export interface ReportReviewMarketBackground extends MarketReviewHistoryMarket {
+  catalysts: ReportReviewMarketSource[];
+}
+
+interface ReportReviewArchive {
+  recordId: number;
+  createdAt: string;
+  sessionDate?: string | null;
+  summary?: string | null;
+}
+
+export interface ReportReviewPreviousStock extends ReportReviewArchive {
+  stockCode: string;
+  action?: string | null;
+  actionLabel?: string | null;
+  operationAdvice?: string | null;
+}
+
+export interface ReportReviewPreviousMarket extends ReportReviewArchive {
+  region: string;
+  background?: ReportReviewMarketBackground | null;
+}
+
+export interface ReportReviewContinuity {
+  status: 'available' | 'empty' | 'unavailable';
+  previousReports: ReportReviewPreviousStock[];
+  marketReviews: ReportReviewPreviousMarket[];
+  currentMarketBackground?: ReportReviewMarketBackground | null;
+}
+
 /** Details section */
 export interface ReportDetails {
   newsContent?: string;
@@ -434,6 +481,7 @@ export interface ReportDetails {
   analysisContextPackOverview?: AnalysisContextPackOverview | null;
   usVolumeProfile?: UsVolumeProfile | null;
   stockMoveExplanation?: StockMoveExplanation | null;
+  reviewContinuity?: ReportReviewContinuity | null;
   financialReport?: Record<string, unknown>;
   dividendMetrics?: Record<string, unknown>;
   belongBoards?: RelatedBoard[];

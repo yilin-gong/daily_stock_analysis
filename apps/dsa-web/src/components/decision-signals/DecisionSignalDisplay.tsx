@@ -23,10 +23,13 @@ import { cn } from '../../utils/cn';
 import { formatDecisionSignalDate, formatDecisionSignalTime } from '../../utils/decisionSignalTime';
 import { getDecisionProfile, getDecisionProfileLabel, getDecisionSignalProfileLabel } from '../../utils/decisionSignalProfile';
 import {
+  getDecisionSignalForecastSource,
   getDecisionSignalHorizonLabel,
   getDecisionSignalMarketLabel,
   getDecisionSignalMarketPhaseLabel,
   getDecisionSignalPlanQualityLabel,
+  getDecisionSignalRecordedHorizon,
+  getDecisionSignalReviewDirection,
 } from '../../utils/decisionSignalLabels';
 
 type BadgeVariant = 'default' | 'success' | 'warning' | 'danger' | 'info' | 'history';
@@ -97,7 +100,7 @@ function formatPercent(value: number | null | undefined): string {
 }
 
 function formatConfidence(value: number | null | undefined): string {
-  if (value === null || value === undefined || Number.isNaN(value)) return '-';
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0 || value > 100) return '-';
   const normalized = Math.abs(value) <= 1 ? value * 100 : value;
   return `${formatNumber(normalized)}%`;
 }
@@ -179,8 +182,8 @@ type SignalMetricProps = {
 
 const SignalMetric: React.FC<SignalMetricProps> = ({ label, value, tone = 'default' }) => (
   <div className="min-w-0 rounded-xl border border-border/60 bg-elevated/45 px-3 py-2">
-    <p className="truncate text-[11px] text-muted-text">{label}</p>
-    <p className={cn('mt-1 truncate text-sm font-semibold tabular-nums', metricToneClass[tone])}>{value}</p>
+    <p className="break-words text-[11px] text-muted-text">{label}</p>
+    <p className={cn('mt-1 break-words text-sm font-semibold tabular-nums', metricToneClass[tone])}>{value}</p>
   </div>
 );
 
@@ -248,6 +251,7 @@ export const DecisionSignalCard: React.FC<DecisionSignalCardProps> = ({ item, on
           <h3 className="mt-2 text-base font-semibold text-foreground">
             {item.stockName || item.stockCode}
           </h3>
+          <p data-testid="decision-signal-origin" className="mt-1 break-words text-xs text-secondary-text">{getDecisionSignalForecastSource(item, t)}</p>
         </div>
         <div className="text-right text-xs text-secondary-text">
           <div>{getDecisionSignalMarketLabel(item.market, t)}</div>
@@ -258,7 +262,7 @@ export const DecisionSignalCard: React.FC<DecisionSignalCardProps> = ({ item, on
       <div className="mt-4 grid grid-cols-3 gap-2">
         <SignalMetric label={t('decisionSignals.score')} value={formatNumber(item.score)} />
         <SignalMetric label={t('decisionSignals.confidence')} value={formatConfidence(item.confidence)} />
-        <SignalMetric label={t('decisionSignals.horizon')} value={getDecisionSignalHorizonLabel(item.horizon, t)} />
+        <SignalMetric label={t('decisionSignals.horizon')} value={getDecisionSignalRecordedHorizon(item.horizon, t)} />
       </div>
 
       {pricePlanItems.length > 0 ? (
@@ -371,6 +375,7 @@ export const DecisionSignalDetails: React.FC<DecisionSignalDetailsProps> = ({
           </div>
           <h3 className="mt-3 text-xl font-semibold text-foreground">{item.stockName || item.stockCode}</h3>
           <p className="mt-1 font-mono text-sm text-secondary-text">{item.stockCode} · {getDecisionSignalMarketLabel(item.market, t)}</p>
+          <p data-testid="decision-signal-origin" className="mt-1 break-words text-sm text-secondary-text">{getDecisionSignalForecastSource(item, t)}</p>
         </div>
         {actions ? <div className="flex flex-wrap gap-2">{actions}</div> : null}
       </div>
@@ -378,7 +383,7 @@ export const DecisionSignalDetails: React.FC<DecisionSignalDetailsProps> = ({
       <div className="grid gap-3 sm:grid-cols-2">
         <DetailRow label={t('decisionSignals.score')} value={formatNumber(item.score)} />
         <DetailRow label={t('decisionSignals.confidence')} value={formatConfidence(item.confidence)} />
-        <DetailRow label={t('decisionSignals.horizon')} value={getDecisionSignalHorizonLabel(item.horizon, t)} />
+        <DetailRow label={t('decisionSignals.horizon')} value={getDecisionSignalRecordedHorizon(item.horizon, t)} />
         <DetailRow label={t('decisionSignals.profile')} value={profileLabel} />
         <DetailRow label={t('decisionSignals.planQuality')} value={getDecisionSignalPlanQualityLabel(item.planQuality, t)} />
         <DetailRow label={t('decisionSignals.marketPhase')} value={getDecisionSignalMarketPhaseLabel(item.marketPhase, t)} />
@@ -386,6 +391,7 @@ export const DecisionSignalDetails: React.FC<DecisionSignalDetailsProps> = ({
         <DetailRow label={t('decisionSignals.createdAt')} value={formatDecisionSignalTime(item.createdAt, language)} />
         <DetailRow label={t('decisionSignals.expiresAt')} value={formatDecisionSignalTime(item.expiresAt, language)} />
       </div>
+      <p className="text-xs leading-5 text-secondary-text">{t('decisionSignals.scoreBasis')}</p>
 
       <Card title={t('decisionSignals.pricePlan')} padding="sm" className="rounded-xl">
         <div className="grid gap-3 sm:grid-cols-3">
@@ -418,20 +424,23 @@ export const DecisionSignalDetails: React.FC<DecisionSignalDetailsProps> = ({
               <div key={outcome.id} className="rounded-xl border border-border/60 bg-elevated/40 px-3 py-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex flex-wrap items-center gap-2">
-                    <span className="text-sm font-medium text-foreground">{getDecisionSignalHorizonLabel(outcome.horizon, t)}</span>
-                    {outcome.outcome ? (
+                    <span className="text-sm font-medium text-foreground">{getDecisionSignalRecordedHorizon(outcome.horizon, t)}</span>
+                    {typeof outcome.evalWindowDays === 'number' && Number.isSafeInteger(outcome.evalWindowDays) && outcome.evalWindowDays > 0
+                      ? <span className="text-xs text-secondary-text">{t('decisionSignals.reviewWindow', { days: outcome.evalWindowDays })}</span> : null}
+                    {outcome.evalStatus === 'completed' ? <Badge variant="info">{t('decisionSignals.reviewRecorded')}</Badge>
+                      : <Badge variant="warning">{t(outcome.unableReason === 'window_not_due'
+                        ? 'decisionSignals.waitingReviewWindow' : 'decisionSignals.outcome.unable')}</Badge>}
+                    {outcome.evalStatus === 'completed' && outcome.outcome ? (
                       <Badge variant={OUTCOME_VARIANTS[outcome.outcome]}>
                         {getOutcomeLabel(outcome.outcome, t)}
                       </Badge>
-                    ) : (
-                      <Badge variant="warning">{t('decisionSignals.outcome.unable')}</Badge>
-                    )}
+                    ) : null}
                   </div>
                   <span className="text-xs text-secondary-text">{outcome.engineVersion}</span>
                 </div>
                 <div className="mt-3 grid gap-2 sm:grid-cols-3">
                   <DetailRow label={t('decisionSignals.returnPct')} value={formatPercent(outcome.stockReturnPct)} />
-                  <DetailRow label={t('decisionSignals.directionExpected')} value={outcome.directionExpected || '-'} />
+                  <DetailRow label={t('decisionSignals.directionExpected')} value={getDecisionSignalReviewDirection(outcome.directionExpected, t)} />
                   {outcome.unableReason ? (
                     <DetailRow
                       label={t('decisionSignals.unableReason')}

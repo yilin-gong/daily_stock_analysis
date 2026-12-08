@@ -3,7 +3,7 @@
 import ast
 import json
 import sys
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Dict, List, Optional, Tuple
@@ -27,6 +27,7 @@ from src.services.run_diagnostics import (
     current_diagnostic_snapshot,
     reset_run_diagnostic_context,
 )
+from src.services.stock_move_report import build_report_move, report_move_news_window
 
 
 _OBSERVED = "https://example.com/apple-announcement"
@@ -35,6 +36,122 @@ _WEATHER = "https://example.com/weather"
 _UNOPENED = "https://example.com/no-visit"
 _TODAY = date(2026, 12, 4)
 _SINCE = date(2026, 12, 1)
+_MOVE_WINDOW = (datetime.fromisoformat("2026-12-04T16:00:00-05:00"), datetime.fromisoformat("2026-12-07T10:00:00-05:00"))
+
+
+def _tsla_move():
+    phase = {"market": "us", "phase": "intraday", "session_date": "2026-12-07",
+             "market_local_time": "2026-12-07T10:00:20-05:00", "effective_daily_bar_date": "2026-12-04"}
+    context = {"realtime_quote_raw": {
+        "code": "TSLA", "source": "yfinance", "provider_timestamp": _MOVE_WINDOW[1].isoformat(), "price": 91, "pre_close": 100,
+    }}
+    return phase, context
+
+
+def test_windowed_news_recovers_verified_sec_event_when_older_local_link_exists(monkeypatch):
+    from src.services import us_filing_source as sec
+
+    submissions = {"name": "Tesla, Inc.", "tickers": ["TSLA"], "filings": {"recent": {
+        "accessionNumber": ["0001628280-26-077532", "0001628280-26-077533"],
+        "filingDate": ["2026-12-07", "2026-12-07"], "form": ["8-K", "8-K"],
+        "acceptanceDateTime": ["2026-12-07T11:45:20Z", "2026-12-07T15:00:01Z"],
+        "primaryDocument": ["tsla-20261207.htm", "later.htm"], "items": ["8.01", "8.01"],
+    }}}
+    calls = []
+
+    def request(url, deadline, *, max_bytes, parser):
+        calls.append(url)
+        return sec._Observation(parser(b'<div>Item 8.01 Other Events.</div><div>The companies have terminated discussions '
+                                       b'regarding a potential business combination, effective immediately.</div>'))
+
+    monkeypatch.setattr(sec, "_cache_path", lambda *_: None)
+    monkeypatch.setattr(sec, "_data_for_cik", lambda *args, **kwargs: sec._Observation(submissions))
+    monkeypatch.setattr(sec, "_request", request)
+    monkeypatch.setattr(codex_news, "get_yahoo_issuer_news_context", Mock(side_effect=AssertionError("extra Yahoo query")))
+    monkeypatch.setattr(codex_news, "_windowed_codex", Mock(side_effect=AssertionError("extra Codex query")))
+    search = Mock()
+    stale = ("## 本地资讯证据池（Tesla/TSLA）\n1. Tesla reports a company update（Some source / 2026-12-04T15:00:00-05:00）"
+             "\n   来源：https://example.com/too-early")
+    phase, context = _tsla_move()
+    window = report_move_news_window(code="TSLA", name="Tesla", phase=phase, context=context)
+    assert window == _MOVE_WINDOW
+
+    result, news, sources = codex_news.get_windowed_report_news(
+        None, code="TSLA", stock_name="Tesla", window=window, saved_context=stale, search_service=search,
+    )
+    move = build_report_move(code="TSLA", name="Tesla", phase=phase, context=context, news_content=news)
+
+    assert result is None and "SEC EDGAR" in sources
+    assert len(calls) == 1 and calls[0].endswith("/tsla-20261207.htm")
+    search.search_report_tavily_fallback.assert_not_called()
+    catalyst, = move["catalysts"]
+    assert catalyst["url"] == calls[0] and catalyst["published_at"] == "2026-12-07T11:45:20+00:00"
+    assert catalyst["relationship"] == "issuer_event" and "Terminated discussions" in catalyst["title"]
+    assert not catalyst.get("reported_factor")
+
+
+def test_windowed_router_ignores_dated_general_or_link_only_news_and_skips_paid_in_scheduler(monkeypatch):
+    callbacks = Mock()
+    callbacks.sec.return_value = None
+    callbacks.yahoo.return_value = (
+        "## Yahoo Finance 个股 RSS（TSLA/TSLA）\n1. Stock market indexes climb（Yahoo Finance RSS · Reuters / 2026-12-07T09:40:00-05:00）"
+        "\n   来源：https://example.com/market\n   核验：source_metadata"
+    )
+    callbacks.web.return_value = (
+        "## Codex 网页新闻（TSLA/TSLA）\n1. Tesla said to be exploring acquisitions（Codex Web · Example）"
+        "\n   来源：https://example.com/unverified\n   核验：link_only"
+    )
+    callbacks.finnhub.return_value = None
+    monkeypatch.setattr(codex_news, "_sec_issuer_news", callbacks.sec)
+    monkeypatch.setattr(codex_news, "get_yahoo_issuer_news_context", callbacks.yahoo)
+    monkeypatch.setattr(codex_news, "_windowed_codex", callbacks.web)
+    monkeypatch.setattr(codex_news, "get_finnhub_company_news_context", callbacks.finnhub)
+    monkeypatch.setattr(codex_news, "scheduled_news_search_only", lambda: True)
+
+    result, news, _ = codex_news.get_windowed_report_news(
+        None, code="TSLA", stock_name="Tesla", window=_MOVE_WINDOW, saved_context=None, search_service=callbacks,
+    )
+    phase, context = _tsla_move()
+    move = build_report_move(code="TSLA", name="Tesla", phase=phase, context=context, news_content=news)
+
+    assert result is None and move["catalysts"] == []
+    assert [entry[0] for entry in callbacks.mock_calls] == ["sec", "yahoo", "web", "finnhub"]
+
+
+def test_windowed_codex_reuses_empty_attempt_on_later_hour_without_replaying_future_cutoff(tmp_path, monkeypatch):
+    from src.storage import DatabaseManager
+
+    monkeypatch.setenv("DSA_CODEX_NEWS_ENABLED", "true")
+    generate = Mock(return_value=None)
+    monkeypatch.setattr(codex_news, "get_report_news_context", generate)
+    DatabaseManager.reset_instance()
+    db = DatabaseManager(f"sqlite:///{tmp_path / 'report-news.db'}")
+    try:
+        args = dict(config=None, code="TSLA", symbol="TSLA", stock_name="Tesla", saved_context=None, db_manager=db)
+        since, through = _MOVE_WINDOW
+        codex_news._windowed_codex(**args, window=(since, through + timedelta(minutes=25)))
+        codex_news._windowed_codex(**args, window=(since, through + timedelta(minutes=85)))
+        assert generate.call_count == 1
+        codex_news._windowed_codex(**args, window=_MOVE_WINDOW)
+        assert generate.call_count == 2
+    finally:
+        DatabaseManager.reset_instance()
+
+
+def test_publisher_revision_after_the_price_observation_is_not_move_evidence():
+    from src.services.news_article_metadata import _parse_metadata
+
+    url = "https://example.com/tesla-company-update"
+    payload = {
+        "@type": "NewsArticle", "headline": "Tesla announces an update", "url": url,
+        "datePublished": "2026-12-07T06:45:00-05:00", "dateModified": "2026-12-07T10:01:00-05:00",
+        "publisher": {"name": "Example publisher"},
+    }
+    html = f'<html><head><script type="application/ld+json">{json.dumps(payload)}</script></head></html>'
+    metadata = _parse_metadata(html.encode(), url, None)
+    assert metadata["published_at"] == payload["datePublished"] and metadata["updated_at"] == payload["dateModified"]
+    assert not codex_news._publisher_in_window(metadata, _MOVE_WINDOW)
+    assert codex_news._publisher_in_window({**metadata, "updated_at": _MOVE_WINDOW[1].isoformat()}, _MOVE_WINDOW)
 
 
 def _candidate(title, url, published_on="2026-12-04"):
@@ -180,12 +297,29 @@ def _patched_pipeline_method(name, **namespace):
         if isinstance(node, ast.FunctionDef) and node.name == name
     )
     namespace.update(
-        Dict=Dict, List=List, Optional=Optional, Tuple=Tuple, SearchResponse=SearchResponse,
+        Dict=Dict, List=List, Optional=Optional, Tuple=Tuple, SearchResponse=SearchResponse, datetime=datetime,
         combine_report_news_context=combine_report_news_context,
     )
     namespace.setdefault("scheduled_news_search_only", lambda: False)
     exec(compile(ast.Module(body=[method], type_ignores=[]), "patched-pipeline", "exec"), namespace)
     return namespace[method.name]
+
+
+@pytest.mark.parametrize("method", ["_search_legacy_report_news", "_load_report_intelligence_context"])
+def test_two_patched_report_routes_use_the_same_windowed_news_helper(monkeypatch, method):
+    helper = Mock(return_value=(None, "verified contextual evidence", ["SEC EDGAR"]))
+    monkeypatch.setitem(sys.modules, "src.services.codex_news", SimpleNamespace(get_windowed_report_news=helper))
+    run = _patched_pipeline_method(method, is_us_stock_code=lambda symbol: True)
+    instance = SimpleNamespace(config=object(), db=object(), search_service=Mock(),
+                               _load_persisted_intelligence_context=Mock(return_value="saved contextual evidence"))
+    args = dict(code="TSLA", stock_name="Tesla", market="us", news_window=_MOVE_WINDOW)
+    regular = method == "_search_legacy_report_news"
+    if regular:
+        args.update(is_index=False, search_available=True)
+
+    assert run(instance, **args) == ((None,) if regular else ()) + ("verified contextual evidence", ["SEC EDGAR"])
+    assert helper.call_args.kwargs["window"] == _MOVE_WINDOW
+    instance.search_service.search_comprehensive_intel.assert_not_called()
 
 
 def test_railway_gate_prefers_public_ticker_and_finnhub_links(monkeypatch):

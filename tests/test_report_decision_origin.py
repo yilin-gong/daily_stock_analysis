@@ -40,6 +40,15 @@ def _write_signal(pipeline, result):
     return writer
 
 
+@pytest.mark.parametrize(("trend", "source"), [(None, "unavailable"), ("—", "unavailable"), ("震荡", "model")])
+def test_model_trend_provenance_distinguishes_a_missing_direction_from_sideways(trend, source):
+    result = _parse({"trend_prediction": trend, "analysis_summary": "Preliminary context"})
+
+    assert result.success
+    assert result.trend_prediction == "震荡"
+    assert result.to_dict()["trend_prediction_source"] == source
+
+
 @pytest.mark.parametrize("model_fields", [{}, {"action": {"placeholder": "watch"}}, {"operation_advice": "待补充"}])
 def test_partial_report_cannot_publish_an_action_inferred_from_fallback_fields(model_fields):
     result = _parse({"analysis_summary": "Only preliminary context.", "sentiment_score": 88, **model_fields})
@@ -116,11 +125,13 @@ def test_agent_default_and_invalid_cli_text_are_not_actual_decisions():
     )
     assert partial.success and partial.decision_action_source == "missing"
     assert partial.action is None
+    assert partial.to_dict()["trend_prediction_source"] == "unavailable"
     _write_signal(pipeline, partial).assert_not_called()
 
     invalid = _analyzer()._parse_response("bullish buy breakthrough", "AAPL", "Apple")
     assert not invalid.success and invalid.decision_action_source == "failed"
     assert invalid.action is None
+    assert invalid.to_dict()["trend_prediction_source"] == "unavailable"
     _write_signal(pipeline, invalid).assert_not_called()
 
 

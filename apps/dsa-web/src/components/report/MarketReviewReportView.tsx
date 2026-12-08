@@ -14,6 +14,7 @@ import { getReportText, normalizeReportLanguage } from '../../utils/reportLangua
 import { Card } from '../common';
 import { Tooltip } from '../common/Tooltip';
 import { MarketReviewUsSectorSummary } from './MarketReviewUsSectorSummary';
+import { ReportReviewContinuity } from './ReportReviewContinuity';
 import { ReportMarkdownBody } from './ReportMarkdownBody';
 import { ShareImageButton } from './ShareImageButton';
 
@@ -536,6 +537,10 @@ export const MarketReviewReportView: React.FC<MarketReviewReportViewProps> = ({
           </div>
         </div>
       </Card>
+
+      <ReportReviewContinuity continuity={report?.details?.reviewContinuity ?? marketReviewPayload?.reviewContinuity}
+        recordId={recordId ?? meta?.id} createdAt={meta?.createdAt ?? marketReviewPayload?.generatedAt}
+        currentSummary={summary?.analysisSummary} language={normalizedReportLanguage} marketReview />
 
       {usSectorReview ? <MarketReviewUsSectorSummary review={usSectorReview} language={normalizedReportLanguage} /> : null}
 

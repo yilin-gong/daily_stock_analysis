@@ -173,9 +173,10 @@ describe('MarketReviewReportView', () => {
         missingSymbols: ['XLY'],
         catalysts: [
           { symbol: 'XLK', relationship: 'reported_explanation', title: 'Verified source says tech led',
-            publisher: 'Reuters', url: 'https://www.reuters.com/markets/sample/', publishedAt: '2026-11-27T13:05:00-05:00' },
+            publisher: 'Reuters', url: 'https://www.reuters.com/markets/sample/', publishedAt: '2026-11-27T13:05:00-05:00',
+            updatedAt: '2026-11-27T18:05:30Z', summary: 'Chipmakers rose after a stronger-than-expected forecast.' },
           { symbol: 'XLE', relationship: 'context', title: 'A separate energy headline',
-            publisher: 'CNBC', url: 'https://www.cnbc.com/sample/', publishedAt: '2026-11-27T12:05:00-05:00' },
+            publisher: 'CNBC', url: 'https://www.cnbc.com/sample/', publishedAt: '2026-11-27T12:05:00-05:00', updatedAt: '2026-11-27T17:05:00Z' },
         ],
       },
       sections: [{ key: 'us_sector_review', title: 'U.S. sector divergence and next session', markdown: 'Printed summary.' },
@@ -192,7 +193,16 @@ describe('MarketReviewReportView', () => {
     expect(section.getByText(/Recheck missing closes for XLY/)).toBeInTheDocument();
     expect(section.getByText('XLK · Publisher attribution · Reuters')).toBeInTheDocument();
     expect(section.getByText('XLE · Related coverage · CNBC')).toBeInTheDocument();
-    expect(section.getByRole('link', { name: 'Verified source says tech led' })).toHaveAttribute('href', 'https://www.reuters.com/markets/sample/');
+    const attribution = section.getByRole('link', { name: 'Verified source says tech led' });
+    expect(attribution).toHaveAttribute('href', 'https://www.reuters.com/markets/sample/');
+    expect(attribution).toHaveAttribute('rel', 'noopener noreferrer');
+    const source = within(attribution.closest('li')!);
+    expect(source.getByText('Chipmakers rose after a stronger-than-expected forecast.')).toBeVisible();
+    expect(source.getByText(/13:05:00 ET/)).toHaveAttribute('datetime', '2026-11-27T13:05:00-05:00');
+    expect(source.getByText(/13:05:30 ET/)).toHaveAttribute('datetime', '2026-11-27T18:05:30Z');
+    const background = section.getByRole('link', { name: 'A separate energy headline' }).closest('li')!;
+    expect(background.querySelectorAll('time')).toHaveLength(1);
+    expect(within(background).queryByText('Source excerpt')).not.toBeInTheDocument();
     expect(screen.queryByText('Printed summary.')).not.toBeInTheDocument();
     expect(screen.getByText('Detailed sector table.')).toBeInTheDocument();
 

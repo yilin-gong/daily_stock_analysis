@@ -165,6 +165,8 @@ REPAIR_SOURCES = (
     "src/services/report_hourly_chart.py",
     "src/services/report_momentum_indicators.py",
     "src/services/report_news_evidence.py",
+    "src/services/report_market_background.py",
+    "src/services/report_review_continuity.py",
     "src/services/report_renderer.py",
     "src/services/report_technical_chart.py",
     "src/services/run_diagnostics.py",

@@ -111,10 +111,11 @@ describe('DecisionSignalCard', () => {
       </UiLanguageProvider>,
     );
 
-    expect(screen.getByText('评分')).toBeInTheDocument();
-    expect(screen.getByText('置信度')).toBeInTheDocument();
-    expect(screen.getByText('周期')).toBeInTheDocument();
-    expect(screen.getAllByText('-').length).toBeGreaterThanOrEqual(3);
+    expect(screen.getByText('信号评分')).toBeInTheDocument();
+    expect(screen.getByText('信号置信度')).toBeInTheDocument();
+    expect(screen.getByText('信号期限')).toBeInTheDocument();
+    expect(screen.getByText('期限未记录')).toBeInTheDocument();
+    expect(screen.getAllByText('-')).toHaveLength(2);
     expect(screen.queryByText('入场区间')).not.toBeInTheDocument();
     expect(screen.queryByText('止损')).not.toBeInTheDocument();
     expect(screen.queryByText('目标价')).not.toBeInTheDocument();
@@ -225,9 +226,14 @@ describe('DecisionSignalDetails', () => {
       </UiLanguageProvider>,
     );
 
-    expect(screen.getByText('后验结果')).toBeInTheDocument();
+    expect(screen.getByText('信号复盘')).toBeInTheDocument();
     expect(screen.getAllByText('3 日').length).toBeGreaterThan(1);
+    expect(screen.getByText('复盘窗口 3 个交易日')).toBeInTheDocument();
+    expect(screen.getByText('已复盘')).toBeInTheDocument();
     expect(screen.getByText('命中')).toBeInTheDocument();
+    expect(screen.getByText('实际区间收益')).toBeInTheDocument();
+    expect(screen.getByText('复盘判定方向')).toBeInTheDocument();
+    expect(screen.getByText('未下跌')).toBeInTheDocument();
     expect(screen.getByText('5%')).toBeInTheDocument();
     expect(screen.getByText('催化')).toBeInTheDocument();
     expect(screen.getByText('业绩窗口')).toBeInTheDocument();
@@ -235,6 +241,30 @@ describe('DecisionSignalDetails', () => {
     expect(screen.getByText('跌破 1550')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: '无用' }));
     expect(onFeedbackSubmit).toHaveBeenCalledWith('not_useful');
+  });
+
+  it('labels Agent and legacy advice by source without deriving a horizon or review state from the archive status', () => {
+    window.localStorage.setItem('dsa.uiLanguage', 'zh');
+    const archived = { ...signal, status: 'archived' as const, horizon: null };
+    const { rerender } = render(<UiLanguageProvider><DecisionSignalCard item={archived} /></UiLanguageProvider>);
+
+    expect(screen.getByTestId('decision-signal-origin')).toHaveTextContent('报告建议');
+    expect(screen.getByText('期限未记录')).toBeVisible();
+    expect(screen.getByText('已归档')).toBeVisible();
+    expect(screen.queryByText('已复盘')).not.toBeInTheDocument();
+
+    rerender(<UiLanguageProvider><DecisionSignalDetails item={{ ...archived, sourceType: 'agent', sourceAgent: 'trend-agent' }} outcomes={[
+      { id: 19, signalId: archived.id, horizon: '3d', engineVersion: 'decision-signal-v3',
+        evalStatus: 'unable', unableReason: 'window_not_due', holdingState: 'unknown' },
+    ]} /></UiLanguageProvider>);
+    expect(screen.getByTestId('decision-signal-origin')).toHaveTextContent('Agent · trend-agent');
+    expect(screen.getByText('等待窗口结束')).toBeVisible();
+    expect(screen.queryByText('已复盘')).not.toBeInTheDocument();
+
+    rerender(<UiLanguageProvider><DecisionSignalDetails item={{ ...archived, metadata: { decision_action_source: 'model_action' } }} /></UiLanguageProvider>);
+    expect(screen.getByTestId('decision-signal-origin')).toHaveTextContent('AI 报告建议');
+    expect(screen.getByText('该信号暂无已记录的复盘结果。')).toBeVisible();
+    expect(screen.queryByText('等待窗口结束')).not.toBeInTheDocument();
   });
 
   it('renders portfolio signal horizon using the current UI language', () => {

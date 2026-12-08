@@ -16,7 +16,8 @@ import type { DecisionSignalItem, DecisionSignalStatus } from '../../types/decis
 import { buildDecisionActionLabelMap, getDecisionActionLabel } from '../../utils/decisionAction';
 import { getDecisionSignalProfileLabel } from '../../utils/decisionSignalProfile';
 import {
-  getDecisionSignalHorizonLabel,
+  getDecisionSignalForecastSource,
+  getDecisionSignalRecordedHorizon,
 } from '../../utils/decisionSignalLabels';
 import { formatDecisionSignalTime } from '../../utils/decisionSignalTime';
 import { buildTimelineData, type TimelineDatum } from '../../utils/decisionSignalTimeline';
@@ -51,7 +52,7 @@ function finiteNumber(value: number | null | undefined): number | null {
 
 function formatConfidence(value: number | null | undefined): string {
   const number = finiteNumber(value);
-  if (number === null) return '-';
+  if (number === null || number < 0 || number > 100) return '-';
   return `${formatNumber(Math.abs(number) <= 1 ? number * 100 : number)}%`;
 }
 
@@ -147,9 +148,10 @@ export const TimelineTooltip: React.FC<TimelineTooltipProps> = ({ active, payloa
       <div className="mt-2 grid gap-1 text-secondary-text">
         <span>{t('decisionSignals.createdAt')}: {formatDecisionSignalTime(item.createdAt, language)}</span>
         <span>{t('decisionSignals.action')}: {actionLabel}</span>
+        <span>{getDecisionSignalForecastSource(item, t)}</span>
         <span>{t('decisionSignals.score')}: {formatNumber(item.score)}</span>
         <span>{t('decisionSignals.confidence')}: {formatConfidence(item.confidence)}</span>
-        <span>{t('decisionSignals.horizon')}: {getDecisionSignalHorizonLabel(item.horizon, t)}</span>
+        <span>{t('decisionSignals.horizon')}: {getDecisionSignalRecordedHorizon(item.horizon, t)}</span>
         <span>{t('decisionSignals.status')}: {t(STATUS_LABEL_KEYS[item.status])}</span>
         <span>{t('decisionSignals.sourceReport')}: {item.sourceReportId ? `#${item.sourceReportId}` : '-'}</span>
         <span>{t('decisionSignals.profile')}: {getDecisionSignalProfileLabel(item, t)}</span>
@@ -269,7 +271,7 @@ export const DecisionSignalTimeline: React.FC<DecisionSignalTimelineProps> = ({
                 onClick={() => onSelect(item)}
               >
                 <span>{formatDecisionSignalTime(item.createdAt, language)} · {actionLabels[item.action]}</span>
-                <span className="text-secondary-text">{t(STATUS_LABEL_KEYS[item.status])}</span>
+                <span className="text-secondary-text">{getDecisionSignalForecastSource(item, t)} · {getDecisionSignalRecordedHorizon(item.horizon, t)} · {t(STATUS_LABEL_KEYS[item.status])}</span>
               </button>
             </li>
           ))}

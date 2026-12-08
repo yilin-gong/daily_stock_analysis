@@ -12,6 +12,8 @@ from src.services import us_sector_news as news
 from src.search_service import SearchResponse, SearchResult
 from src.storage import DatabaseManager, IntelligenceItem, IntelligenceSource
 
+_FETCH_AP_RECAPS = news._fetch_ap_market_recaps
+
 
 def _stamp(iso: str) -> datetime:
     return datetime.fromisoformat(iso)
@@ -43,7 +45,7 @@ def _isolate_feeds(monkeypatch, tmp_path):
     monkeypatch.setattr(news, "_native_active", set())
     monkeypatch.setattr(news, "_native_cache_path", lambda: tmp_path / "search-cache.sqlite3")
     monkeypatch.setattr(news, "_utc_now", lambda: _stamp("2026-11-27T16:15:00-05:00"))
-    monkeypatch.setattr(news, "_fetch_ap_market_recap", lambda: None)
+    monkeypatch.setattr(news, "_fetch_ap_market_recaps", lambda: ())
     close = {date(2026, 11, 25): _stamp("2026-11-25T16:00:00-05:00"),
              date(2026, 11, 27): _stamp("2026-11-27T13:00:00-05:00")}
     monkeypatch.setattr(news, "get_trading_session_close", lambda _market, day: close.get(day))
@@ -136,7 +138,7 @@ def test_roundup_uses_the_original_sector_clause_when_the_title_is_broad(monkeyp
 def test_ap_roundup_proves_original_publication_and_subgroup_context(monkeypatch):
     path = "/article/stocks-markets-sector-abcdef0123456789abcdef0123456789"
     hub = f'<a href="https://fake.test{path}">Unsafe</a><a href="{path}?ref=hub">Market recap</a>'
-    assert news._ap_market_article_link(hub.encode()) == f"https://apnews.com{path}"
+    assert news._ap_market_article_links(hub.encode()) == (f"https://apnews.com{path}",)
     url = f"https://apnews.com{path}"
     page = f'''<html><head><script type="application/ld+json">{{"@type":"NewsArticle", "url":"{url}",
         "headline":"Sharp drops in AI stocks weigh on Wall Street", "datePublished":"2026-11-27T12:00:00Z",
@@ -153,6 +155,57 @@ def test_ap_roundup_proves_original_publication_and_subgroup_context(monkeypatch
     assert evidence["published_at"] == "2026-11-27T07:00:00-05:00"
     assert evidence["updated_at"] == "2026-11-27T14:55:00-05:00"
     assert evidence["summary"].startswith("Stocks tied to the artificial intelligence")
+
+
+def test_ap_hub_can_recover_previous_us_session_when_top_recap_is_already_newer(monkeypatch):
+    current = f"https://apnews.com/article/stocks-markets-current-{'1' * 32}"
+    previous = f"https://apnews.com/article/stocks-markets-prior-{'2' * 32}"
+    older = f"https://apnews.com/article/stocks-markets-older-{'3' * 32}"
+    requests = []
+
+    def read(url, **_):
+        requests.append(url)
+        if url == news._AP_HUB:
+            return f'<a href="{current}">Current</a><a href="{current}?duplicate">Duplicate</a><a href="{previous}">Prior</a><a href="{older}">Older</a>'.encode()
+        if url == current:
+            return b'<html><body>Unusable new recap</body></html>'
+        return f'''<html><head><script type="application/ld+json">{{"@type":"NewsArticle","url":"{previous}",
+          "headline":"Market turmoil hits tech again","datePublished":"2026-11-27T05:02:19Z",
+          "dateModified":"2026-11-27T19:54:39Z"}}</script></head><body><div class="RichTextStoryBody">
+          <p>Stocks fell on Wall Street as Nvidia and other artificial intelligence stocks weighed down the market.</p>
+        </div></body></html>'''.encode()
+
+    monkeypatch.setattr(news, "_read_publisher_page", read)
+    [article] = _FETCH_AP_RECAPS()
+    assert set(requests) == {news._AP_HUB, current, previous}
+    assert article.url == previous
+    match = news._article_evidence(article, "information_technology", -1, _stamp("2026-11-27T13:00:00-05:00"))
+    assert match == ("context", "Stocks fell on Wall Street as Nvidia and other artificial intelligence stocks weighed down the market.")
+
+
+def test_original_direct_sector_clause_survives_duplicate_rss_and_is_saved_in_review(monkeypatch):
+    stamp = "2026-11-27T12:30:00-05:00"
+    duplicate = _article("Wall Street closed a shortened holiday session", "same-roundup", stamp)
+    title = "Wall Street closed a shortened holiday session"
+    content = "Indexes were mixed, while Technology shares led the declines as investors reacted to weak chip earnings."
+    monkeypatch.setattr(news, "_load_saved_news", lambda *args: ())
+    monkeypatch.setattr(news, "_feed_articles", (duplicate,))
+    snapshot = _snapshot({**_row("information_technology", "XLK", -1.0), "close": 99.0, "previous_close": 100.0})
+    snapshot["as_of"] = "2026-11-27T13:00:00-05:00"
+    rows = [
+        {"title": title, "url": duplicate.url + "?utm_source=report", "published_date": stamp,
+         "updated_at": "2026-11-27T13:30:00-05:00", "source_metadata_verified": True, "snippet": content},
+        {"title": "Tech shares fell due to weak earnings", "url": "https://www.ft.com/content/premarket-early",
+         "published_date": "2026-11-27T08:30:00-05:00", "source_metadata_verified": True},
+    ]
+    enriched = news.add_us_sector_news(snapshot, report_news=rows)
+    linked = enriched["sectors"][0]["news_evidence"]
+    assert [item["relationship"] for item in linked] == ["reported_explanation", "context"]
+    assert linked[0]["summary"] == "while Technology shares led the declines as investors reacted to weak chip earnings."
+    review = news.build_us_sector_review(enriched)
+    assert review["coverage"]["attributed"] == 1
+    assert review["catalysts"][0]["summary"] == linked[0]["summary"]
+    assert review["catalysts"][0]["updated_at"] == "2026-11-27T13:30:00-05:00"
 
 
 def test_saved_publisher_rows_are_reused_and_untrusted_feeds_are_not(tmp_path):
@@ -198,7 +251,7 @@ def test_free_feed_refresh_is_coalesced_and_does_not_block_enrichment(monkeypatc
         finish_fetch.set()
         assert news._refresh_done.wait(timeout=2)
     news.schedule_us_sector_news_refresh()
-    assert calls == list(news._PUBLIC_FEEDS)
+    assert sorted(calls) == sorted(news._PUBLIC_FEEDS)
     assert news.add_us_sector_news(snapshot)["sectors"][0]["news_status"] == "no_verified_news"
 
 

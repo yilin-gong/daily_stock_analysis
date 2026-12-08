@@ -1,4 +1,5 @@
 import type React from 'react';
+import { Compass, Sparkles } from 'lucide-react';
 import type {
   ReportDetails as ReportDetailsType,
   ReportMeta,
@@ -10,6 +11,7 @@ import { getMarketPhaseSummaryLabel, getPartialBarLabel } from '../../utils/mark
 import { getReportText, normalizeReportLanguage } from '../../utils/reportLanguage';
 import { hourTimestamp } from '../../utils/stockTechnicalTime';
 import { useUiLanguage } from '../../contexts/UiLanguageContext';
+import { REPORT_FORECAST_TEXT } from '../../locales/reportForecast';
 import { StockEarningsHistoryReportButton } from '../earnings/StockEarningsHistory';
 import { getUsQuoteKey, US_INDEX_CODES } from '../watchlist/watchlistRowState';
 import { ShareImageButton } from './ShareImageButton';
@@ -50,6 +52,11 @@ type PreparedBoard = {
 
 const normalizeBoardName = (value?: string): string =>
   (value || '').trim().replace(/\s+/g, ' ');
+
+const modelName = (value?: string | null): string | null => {
+  const name = value?.trim();
+  return name && !/^(unknown|error|none|null|n\/a|-)$/i.test(name) ? name : null;
+};
 
 const normalizeBoardType = (value?: string): 'sector' | 'concept' | null => {
   const normalized = (value || '').trim().toLowerCase();
@@ -177,9 +184,21 @@ export const ReportOverview: React.FC<ReportOverviewProps> = ({
   const { t } = useUiLanguage();
   const reportLanguage = normalizeReportLanguage(meta.reportLanguage);
   const text = getReportText(reportLanguage);
+  const forecastText = REPORT_FORECAST_TEXT[reportLanguage];
   const earningsKey = getUsQuoteKey(meta.stockCode);
   const reportMarket = (meta.marketPhaseSummary?.market || details?.analysisContextPackOverview?.subject.market)?.trim().toLowerCase();
   const reportId = meta.id;
+  const recordedForecast = summary.trendPredictionSource === 'unavailable' ? null : summary.trendPrediction?.trim();
+  const forecastSource = recordedForecast ? summary.trendPredictionSource : 'unavailable';
+  const forecastFromModel = forecastSource === 'model';
+  const forecastTitle = (forecastSource && forecastText.sourceTitles[forecastSource]) || forecastText.archiveTitle;
+  const responseModel = modelName(meta.responseModel);
+  const savedModel = modelName(meta.modelUsed);
+  const requestedModel = modelName(meta.requestedModel);
+  const forecastModel = responseModel || savedModel;
+  const forecastModelLabel = responseModel ? forecastText.model : forecastText.recordedModel;
+  const savedReportId = reportId && Number.isSafeInteger(reportId) && reportId > 0 ? reportId : null;
+  const scoreAvailable = Number.isFinite(summary.sentimentScore) && summary.sentimentScore >= 0 && summary.sentimentScore <= 100;
   const reportCutoff = Math.min(...[hourTimestamp(meta.createdAt), hourTimestamp(meta.marketPhaseSummary?.marketLocalTime)].filter(Number.isFinite));
   const showUsStockResearch = earningsKey && !US_INDEX_CODES.has(earningsKey) && meta.assetType !== 'index' && meta.reportType !== 'market_review'
     && (!reportMarket || reportMarket === 'us' || reportMarket === 'unknown');
@@ -274,6 +293,7 @@ export const ReportOverview: React.FC<ReportOverviewProps> = ({
                   {/* 价格和涨跌幅 */}
                   {meta.currentPrice != null && (
                     <div className="flex max-w-full flex-wrap items-baseline gap-x-2">
+                      <span className="text-xs font-medium text-secondary-text">{forecastText.snapshot}</span>
                       <span className="text-xl font-bold font-mono" style={getPriceChangeStyle(meta.changePct)}>
                         {meta.currentPrice.toFixed(2)}
                       </span>
@@ -363,21 +383,31 @@ export const ReportOverview: React.FC<ReportOverviewProps> = ({
             <Card
               variant="bordered"
               padding="sm"
-              hoverable
-              className="home-panel-card home-insight-card"
+              className="home-panel-card home-insight-card border-cyan/35 bg-cyan/5"
               style={{ ['--home-insight-tone' as string]: 'var(--home-strategy-take)' }}
             >
               <div className="flex items-start gap-3">
-                <div className="home-insight-icon w-8 h-8 rounded-lg bg-warning/10 flex items-center justify-center flex-shrink-0">
-                  <svg className="w-4 h-4 text-warning" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M13 7h8m0 0v8m0-8l-8 8-4-4-6 6" />
-                  </svg>
+                <div className="home-insight-icon flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-cyan/10">
+                  {forecastFromModel ? <Sparkles className="h-4 w-4 text-cyan" aria-hidden="true" />
+                    : <Compass className="h-4 w-4 text-cyan" aria-hidden="true" />}
                 </div>
-                <div className="space-y-1.5">
-                  <h4 className="home-insight-title text-[11px] font-medium uppercase tracking-[0.16em]">{text.trendPrediction}</h4>
-                  <p className="home-insight-body text-sm leading-6">
-                    {summary.trendPrediction || text.noPrediction}
+                <div className="min-w-0 space-y-1.5" data-testid="report-ai-forecast">
+                  <h3 className="text-sm font-semibold text-foreground">{forecastTitle}</h3>
+                  <p className="home-insight-body whitespace-pre-wrap break-words text-sm font-medium leading-6">
+                    {recordedForecast || forecastText.unavailable}
                   </p>
+                  {(recordedForecast || savedReportId) ? (
+                    <div className="space-y-1 text-xs leading-5 text-secondary-text">
+                      {forecastFromModel ? <>
+                        <p className="break-words">{forecastModel ? <>{forecastModelLabel} · <strong className="font-medium text-foreground">{forecastModel}</strong></> : forecastText.modelUnknown}</p>
+                        {!responseModel && requestedModel && requestedModel !== savedModel
+                          ? <p className="break-words">{forecastText.requestedModel} · {requestedModel}</p> : null}
+                      </> : null}
+                      {recordedForecast ? <p>{forecastText.horizonUnknown} · {forecastText.reviewUnknown}</p> : null}
+                      {savedReportId ? <a className="inline-flex min-h-11 items-center rounded-sm text-cyan underline-offset-2 hover:underline focus-visible:outline-2 focus-visible:outline-cyan"
+                        href={`/decision-signals?sourceReportId=${savedReportId}`}>{forecastText.reviewLink}</a> : null}
+                    </div>
+                  ) : null}
                 </div>
               </div>
             </Card>
@@ -423,8 +453,10 @@ export const ReportOverview: React.FC<ReportOverviewProps> = ({
           )}
           <Card variant="bordered" padding="md" className="home-panel-card home-rail-card !overflow-visible">
             <div className="text-center">
-              <h3 className="mb-5 text-sm font-medium tracking-wide text-foreground">{text.marketSentiment}</h3>
-              <ScoreGauge score={summary.sentimentScore} size="lg" language={reportLanguage} />
+              <h3 className="mb-3 text-sm font-medium tracking-wide text-foreground">{forecastText.sentiment}</h3>
+              {scoreAvailable ? <><ScoreGauge score={summary.sentimentScore} size="lg" showLabel={false} language={reportLanguage} />
+                <p className="mt-3 text-xs leading-5 text-secondary-text">{forecastText.sentimentBasis}</p></>
+                : <p className="text-sm text-secondary-text">{forecastText.scoreUnknown}</p>}
             </div>
           </Card>
         </div>

@@ -219,9 +219,19 @@ def _run_market_review_background(
         if not report:
             raise RuntimeError("大盘复盘未返回可持久化报告")
         if hasattr(report, "report"):
+            payload = getattr(report, "market_review_payload", None)
+            if query_id and isinstance(payload, dict) and payload:
+                from src.services.history_service import HistoryService
+
+                history = HistoryService()
+                saved = history.resolve_and_get_detail(query_id)
+                if saved and saved.get("report_type") == "market_review":
+                    continuity = history.load_report_review_continuity(saved)
+                    if continuity and continuity.get("status") == "available":
+                        payload = {**payload, "review_continuity": continuity}
             return {
                 "result": report.report,
-                "market_review_payload": getattr(report, "market_review_payload", None),
+                "market_review_payload": payload,
                 "region": effective_region,
             }
         return {"result": report, "region": effective_region}
@@ -1283,6 +1293,18 @@ def get_analysis_status(task_id: str) -> TaskStatus:
                         market_review_report = report_text
                 if not market_review_report and record.news_content:
                     market_review_report = record.news_content
+
+                if market_review_payload:
+                    from src.services.history_service import HistoryService
+
+                    history = HistoryService(db)
+                    continuity = history.load_report_review_continuity({
+                        "id": getattr(record, "id", None), "report_type": "market_review", "storage_stock_code": record.code,
+                        "created_at": history._serialize_created_at(getattr(record, "created_at", None)),
+                        "context_snapshot": context_snapshot,
+                    })
+                    if continuity and continuity.get("status") == "available":
+                        market_review_payload = {**market_review_payload, "review_continuity": continuity}
 
                 return TaskStatus(
                     task_id=task_id,

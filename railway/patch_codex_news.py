@@ -45,9 +45,34 @@ _LEGACY_NEWS_ANCHOR = '''\
         """Gather sources before the legacy report's shared formatting and persistence."""
 '''
 
+_AGENT_NEWS_ANCHOR = '''\
+        """Use Finnhub only when existing sources have no linked company news."""
+'''
+
+_AGENT_WINDOW_NEWS = '''\
+        if news_window is not None and market == "us":
+            from src.services.codex_news import get_windowed_report_news
+
+            saved_context = self._load_persisted_intelligence_context(code=code, stock_name=stock_name, market=market)
+            _, context, sources = get_windowed_report_news(
+                self.config, code=code, stock_name=stock_name, window=news_window,
+                saved_context=saved_context, db_manager=self.db, already_qualified=has_ticker_news,
+            )
+            return context, sources
+'''
+
 _LEGACY_NEWS_PRIORITY = '''\
         symbol = code.strip().upper().removesuffix(".US").replace("-", ".")
         if market == "us" and not is_index and is_us_stock_code(symbol):
+            if news_window is not None:
+                from src.services.codex_news import get_windowed_report_news
+
+                saved_context = self._load_persisted_intelligence_context(code=code, stock_name=stock_name, market=market)
+                return get_windowed_report_news(
+                    self.config, code=code, stock_name=stock_name, window=news_window,
+                    saved_context=saved_context, db_manager=self.db,
+                    search_service=self.search_service if search_available else None,
+                )
             from src.services.codex_news import get_report_news_context
 
             symbol_links: set[str] = set()
@@ -123,6 +148,7 @@ def _replace_checked(source: str, original: str, replacement: str, count: int = 
 
 def patch_pipeline(source: str) -> str:
     source = _replace_checked(source, _NEWS_MERGE, _CODEX_FALLBACK)
+    source = _replace_checked(source, _AGENT_NEWS_ANCHOR, _AGENT_NEWS_ANCHOR + _AGENT_WINDOW_NEWS)
     return _replace_checked(source, _LEGACY_NEWS_ANCHOR, _LEGACY_NEWS_ANCHOR + _LEGACY_NEWS_PRIORITY)
 
 
