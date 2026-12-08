@@ -1828,6 +1828,7 @@ class AnalysisResult:
     fundamental_context: Optional[Dict[str, Any]] = None
     market_structure_context: Optional[Dict[str, Any]] = None
     trend_prediction_source: Optional[Literal["model", "technical", "rule", "unavailable"]] = None
+    trend_prediction_observed: bool = False
 
     def to_dict(self) -> Dict[str, Any]:
         """转换为字典"""
@@ -1837,6 +1838,7 @@ class AnalysisResult:
             'sentiment_score': self.sentiment_score,
             'trend_prediction': self.trend_prediction,
             'trend_prediction_source': self.trend_prediction_source if self.success else "unavailable",
+            'trend_prediction_observed': self.success and self.trend_prediction_source == "model" and self.trend_prediction_observed,
             'operation_advice': self.operation_advice,
             'decision_type': self.decision_type,
             'confidence_level': self.confidence_level,
@@ -5684,6 +5686,7 @@ Output the complete Decision Dashboard in JSON format."""
                 sentiment_score=int(data.get('sentiment_score', 50)),
                 trend_prediction=trend_text if not trend_missing else localize_trend_prediction('震荡', report_language),
                 trend_prediction_source="unavailable" if trend_missing else "model",
+                trend_prediction_observed=not trend_missing,
                 operation_advice=operation_advice,
                 decision_type=decision_type,
                 decision_action_source=action_source,

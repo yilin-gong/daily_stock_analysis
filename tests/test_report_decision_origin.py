@@ -164,7 +164,7 @@ def test_portfolio_prompt_explicitly_chooses_only_the_known_branch():
     assert "for this portfolio report" not in unknown
 
 
-def _graph_report(payload, *, risk=False, portfolio_context=None):
+def _graph_report(payload, *, risk=False, portfolio_context=None, technical=None):
     tools = ToolRegistry()
     adapter = SimpleNamespace()
     decision = DecisionAgent(tool_registry=tools, llm_adapter=adapter)
@@ -178,7 +178,12 @@ def _graph_report(payload, *, risk=False, portfolio_context=None):
         if opinion is not None:
             ctx.add_opinion(opinion)
         return StageResult(stage_name="decision", status=StageStatus.COMPLETED, opinion=opinion,
-                           meta={"raw_text": raw_text})
+                           meta={"raw_text": raw_text, "models_used": ["requested/model"]})
+
+    def technical_stage(ctx, **_):
+        opinion = AgentOpinion(agent_name="technical", signal="hold", raw_data=technical)
+        ctx.add_opinion(opinion)
+        return StageResult(stage_name="technical", status=StageStatus.COMPLETED, opinion=opinion)
 
     def risk_stage(ctx, **_):
         ctx.add_risk_flag("insider", "Observed synthetic risk event", severity="high")
@@ -189,6 +194,8 @@ def _graph_report(payload, *, risk=False, portfolio_context=None):
     agents = [SimpleNamespace(agent_name="decision", run=decision_stage)]
     if risk:
         agents.insert(0, SimpleNamespace(agent_name="risk", run=risk_stage))
+    if technical is not None:
+        agents.insert(0, SimpleNamespace(agent_name="technical", run=technical_stage))
     with patch.object(orchestrator, "_build_agent_chain", return_value=agents):
         graph = orchestrator.run("Analyse AAPL", {
             "stock_code": "AAPL", "trend_result": {"current_price": 105}, "portfolio_context": portfolio_context,
@@ -211,6 +218,51 @@ def test_orchestrator_defaults_cannot_be_promoted_to_a_model_watch():
     assert report.decision_position_advice_sources == {"has_position": "missing", "no_position": "missing"}
     assert report.action is None
     _write_signal(pipeline, report).assert_not_called()
+
+
+@pytest.mark.parametrize("payload", [
+    {"analysis_summary": "Only preliminary reporting"},
+    {"analysis_summary": "A direction was not provided", "trend_prediction": "—", "trend_prediction_source": "model"},
+])
+def test_orchestrator_missing_direction_is_not_model_authored(payload):
+    graph, _, report = _graph_report(payload)
+
+    assert graph.success and graph.trend_prediction_source == "unavailable"
+    assert report.trend_prediction == payload.get("trend_prediction", "待结合更多阶段结果确认")
+    assert report.to_dict()["trend_prediction_source"] == "unavailable"
+
+
+def test_orchestrator_technical_fallback_stays_technical():
+    graph, _, report = _graph_report({"analysis_summary": "Only preliminary reporting"},
+                                     technical={"trend_score": 67, "ma_alignment": "bullish"})
+
+    assert graph.trend_prediction_source == "technical"
+    assert report.trend_prediction == "技术面bullish，趋势评分 67"
+    assert report.to_dict()["trend_prediction_source"] == "technical"
+
+
+def test_orchestrator_preserves_a_direct_forecast_without_assigning_the_aggregate_model():
+    graph, _, report = _graph_report({"analysis_summary": "Neutral model forecast", "trend_prediction": "震荡"},
+                                     technical={"trend_score": 67, "ma_alignment": "bullish"})
+
+    assert graph.trend_prediction_source == "model"
+    assert report.trend_prediction == "震荡"
+    assert report.to_dict()["trend_prediction_source"] == "model"
+    assert report.model_used == "requested/model"
+    assert report.response_model is None
+
+
+def test_direct_legacy_agent_result_keeps_explicit_dashboard_forecast():
+    pipeline = StockAnalysisPipeline.__new__(StockAnalysisPipeline)
+    pipeline.config = SimpleNamespace(report_language="en")
+    report = pipeline._agent_result_to_analysis_result(
+        AgentResult(success=True, dashboard={"trend_prediction": "Bearish"}, model="route/aggregate"),
+        "AAPL", "Apple", ReportType.FULL, "fixture-direct",
+    )
+
+    assert report.trend_prediction == "Bearish"
+    assert report.to_dict()["trend_prediction_source"] == "model"
+    assert report.response_model is None
 
 
 def test_orchestrator_risk_adjustment_keeps_initial_model_action_and_genuine_final_watch():

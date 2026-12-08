@@ -972,6 +972,13 @@ def localize_operation_advice(value: Any, language: Optional[str]) -> str:
     )
 
 
+def canonical_trend_prediction(value: Any) -> Optional[str]:
+    """Match a whole recognized forecast label for scoring."""
+    if not isinstance(value, str):
+        return None
+    return _TREND_PREDICTION_CANONICAL_MAP.get(" ".join(value.casefold().split()))
+
+
 def localize_trend_prediction(value: Any, language: Optional[str]) -> str:
     """Translate trend prediction between Chinese and English when recognized."""
     normalized_language = normalize_report_language(language)

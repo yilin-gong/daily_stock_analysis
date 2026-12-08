@@ -2394,7 +2394,10 @@ class StockAnalysisPipeline:
                     self._mark_trend_fallback_source(result)
             else:
                 result.trend_prediction = str(raw_trend)
-                result.trend_prediction_source = "model"
+                trend_source = getattr(agent_result, "trend_prediction_source", None)
+                # Direct executors may return the original dashboard without a provenance field.
+                result.trend_prediction_source = trend_source if trend_source in ("model", "technical", "unavailable") else "model"
+                result.trend_prediction_observed = trend_source == "model"
 
             raw_advice = self._agent_dashboard_value(
                 dash,
