@@ -1,5 +1,6 @@
 import { useId } from 'react';
 import type { ReportLanguage, UsSectorReview, UsSectorReviewMove } from '../../types/analysis';
+import { hourTimestamp, NEW_YORK } from '../../utils/stockTechnicalTime';
 import { Card } from '../common';
 
 const TEXT = {
@@ -9,7 +10,8 @@ const TEXT = {
     prices: '行情覆盖', up: '上涨', down: '下跌', flat: '持平', strongest: '最强', weakest: '最弱',
     spread: '首尾差', unit: '个百分点', equal: '已取得行情的板块涨跌幅相同。',
     insufficient: '可比收盘价不足，暂无法衡量分化。',
-    evidence: '同期消息与来源', attributed: '媒体明确归因', context: '同期报道',
+    evidence: '同期消息与来源', attributed: '媒体明确归因', context: '同期报道', excerpt: '原文摘录',
+    published: '发表于', updated: '更新于', timeZone: '美东',
     noNews: '未保存核实报道', showAll: '查看全部来源', atSave: '按本次复盘保存的证据统计。',
     watch: '下一交易日观察', nextUnavailable: '下一交易日暂无法核实。',
     relative: (high: string, low: string) => `观察 ${high} 相对 ${low} 的强势是否延续。`,
@@ -22,7 +24,8 @@ const TEXT = {
     prices: 'Price coverage', up: 'Up', down: 'Down', flat: 'Flat', strongest: 'Strongest', weakest: 'Weakest',
     spread: 'Return spread', unit: 'percentage points', equal: 'All observed sector returns were equal.',
     insufficient: 'Too few confirmed closes to compare sector returns.',
-    evidence: 'Contemporaneous sources', attributed: 'Publisher attribution', context: 'Related coverage',
+    evidence: 'Contemporaneous sources', attributed: 'Publisher attribution', context: 'Related coverage', excerpt: 'Source excerpt',
+    published: 'Published', updated: 'Updated', timeZone: 'ET',
     noNews: 'No verified story saved', showAll: 'View all sources', atSave: 'Counts reflect the evidence saved with this review.',
     watch: 'Next session to watch', nextUnavailable: 'The next trading session could not be verified.',
     relative: (high: string, low: string) => `Check whether ${high} continues to outperform ${low}.`,
@@ -35,7 +38,8 @@ const TEXT = {
     prices: '종가 확인', up: '상승', down: '하락', flat: '보합', strongest: '상위', weakest: '하위',
     spread: '수익률 격차', unit: '%p', equal: '관측된 섹터 등락률이 모두 같았습니다.',
     insufficient: '섹터 수익률 비교에 필요한 종가가 부족합니다.',
-    evidence: '동일 시점 기사 및 출처', attributed: '매체가 명시한 원인', context: '관련 기사',
+    evidence: '동일 시점 기사 및 출처', attributed: '매체가 명시한 원인', context: '관련 기사', excerpt: '원문 발췌',
+    published: '발행', updated: '업데이트', timeZone: '미 동부시간',
     noNews: '저장된 확인 기사 없음', showAll: '모든 출처 보기', atSave: '이 리뷰에 저장된 자료를 기준으로 집계했습니다.',
     watch: '다음 거래일 확인 사항', nextUnavailable: '다음 거래일을 확인할 수 없습니다.',
     relative: (high: string, low: string) => `${high}가 ${low}보다 계속 강한지 확인합니다.`,
@@ -61,8 +65,12 @@ export function MarketReviewUsSectorSummary({ review, language }: {
   const title = useId();
   const copy = TEXT[language];
   const { coverage, breadth, strongest, weakest, missingSymbols, spreadPp } = review;
-  const number = new Intl.NumberFormat({ zh: 'zh-CN', en: 'en-US', ko: 'ko-KR' }[language], {
+  const locale = { zh: 'zh-CN', en: 'en-US', ko: 'ko-KR' }[language];
+  const number = new Intl.NumberFormat(locale, {
     minimumFractionDigits: 2, maximumFractionDigits: 2,
+  });
+  const date = new Intl.DateTimeFormat(locale, {
+    timeZone: NEW_YORK, year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23',
   });
   const showMove = (moves: UsSectorReviewMove[]) => moves.map(({ symbol, changePct }) => (
     `${symbol} ${changePct > 0 ? '+' : ''}${number.format(changePct)}%`
@@ -80,8 +88,11 @@ export function MarketReviewUsSectorSummary({ review, language }: {
   });
   const showStories = (items: typeof stories) => (
     <ul className="space-y-2">
-      {items.map(({ symbol, relationship, publisher, title: label, href }) => (
-        <li className="min-w-0" key={`${symbol}:${href}`}>
+      {items.map(({ symbol, relationship, publisher, title: label, href, publishedAt, updatedAt, summary }) => {
+        const published = hourTimestamp(publishedAt);
+        const updated = hourTimestamp(updatedAt);
+        const excerpt = summary?.trim();
+        return <li className="min-w-0 space-y-1" key={`${symbol}:${href}`}>
           <p className="text-xs text-secondary-text">
             {symbol} · {relationship === 'reported_explanation' ? copy.attributed : copy.context}
             {publisher ? ` · ${publisher}` : ''}
@@ -89,8 +100,15 @@ export function MarketReviewUsSectorSummary({ review, language }: {
           <a className="block break-words text-sm text-primary underline" href={href} target="_blank" rel="noopener noreferrer">
             {label}
           </a>
-        </li>
-      ))}
+          {excerpt && excerpt !== label.trim() && <blockquote cite={href} className="border-s border-subtle ps-2 text-xs leading-5 text-foreground">
+            <span className="me-1 font-semibold text-secondary-text">{copy.excerpt}</span> {excerpt}
+          </blockquote>}
+          {Number.isFinite(published) && <p className="flex flex-wrap gap-x-2 text-xs text-secondary-text">
+            <span>{copy.published} <time dateTime={publishedAt}>{date.format(published)} {copy.timeZone}</time></span>
+            {updated > published && <span>{copy.updated} <time dateTime={updatedAt ?? undefined}>{date.format(updated)} {copy.timeZone}</time></span>}
+          </p>}
+        </li>;
+      })}
     </ul>
   );
 

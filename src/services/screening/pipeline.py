@@ -43,6 +43,7 @@ from src.services.screening.scorer import (
 )
 from src.services.screening.selection_variant import apply_seeded_selection_variant
 from src.services.screening.snapshot import fetch_snapshot_with_fallback
+from src.services.screening.snapshot_signals import active_signal_filters, signal_coverage
 from src.services.screening.strategy import load_all_strategies
 
 logger = logging.getLogger(__name__)
@@ -178,6 +179,15 @@ def screen(
         )
         degradation.extend(f"Industry/concepts enrichment: {item}" for item in industry_notes)
     snapshot_count = len(snapshot_df)
+    if market == "us":
+        coverage = signal_coverage(snapshot_df, snapshot_filters)
+        if coverage is not None:
+            covered_count, coverage_fingerprint = coverage
+            snapshot_df.attrs["snapshot_coverage_fingerprint"] = coverage_fingerprint
+            if covered_count < snapshot_count:
+                degradation.append(
+                    f"美股策略所需日线数据可用 {covered_count}/{snapshot_count} 只，缺少所需数据的标的已跳过。"
+                )
     snapshot_source = str(snapshot_df.attrs.get("snapshot_source", ""))
     source_errors = [str(item) for item in snapshot_df.attrs.get("source_errors", [])]
     degradation.extend(f"Snapshot source fallback: {item}" for item in source_errors)
@@ -684,6 +694,7 @@ def _required_snapshot_columns(filters) -> list[str]:
         columns.append("turnover_rate")
     if filters.change_pct_min is not None or filters.change_pct_max is not None:
         columns.append("change_pct")
+    columns.extend(column for _, column, _ in active_signal_filters(filters))
     return list(dict.fromkeys(columns))
 
 

@@ -96,20 +96,20 @@ const ModelUsageCard: React.FC<{ model: UsageModelBreakdown; language: UiLanguag
     <Card padding="sm" className="rounded-lg">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="min-w-0">
-          <h3 className="truncate text-base font-semibold text-foreground">{model.model}</h3>
+          <h3 className="text-base font-semibold text-foreground [overflow-wrap:anywhere]">{model.model}</h3>
           <p className="mt-1 text-xs text-secondary-text">{t('usage.calls', { count: formatNumber(model.calls, language) })}</p>
         </div>
         <span className="rounded-full border border-cyan/20 bg-cyan/10 px-2 py-1 text-xs text-cyan">
-          {formatMeasuredTokens(model.totalTokens, language, measured)} tokens
+          {measured ? t('usage.tokenCount', { count: formatNumber(model.totalTokens, language) }) : t('usage.tokensUnavailable')}
         </span>
       </div>
       <div className="mt-4 grid grid-cols-3 gap-3 text-sm">
         <div>
-          <p className="text-xs text-secondary-text">Prompt</p>
+          <p className="text-xs text-secondary-text">{t('usage.table.prompt')}</p>
           <p className="mt-1 font-medium text-foreground">{formatMeasuredTokens(model.promptTokens, language, measured)}</p>
         </div>
         <div>
-          <p className="text-xs text-secondary-text">Completion</p>
+          <p className="text-xs text-secondary-text">{t('usage.table.completion')}</p>
           <p className="mt-1 font-medium text-foreground">{formatMeasuredTokens(model.completionTokens, language, measured)}</p>
         </div>
         <div>
@@ -177,7 +177,7 @@ const TokenUsagePage: React.FC = () => {
           description={t('usage.description')}
           actions={(
             <div className="flex flex-wrap items-center gap-2">
-              <div role="group" aria-label={t('usage.reportingPeriod')} className="inline-flex rounded-xl border border-border/70 bg-card/70 p-1">
+              <div role="group" aria-label={t('usage.reportingPeriod')} className="inline-flex max-w-full flex-wrap gap-2 rounded-xl border border-border/70 bg-card/70 p-1">
                 {PERIOD_OPTIONS.map((option) => (
                   <button
                     key={option}
@@ -190,7 +190,7 @@ const TokenUsagePage: React.FC = () => {
                       setPeriod(option);
                     }}
                     className={cn(
-                      'rounded-lg px-3 py-1.5 text-sm transition-colors',
+                      'min-h-11 min-w-11 rounded-lg px-3 py-1.5 text-sm transition-colors focus-visible:outline-2 focus-visible:outline-primary',
                       period === option
                         ? 'bg-cyan text-background shadow-soft-card'
                         : 'text-secondary-text hover:bg-hover hover:text-foreground'
@@ -202,11 +202,11 @@ const TokenUsagePage: React.FC = () => {
               </div>
               <button
                 type="button"
-                className="btn-secondary inline-flex items-center gap-2"
+                className="btn-secondary inline-flex min-h-11 items-center gap-2 focus-visible:outline-2 focus-visible:outline-primary"
                 onClick={() => void loadDashboard()}
                 disabled={loading}
               >
-                <RefreshCw className={cn('h-4 w-4', loading ? 'motion-safe:animate-spin' : '')} />
+                <RefreshCw aria-hidden="true" className={cn('h-4 w-4', loading ? 'motion-safe:animate-spin' : '')} />
                 {t('usage.refresh')}
               </button>
             </div>
@@ -215,7 +215,7 @@ const TokenUsagePage: React.FC = () => {
 
         {error ? <ApiErrorAlert error={error} actionLabel={t('common.retry')} onAction={() => void loadDashboard()} /> : null}
         {error && dashboard ? <p role="status" className="text-sm text-warning">{t('usage.previousSnapshot')}</p> : null}
-        {loading ? <p role="status" className="sr-only">{t('usage.loading')}</p> : null}
+        <p role="status" className="sr-only">{loading ? t('usage.loading') : ''}</p>
 
         {loading && !dashboard ? (
           <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
@@ -277,14 +277,16 @@ const TokenUsagePage: React.FC = () => {
                           <div key={item.callType}>
                             <div className="flex items-center justify-between gap-3 text-sm">
                               <span className="font-medium text-foreground">{getCallTypeLabel(item.callType, t)}</span>
-                              <span className="text-secondary-text">{formatMeasuredTokens(item.totalTokens, language, groupMeasured)} tokens</span>
+                              <span className="text-secondary-text">
+                                {groupMeasured ? t('usage.tokenCount', { count: formatNumber(item.totalTokens, language) }) : t('usage.tokensUnavailable')}
+                              </span>
                             </div>
-                            <div className="mt-2 h-2 overflow-hidden rounded-full bg-border/70">
+                            {groupMeasured ? <div aria-hidden="true" className="mt-2 h-2 overflow-hidden rounded-full bg-border/70">
                               <div
                                 className="h-full rounded-full bg-cyan"
                                 style={{ width: `${(item.totalTokens / largestCallTypeTotal) * 100}%` }}
                               />
-                            </div>
+                            </div> : null}
                             <p className="mt-1 text-xs text-secondary-text">
                               {t('usage.callTypeDetail', {
                                 calls: formatNumber(item.calls, language),
@@ -314,12 +316,12 @@ const TokenUsagePage: React.FC = () => {
                   <table className="min-w-full divide-y divide-border/70 text-sm">
                     <thead className="bg-surface-2/70 text-left text-xs uppercase tracking-[0.16em] text-secondary-text">
                       <tr>
-                        <th className="px-4 py-3 font-medium">{t('usage.table.time')}</th>
-                        <th className="px-4 py-3 font-medium">{t('usage.table.type')}</th>
-                        <th className="px-4 py-3 font-medium">{t('usage.table.model')}</th>
-                        <th className="px-4 py-3 text-right font-medium">Prompt</th>
-                        <th className="px-4 py-3 text-right font-medium">Completion</th>
-                        <th className="px-4 py-3 text-right font-medium">Total</th>
+                        <th scope="col" className="px-4 py-3 font-medium">{t('usage.table.time')}</th>
+                        <th scope="col" className="px-4 py-3 font-medium">{t('usage.table.type')}</th>
+                        <th scope="col" className="px-4 py-3 font-medium">{t('usage.table.model')}</th>
+                        <th scope="col" className="px-4 py-3 text-right font-medium">{t('usage.table.prompt')}</th>
+                        <th scope="col" className="px-4 py-3 text-right font-medium">{t('usage.table.completion')}</th>
+                        <th scope="col" className="px-4 py-3 text-right font-medium">{t('usage.table.total')}</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-border/60">
@@ -330,7 +332,7 @@ const TokenUsagePage: React.FC = () => {
                             <td className="whitespace-nowrap px-4 py-3 text-secondary-text">{formatDateTime(item.calledAt, language, t, dashboard.timeZone)}</td>
                             <td className="whitespace-nowrap px-4 py-3 text-foreground">{getCallTypeLabel(item.callType, t)}</td>
                             <td className="min-w-56 px-4 py-3">
-                              <div className="max-w-[18rem] truncate font-medium text-foreground">{item.model}</div>
+                              <div className="max-w-[18rem] font-medium text-foreground [overflow-wrap:anywhere]">{item.model}</div>
                               {item.stockCode ? <div className="text-xs text-secondary-text">{item.stockCode}</div> : null}
                               {item.backend || item.attemptKind === 'integrity_retry' || unknown ? (
                                 <div className="text-xs text-secondary-text">{[

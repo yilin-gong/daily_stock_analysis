@@ -1,4 +1,4 @@
-import { useEffect, useId, useState } from 'react';
+import { useEffect, useId, useMemo, useState } from 'react';
 import { ChartCandlestick, ChevronDown, Pause, Play, RefreshCw, RotateCcw, SlidersHorizontal } from 'lucide-react';
 import type { ReportLanguage } from '../../types/analysis';
 import type { StockTechnicalBar, StockTechnicalChartData, StockTechnicalChartLoadPhase, StockTechnicalInterval, StockTechnicalPlotData, StockTechnicalViewInterval } from '../../types/stockTechnicalChart';
@@ -120,7 +120,7 @@ export function StockTechnicalPanel({
   const hourly = interval === '1h';
   const periodText = hourly ? text.hourly : text;
   const asOfSession = Number.isFinite(sessionTimestamp(data?.asOfSession)) ? data?.asOfSession ?? null : null;
-  const timeline = data && data.status !== 'unavailable' ? observedBars(data, asOfSession) : [];
+  const timeline = useMemo(() => data && data.status !== 'unavailable' ? observedBars(data, asOfSession) : [], [data, asOfSession]);
   const fromReport = data?.reportId !== undefined;
   const scope = data ? `${data.reportId ?? stockCode}:${interval}:${playbackScope}` : undefined;
   const scopedPlayback = playback?.scope === scope ? playback : null;
@@ -130,7 +130,7 @@ export function StockTechnicalPanel({
   const selectedKey = selected ? chartBarKey(selected) : undefined;
   const atEnd = selectedIndex === timeline.length - 1;
   // Plots, indicators, marker history and the tooltip all receive the same observed prefix.
-  const bars = atEnd ? timeline : timeline.slice(0, selectedIndex + 1);
+  const bars = useMemo(() => atEnd ? timeline : timeline.slice(0, selectedIndex + 1), [atEnd, selectedIndex, timeline]);
   const activeInspection = inspection?.scope === scope && inspection?.through === selectedKey ? inspection : null;
   const inspectedKey = activeInspection?.hover ?? activeInspection?.pinned;
   const inspectedIndex = inspectedKey ? bars.findIndex((bar) => chartBarKey(bar) === inspectedKey) : -1;
@@ -398,10 +398,11 @@ export function StockTechnicalPanel({
               {shownReadings.length > 0 && !hasSelectedIndicator && <p className={styles.warmup}>{periodText.warmup}</p>}
             </div>
             <StockTechnicalChart
-              bars={bars} index={cursorIndex} inspect={inspectBar} pin={pinBar} clearInspection={clearInspection}
+              bars={bars} interval={interval} index={cursorIndex} inspect={inspectBar} pin={pinBar} clearInspection={clearInspection}
               inspectLabel={periodText.inspect} hintId={`${id}-inspection`} layers={{ ...layers, volume: showVolume }} momentum={momentum}
               priceAxis={(value) => value >= 1000 ? compactFormatter.format(value) : formatPrice(value)}
               dateAxis={labelBarAxis}
+              volumeProfile={{ language: reportLanguage, formatPrice }}
               labels={{
                 price: `${stockCode} ${periodText.chart}`, volume: text.volume, squeeze: text.squeeze, tsi: text.tsi, rsi: text.rsi,
                 ema20: text.ema20, ema50: text.ema50, bollinger: text.bollinger, volumeAverage: periodText.volumeAverage,

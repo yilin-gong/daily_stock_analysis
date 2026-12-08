@@ -6,6 +6,7 @@
 import pandas as pd
 
 from src.services.screening.models import ScreeningConfig
+from src.services.screening.snapshot_signals import SIGNAL_RANK_COLUMNS, signal_numbers
 
 _FACTOR_COLUMNS = {
     "value": "factor_value_score",
@@ -17,6 +18,7 @@ _FACTOR_COLUMNS = {
     "size": "factor_size_score",
     "theme_heat": "factor_theme_heat_score",
     "topic_alignment": "factor_topic_alignment_score",
+    **{field: f"factor_{field}_score" for field in SIGNAL_RANK_COLUMNS},
 }
 _DEFAULT_SCORING_PROFILE = {
     "momentum_base": 60.0,
@@ -96,10 +98,13 @@ def compute_screen_scores(df: pd.DataFrame, config: ScreeningConfig) -> pd.DataF
     """
     result = df.copy()
     factors = _compute_factor_scores(result, config)
+    weights = normalized_factor_weights(config)
+    for key, lower_is_better in SIGNAL_RANK_COLUMNS.items():
+        if key in weights and key in result:
+            factors[key] = _rank_score(signal_numbers(result[key]), lower_is_better=lower_is_better, na_score=0)
     for name, series in factors.items():
         result[_FACTOR_COLUMNS[name]] = series.round(4)
 
-    weights = normalized_factor_weights(config)
     result["screen_score"] = 0.0
     for factor, weight in weights.items():
         if factor in factors:

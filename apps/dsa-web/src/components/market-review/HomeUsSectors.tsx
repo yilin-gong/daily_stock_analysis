@@ -115,7 +115,7 @@ function sectorMove(sector: UsMarketSector, asOfDate: string | null): number | n
     && typeof move === 'number' && Number.isFinite(move) ? move : null;
 }
 
-export function HomeUsSectors({ active }: { active: boolean }) {
+export function HomeUsSectors({ active, headingAs: Heading = 'h2' }: { active: boolean; headingAs?: 'h2' | 'h3' }) {
   const { language, t } = useUiLanguage();
   const text = TEXT[language];
   const headingId = useId();
@@ -125,6 +125,7 @@ export function HomeUsSectors({ active }: { active: boolean }) {
   const [retry, setRetry] = useState({ newsOnly: false });
   const [newsRetryAvailable, setNewsRetryAvailable] = useState(false);
   const [expanded, setExpanded] = useState(false);
+  const SectorHeading = Heading === 'h3' ? 'h4' : 'h3';
 
   useEffect(() => {
     if (!active) return;
@@ -213,7 +214,7 @@ export function HomeUsSectors({ active }: { active: boolean }) {
   return (
     <section className={styles.panel} aria-labelledby={headingId} data-testid="home-us-sectors" aria-busy={state.status === 'loading'}>
       <header className={styles.heading}>
-        <h2 id={headingId}>{text.title}</h2>
+        <Heading id={headingId}>{text.title}</Heading>
         {closeDate && <time dateTime={asOfDate ?? undefined}>{dateFormat.format(closeDate)} · {text.close}</time>}
       </header>
       {snapshot && <p id={coverageId} className={styles.coverage}>{text.coverage(available.length)}</p>}
@@ -295,7 +296,7 @@ export function HomeUsSectors({ active }: { active: boolean }) {
                 return (
                   <li key={sector.sectorId} className={styles.sector}>
                     <div className={styles.sectorHeading}>
-                      <h3>{name}</h3>
+                      <SectorHeading>{name}</SectorHeading>
                       <strong data-direction={move !== null && move !== 0 ? (move > 0 ? 'up' : 'down') : undefined}>
                         {move !== null ? percentages.format(move / 100) : text.missingPrice}
                       </strong>

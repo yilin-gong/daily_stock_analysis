@@ -1,0 +1,20 @@
+name: us_volume_breakout_20d
+display_name: 20 日放量突破
+description: 复权收盘价至少高出此前 20 个交易日最高价 0.01%，且成交量达到前 20 日均量的 1.5 倍，按突破幅度排序。
+version: "1.0"
+category: trend
+tags: [volume, breakout, short_term]
+analysis_skills: [volume_breakout]
+
+screening:
+  enabled: true
+  market_scope: [us]
+  hard_filters:
+    exclude_st: false
+    price_min: 5
+    amount_min: 10000000
+    breakout_prior_20d_pct_min: 0.01
+    prior_20d_volume_ratio_min: 1.5
+  factor_weights:
+    breakout_prior_20d_pct: 1.0
+  max_output: 20

@@ -91,6 +91,18 @@ describe('ScreeningRunScorecard', () => {
     expect(screen.getByRole('button', { name: '刷新成绩单' })).toBeVisible();
   });
 
+  it('labels a measured strategy factor change as a score for a comparable same-strategy run', async () => {
+    vi.mocked(screeningApi.getRunScorecard).mockResolvedValue({
+      ...fixture, strategy: 'us_near_52w_high',
+      comparison: { ...fixture.comparison, changes: [{ ...fixture.comparison.changes[1],
+        factorChanges: [{ key: 'distance_52w_high_pct', value: 91, previousValue: 82, change: 9 }],
+      }] },
+    });
+    render(<ScreeningRunScorecard runId="run-a" language="en" />);
+    fireEvent.click(await screen.findByText('View rank and factor changes'));
+    expect(screen.getByText(/52-week high proximity score 82.*91.*\+9/)).toBeVisible();
+  });
+
   it('aborts the old run read and never displays results that arrive after selection changes', async () => {
     let completeOld: ((data: Scorecard) => void) | undefined;
     const old = new Promise<Scorecard>((resolve) => { completeOld = resolve; });

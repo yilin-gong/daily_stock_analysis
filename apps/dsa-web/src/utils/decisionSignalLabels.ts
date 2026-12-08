@@ -1,6 +1,7 @@
 import type { MarketPhaseValue } from '../types/analysis';
 import type {
   DecisionSignalHorizon,
+  DecisionSignalItem,
   DecisionSignalMarket,
   DecisionSignalPlanQuality,
   DecisionSignalSourceType,
@@ -53,12 +54,20 @@ const SOURCE_TYPE_LABEL_KEYS: Record<DecisionSignalSourceType, UiTextKey> = {
   manual: 'decisionSignals.sourceType.manual',
 };
 
+const REVIEW_DIRECTION_LABEL_KEYS: Record<string, UiTextKey> = {
+  up: 'decisionSignals.expected.up',
+  down: 'decisionSignals.expected.down',
+  not_down: 'decisionSignals.expected.not_down',
+  not_up: 'decisionSignals.expected.not_up',
+  flat: 'decisionSignals.expected.flat',
+};
+
 function translatedKnownValue<Value extends string>(
   value: Value | null | undefined,
   keys: Record<Value, UiTextKey>,
   t: Translator,
 ): string {
-  if (!value) return '-';
+  if (!value || !Object.hasOwn(keys, value)) return '-';
   const key = keys[value];
   return key ? t(key) || '-' : '-';
 }
@@ -96,4 +105,27 @@ export function getDecisionSignalSourceTypeLabel(
   t: Translator,
 ): string {
   return translatedKnownValue(sourceType, SOURCE_TYPE_LABEL_KEYS, t);
+}
+
+export function getDecisionSignalForecastSource(
+  signal: Pick<DecisionSignalItem, 'sourceType' | 'sourceAgent' | 'metadata'>,
+  t: Translator,
+): string {
+  const { sourceType, sourceAgent, metadata } = signal;
+  const origin = metadata && typeof metadata === 'object' && 'decision_action_source' in metadata
+    ? metadata.decision_action_source : null;
+  const reportAi = origin === 'model_action' || origin === 'model_advice' || origin === 'position_advice';
+  const label = sourceType === 'analysis' ? t(reportAi ? 'decisionSignals.aiReportAdvice' : 'decisionSignals.archiveReportAdvice')
+    : getDecisionSignalSourceTypeLabel(sourceType, t);
+  const agent = sourceAgent?.trim();
+  return agent ? `${label} · ${agent}` : label;
+}
+
+export function getDecisionSignalRecordedHorizon(horizon: DecisionSignalHorizon | null | undefined, t: Translator): string {
+  const label = getDecisionSignalHorizonLabel(horizon, t);
+  return label === '-' ? t('decisionSignals.horizonUnknown') : label;
+}
+
+export function getDecisionSignalReviewDirection(direction: string | null | undefined, t: Translator): string {
+  return translatedKnownValue(direction, REVIEW_DIRECTION_LABEL_KEYS, t);
 }

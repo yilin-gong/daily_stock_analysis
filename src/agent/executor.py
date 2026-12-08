@@ -18,7 +18,7 @@ import json
 import logging
 import uuid
 from dataclasses import dataclass, field
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Literal, Optional
 
 from src.config import get_config
 from src.agent.chat_context import build_agent_chat_context_bundle, build_visible_chat_history
@@ -66,6 +66,7 @@ class AgentResult:
     decision_action_source: Optional[str] = None
     decision_initial_action: Optional[str] = None
     decision_position_advice_sources: Optional[Dict[str, str]] = None
+    trend_prediction_source: Optional[Literal["model", "technical", "unavailable"]] = None
 
 
 # ============================================================

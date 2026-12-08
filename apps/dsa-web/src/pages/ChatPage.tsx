@@ -1,6 +1,6 @@
-import React, { useState, useRef, useEffect, useCallback } from 'react';
+import React, { useState, useRef, useEffect, useCallback, useMemo } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
-import Markdown from 'react-markdown';
+import Markdown, { type Components as MarkdownComponents } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { ChevronDown, SlidersHorizontal, X } from 'lucide-react';
 import { cn } from '../utils/cn';
@@ -134,6 +134,13 @@ const ChatPage: React.FC = () => {
   useModalFocus(sidebarOpen, historyDialogRef, () => setSidebarOpen(false), historyCloseRef);
 
   const text = getReportText(language);
+  const markdownComponents = useMemo<MarkdownComponents>(() => ({
+    table: ({ children }) => (
+      <div role="region" aria-label={t('chat.answerTable')} tabIndex={0} className="overflow-x-auto rounded focus-visible:outline-2 focus-visible:outline-primary">
+        <table>{children}</table>
+      </div>
+    ),
+  }), [t]);
 
   useEffect(() => {
     if (!sidebarOpen) return;
@@ -1214,6 +1221,7 @@ const ChatPage: React.FC = () => {
                   className={`flex gap-4 ${msg.role === 'user' ? 'flex-row-reverse' : ''}`}
                 >
                   <div
+                    aria-hidden="true"
                     className={cn(
                       'flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-[10px] font-bold shadow-sm transition-all',
                       msg.role === 'user' ? 'chat-avatar-user' : 'chat-avatar-ai'
@@ -1227,6 +1235,7 @@ const ChatPage: React.FC = () => {
                       msg.role === 'user' ? 'chat-bubble-user' : 'chat-bubble-ai'
                     )}
                   >
+                    <span className="sr-only">{t(msg.role === 'user' ? 'chat.messageByYou' : 'chat.messageByAssistant')}</span>
                     {msg.role === 'assistant' && (skillLabel || msg.backend) && (
                       <div className="mb-2 flex flex-wrap gap-2">
                         {skillLabel ? <Badge variant="info" className="chat-skill-badge shadow-none" aria-label={`技能 ${skillLabel}`}>
@@ -1276,12 +1285,17 @@ const ChatPage: React.FC = () => {
                       msg.thinkingSteps &&
                       renderThinkingDetails(msg.thinkingSteps)}
                     {msg.role === 'assistant' ? (
-                      <div className="relative">
-                        <div className="chat-message-actions">
+                      <div>
+                        <div className="chat-prose [overflow-wrap:anywhere]">
+                          <Markdown remarkPlugins={[remarkGfm]} components={markdownComponents}>
+                            {msg.content}
+                          </Markdown>
+                        </div>
+                        <div className="mt-2 flex flex-wrap justify-end gap-2">
                           <button
                             type="button"
                             onClick={() => copyMessageToClipboard(msg.id, msg.content)}
-                            className="chat-copy-btn"
+                            className="chat-copy-btn min-h-11 min-w-11 justify-center focus-visible:ring-2 focus-visible:ring-primary"
                             aria-label={copiedMessages.has(msg.id) ? text.copied : text.copy}
                           >
                             {copiedMessages.has(msg.id) ? text.copied : text.copy}
@@ -1289,16 +1303,11 @@ const ChatPage: React.FC = () => {
                           <button
                             type="button"
                             onClick={() => downloadMessageAsMarkdown(msg)}
-                            className="chat-copy-btn"
+                            className="chat-copy-btn min-h-11 min-w-11 justify-center focus-visible:ring-2 focus-visible:ring-primary"
                             aria-label={t('chat.exportMessageLabel')}
                           >
                             {t('chat.exportMessage')}
                           </button>
-                        </div>
-                        <div className="chat-prose pr-20 sm:pr-24">
-                          <Markdown remarkPlugins={[remarkGfm]}>
-                            {msg.content}
-                          </Markdown>
                         </div>
                       </div>
                     ) : (

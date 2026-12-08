@@ -8,6 +8,7 @@ interface DashboardPanelHeaderProps {
   leading?: React.ReactNode;
   className?: string;
   headingClassName?: string;
+  headingAs?: 'h2' | 'h3';
   titleClassName?: string;
   accentEyebrow?: boolean;
 }
@@ -19,6 +20,7 @@ export const DashboardPanelHeader: React.FC<DashboardPanelHeaderProps> = ({
   leading,
   className = '',
   headingClassName = '',
+  headingAs: Heading = 'h3',
   titleClassName = '',
   accentEyebrow = false,
 }) => {
@@ -36,7 +38,7 @@ export const DashboardPanelHeader: React.FC<DashboardPanelHeaderProps> = ({
               {eyebrow}
             </span>
           ) : null}
-          {title ? <h3 className={cn('text-base font-semibold text-foreground', titleClassName)}>{title}</h3> : null}
+          {title ? <Heading className={cn('text-base font-semibold text-foreground', titleClassName)}>{title}</Heading> : null}
         </div>
       ) : null}
       {actions ? <div className="flex shrink-0 items-center gap-2">{actions}</div> : null}

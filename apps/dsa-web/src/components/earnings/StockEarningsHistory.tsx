@@ -761,7 +761,8 @@ export function StockEarningsHistoryReportButton({ scope, stockName, language }:
   const [open, setOpen] = useState(false);
   const copy = STOCK_EARNINGS_TEXT[language ?? uiLanguage];
   return <>
-    <Button type="button" variant="ghost" size="sm" aria-haspopup="dialog" className="min-h-11 gap-1.5 px-2" onClick={() => setOpen(true)}>
+    <Button type="button" variant="ghost" size="sm" aria-haspopup="dialog" aria-expanded={open} className="min-h-11 gap-1.5 px-2"
+      onClick={(event) => { event.currentTarget.focus({ preventScroll: true }); setOpen(true); }}>
       <FileChartColumn className="size-4" aria-hidden="true" />{copy.title}
     </Button>
     {open ? <StockEarningsHistoryDrawer scope={scope} stockName={stockName} language={language} onClose={() => setOpen(false)} /> : null}

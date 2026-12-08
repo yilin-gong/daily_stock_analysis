@@ -61,7 +61,9 @@ from src.services.stock_move_report import (
     build_report_move,
     daily_move_observations,
     format_report_move,
+    has_report_move_news,
     report_move_comparisons,
+    report_move_news_window,
 )
 from src.services.us_tradytics_report_context import tradytics_report_context
 from src.market_phase_summary import MARKET_PHASE_SUMMARY_KEY, render_market_phase_summary
@@ -778,9 +780,16 @@ class StockAnalysisPipeline:
             news_result_count: Optional[int] = None
             self._emit_progress(46, f"{stock_name}：正在检索新闻与舆情")
             search_available = bool(self.search_service is not None and self.search_service.is_available)
+            stock_move_context = {
+                **move_daily_context, "realtime_quote_raw": self._safe_to_dict(realtime_quote),
+                "market_phase_context": market_phase_context_dict, "report_language": report_language,
+            }
+            news_window = None if is_index else report_move_news_window(
+                code=code, name=stock_name, phase=market_phase_summary, context=stock_move_context,
+            )
             intel_results, persisted_intelligence_context, news_sources = self._search_legacy_report_news(
                 code=code, stock_name=stock_name, market=market or "cn", is_index=is_index,
-                search_available=search_available,
+                search_available=search_available, news_window=news_window,
             )
             if intel_results is not None:
                 # 检索已发起：此后即使一条都没拿到，也是「执行了但零命中」而非
@@ -907,10 +916,6 @@ class StockAnalysisPipeline:
                 code=code,
                 query_id=query_id,
             )
-            stock_move_context = {
-                **move_daily_context, "realtime_quote_raw": self._safe_to_dict(realtime_quote),
-                "market_phase_context": market_phase_context_dict, "report_language": report_language,
-            }
             stock_move = None if is_index else build_report_move(
                 code=code, name=stock_name, phase=market_phase_summary, context=stock_move_context,
                 news_content=persisted_intelligence_context, search_responses=intel_results,
@@ -1705,10 +1710,18 @@ class StockAnalysisPipeline:
                 except Exception as e:
                     logger.warning(f"[{code}] Agent mode: social sentiment fetch failed: {e}")
 
+            stock_move_context = {
+                **(move_daily_context or {}), "realtime_quote_raw": self._safe_to_dict(realtime_quote),
+                "market_phase_context": market_phase_context, "report_language": report_language,
+            }
+            news_window = None if is_index else report_move_news_window(
+                code=code, name=stock_name, phase=market_phase_summary, context=stock_move_context,
+            )
             persisted_intelligence_context, news_sources = self._load_report_intelligence_context(
                 code=code,
                 stock_name=stock_name,
                 market=("cn" if is_index else get_market_for_stock(normalize_stock_code(code)) or "cn"),
+                news_window=news_window,
             )
             analysis_news_context = report_news_context_for_analysis(persisted_intelligence_context)
             if analysis_news_context:
@@ -1755,10 +1768,6 @@ class StockAnalysisPipeline:
                 code=code,
                 query_id=query_id,
             )
-            stock_move_context = {
-                **(move_daily_context or {}), "realtime_quote_raw": self._safe_to_dict(realtime_quote),
-                "market_phase_context": market_phase_context, "report_language": report_language,
-            }
             stock_move = None if is_index else build_report_move(
                 code=code, name=stock_name, phase=market_phase_summary, context=stock_move_context,
                 news_content=persisted_intelligence_context,
@@ -2333,6 +2342,7 @@ class StockAnalysisPipeline:
             name=stock_name,
             sentiment_score=50,
             trend_prediction=get_unknown_text(report_language),
+            trend_prediction_source="unavailable",
             operation_advice=localize_operation_advice("观望", report_language),
             confidence_level=localize_confidence_level("medium", report_language),
             report_language=report_language,
@@ -2380,9 +2390,14 @@ class StockAnalysisPipeline:
                 )
                 if trend_label:
                     result.trend_prediction = trend_label
+                    result.trend_prediction_source = "technical"
                     self._mark_trend_fallback_source(result)
             else:
                 result.trend_prediction = str(raw_trend)
+                trend_source = getattr(agent_result, "trend_prediction_source", None)
+                # Direct executors may return the original dashboard without a provenance field.
+                result.trend_prediction_source = trend_source if trend_source in ("model", "technical", "unavailable") else "model"
+                result.trend_prediction_observed = trend_source == "model"
 
             raw_advice = self._agent_dashboard_value(
                 dash,
@@ -2860,6 +2875,7 @@ class StockAnalysisPipeline:
         trend_label = StockAnalysisPipeline._trend_label_fallback(trend_result, report_language)
         if trend_label:
             result.trend_prediction = trend_label
+            result.trend_prediction_source = "technical"
 
         buy_signal = getattr(trend_result, "buy_signal", None)
         signal_label = StockAnalysisPipeline._trend_signal_fallback(
@@ -3418,6 +3434,7 @@ class StockAnalysisPipeline:
 
     def _search_legacy_report_news(
         self, *, code: str, stock_name: str, market: str, is_index: bool, search_available: bool,
+        news_window: Optional[Tuple[datetime, datetime]] = None,
     ) -> Tuple[Optional[Dict[str, SearchResponse]], Optional[str], List[str]]:
         """Gather sources before the legacy report's shared formatting and persistence."""
         intel_results = None
@@ -3437,19 +3454,30 @@ class StockAnalysisPipeline:
             if name in {"latest_news", "announcements", "risk_check"} and response.success
             for item in response.results
         )
+        if news_window is not None:
+            has_ticker_news = has_report_move_news(
+                None, code=code, name=stock_name, window=news_window, search_responses=intel_results,
+            )
         context, sources = self._load_report_intelligence_context(
             code=code, stock_name=stock_name, market=market, has_ticker_news=has_ticker_news,
+            **({"news_window": news_window} if news_window is not None else {}),
         )
         return intel_results, context, sources
 
     def _load_report_intelligence_context(
         self, *, code: str, stock_name: str, market: str, has_ticker_news: bool = False,
+        news_window: Optional[Tuple[datetime, datetime]] = None,
     ) -> Tuple[Optional[str], List[str]]:
         """Use Finnhub only when existing sources have no linked company news."""
         symbol_links: set[str] = set()
         saved_context = self._load_persisted_intelligence_context(
             code=code, stock_name=stock_name, market=market, symbol_links=symbol_links,
         )
+        if news_window is not None:
+            has_ticker_news = has_ticker_news or has_report_move_news(
+                saved_context, code=code, name=stock_name, window=news_window,
+            )
+            symbol_links.clear()
         finnhub_context = None
         if market == "us" and not (has_ticker_news or symbol_links):
             finnhub_context = get_finnhub_company_news_context(self.config, code=code, market=market)

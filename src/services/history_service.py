@@ -13,7 +13,7 @@ from __future__ import annotations
 import json
 import logging
 import re
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from typing import Optional, Dict, Any, List, Tuple, TYPE_CHECKING
 
 from src.config import get_config, resolve_news_window_days
@@ -41,6 +41,7 @@ from src.report_language import (
     strategy_invalid_opinion_count,
 )
 from src.storage import DatabaseManager
+from src.services.market_review_history import summarize_market_review_archive
 from src.services.report_news_evidence import merge_report_news, report_news_published_at
 from src.services.stock_move_report import format_report_move, historical_report_move
 from src.services.run_diagnostics import build_run_diagnostic_summary
@@ -108,6 +109,16 @@ class HistoryService:
         if value is None:
             return None
         return value.astimezone().isoformat()
+
+    def load_report_review_continuity(self, report: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        """Augment the report with information that was already archived at its save time."""
+        from src.services.report_review_continuity import build_report_review_continuity
+
+        try:
+            return build_report_review_continuity(report, db_manager=self.db, context_snapshot=report.get("context_snapshot"))
+        except Exception as exc:
+            logger.info("Could not load report continuity for record %s (%s)", report.get("id"), type(exc).__name__)
+            return None
 
     @staticmethod
     def _history_code_filter_candidates(
@@ -431,18 +442,18 @@ class HistoryService:
 
     def _record_to_list_item_dict(self, record) -> Dict[str, Any]:
         raw_result = parse_json_field(getattr(record, "raw_result", None))
+        context = getattr(record, "context_snapshot", None)
         model_used = raw_result.get("model_used") if isinstance(raw_result, dict) else None
         display_code = self._display_stock_code(record.code)
-        market_fields = self._extract_history_market_fields(
-            getattr(record, "context_snapshot", None)
-        )
+        is_review = record.report_type == "market_review"
+        market_fields = {} if is_review else self._extract_history_market_fields(context)
         market_phase_summary = self._display_market_phase_summary(
             record.code,
-            getattr(record, "context_snapshot", None),
+            context,
         )
         action_fields = self._decision_action_fields_for_record(record, raw_result)
         analysis_summary = record.analysis_summary
-        if getattr(record, "report_type", None) == "market_review":
+        if is_review:
             market_review_content = self._extract_market_review_content(record, raw_result)
             analysis_summary = self._market_review_summary(
                 record.analysis_summary,
@@ -455,13 +466,12 @@ class HistoryService:
             "stock_code": display_code,
             "stock_name": record.name,
             "report_type": record.report_type,
-            "region": self._extract_market_review_region(
-                getattr(record, "context_snapshot", None)
-            ),
-            "trend_prediction": record.trend_prediction,
+            "region": self._extract_market_review_region(context),
+            "market_review": summarize_market_review_archive(parse_json_field(context)) if is_review else None,
+            "trend_prediction": None if is_review else record.trend_prediction,
             "analysis_summary": analysis_summary,
-            "sentiment_score": record.sentiment_score,
-            "operation_advice": record.operation_advice,
+            "sentiment_score": None if is_review else record.sentiment_score,
+            "operation_advice": None if is_review else record.operation_advice,
             "action": action_fields["action"],
             "action_label": action_fields["action_label"],
             "model_used": normalize_model_used(model_used),
@@ -550,16 +560,7 @@ class HistoryService:
         Returns:
             List of news intel dicts
         """
-        try:
-            record = self._resolve_record(record_id)
-            if not record:
-                logger.warning(f"resolve_and_get_news: record not found for {record_id}")
-                return []
-            original = self.get_news_intel(query_id=record.query_id, limit=limit)
-            return merge_report_news(record, original, limit)
-        except Exception as e:
-            logger.error(f"resolve_and_get_news failed for {record_id}: {e}", exc_info=True)
-            return []
+        return self._news_for_report(self._resolve_record(record_id), limit)
 
     def resolve_and_get_diagnostics(self, record_id: str) -> Optional[Dict[str, Any]]:
         """
@@ -778,6 +779,7 @@ class HistoryService:
         action_fields = self._decision_action_fields_for_record(record, raw_result)
         display_code = self._display_stock_code(record.code)
         market_phase_summary = self._display_market_phase_summary(record.code, context_snapshot)
+        trend_source = raw_result.get("trend_prediction_source") if isinstance(raw_result, dict) else None
         return {
             "id": record.id,
             "query_id": record.query_id,
@@ -794,6 +796,7 @@ class HistoryService:
             "action": action_fields["action"],
             "action_label": action_fields["action_label"],
             "trend_prediction": record.trend_prediction,
+            "trend_prediction_source": trend_source if trend_source in ("model", "technical", "rule", "unavailable") else None,
             "sentiment_score": record.sentiment_score,
             "sentiment_label": self._get_sentiment_label(record.sentiment_score or 50),
             "ideal_buy": sniper_points.get("ideal_buy"),
@@ -837,123 +840,119 @@ class HistoryService:
         """
         return self.db.delete_analysis_history_records(record_ids)
 
-    def get_news_intel(self, query_id: str, limit: int = 20) -> List[Dict[str, str]]:
-        """
-        Get news intelligence associated with a specified query_id.
+    @staticmethod
+    def _news_local_time(value: Any) -> Optional[datetime]:
+        if not isinstance(value, datetime):
+            return None
+        return value.astimezone().replace(tzinfo=None) if value.utcoffset() is not None else value
 
-        Args:
-            query_id: Unique analysis identifier
-            limit: Result limit
+    @staticmethod
+    def _news_publication_ceiling(report_time: datetime) -> datetime:
+        # Legacy SQLite publication times may have lost their UTC offset at
+        # storage. Be conservative under both local and UTC wall-clock readings.
+        utc_wall = report_time.astimezone(timezone.utc).replace(tzinfo=None)
+        return min(report_time, utc_wall)
 
-        Returns:
-            List of news intelligence (containing title, snippet, and url)
-        """
-        try:
-            records = self.db.get_news_intel_by_query_id(query_id=query_id, limit=limit)
+    def _news_code_candidates(self, record: Any) -> Tuple[str, ...]:
+        raw_code = str(getattr(record, "code", "") or "").strip()
+        if not raw_code:
+            return ()
+        if getattr(record, "report_type", None) == "market_review":
+            return tuple(dict.fromkeys((raw_code, raw_code.upper())))
 
-            if not records:
-                records = self._fallback_news_by_analysis_context(query_id=query_id, limit=limit)
+        snapshot = parse_json_field(getattr(record, "context_snapshot", None))
+        phase = snapshot.get("market_phase_summary") if isinstance(snapshot, dict) else None
+        market = phase.get("market") if isinstance(phase, dict) else None
+        from data_provider.base import normalize_stock_code
 
-            items: List[Dict[str, str]] = []
-            for record in records:
-                snippet = (record.snippet or "").strip()
-                if len(snippet) > 200:
-                    snippet = f"{snippet[:197]}..."
-                items.append({
-                    "title": record.title,
-                    "snippet": snippet,
-                    "url": record.url,
-                    "publisher": (getattr(record, "source", None) or "").strip(),
-                    "published_at": report_news_published_at(getattr(record, "published_date", None)),
-                    "source_channel": (getattr(record, "provider", None) or "").strip(),
-                })
+        normalized = normalize_stock_code(raw_code).upper()
+        is_us = market in (None, "us") and re.fullmatch(r"[A-Z]{1,5}(?:\.[A-Z])?", normalized)
+        candidates = self._history_code_filter_candidates(normalized if is_us else raw_code, market_hint=market)
+        if not candidates and market:
+            return ()
+        if is_us:
+            dashed = normalized.replace(".", "-")
+            candidates.extend((normalized, dashed, f"{normalized}.US", f"{dashed}.US"))
+        return tuple(dict.fromkeys((raw_code, *candidates)))
 
-            return items
-
-        except Exception as e:
-            logger.error(f"查询新闻情报失败: {e}", exc_info=True)
+    def get_news_intel(self, query_id: Optional[str], limit: int = 20, *, record: Any = None) -> List[Dict[str, str]]:
+        """Read linked news, scoped to a particular report for archive callers."""
+        if limit < 1:
             return []
+        codes = self._news_code_candidates(record) if record is not None else None
+        report_time = self._news_local_time(getattr(record, "created_at", None))
+        records = []
+        if query_id and (codes or record is None):
+            records = self.db.get_news_intel_by_query_id(
+                query_id=query_id, limit=limit, codes=codes, fetched_through=report_time,
+                published_through=self._news_publication_ceiling(report_time) if report_time is not None else None,
+            )
+        if not records and (record is not None or query_id):
+            records = self._fallback_news_by_analysis_context(query_id, limit, record=record, codes=codes)
+
+        items = []
+        for source in records:
+            snippet = (source.snippet or "").strip()
+            if len(snippet) > 200:
+                snippet = f"{snippet[:197]}..."
+            items.append({
+                "title": source.title,
+                "snippet": snippet,
+                "url": source.url,
+                "publisher": (getattr(source, "source", None) or "").strip(),
+                "published_at": report_news_published_at(getattr(source, "published_date", None)),
+                "source_channel": (getattr(source, "provider", None) or "").strip(),
+            })
+        return items
+
+    def _news_for_report(self, record: Any, limit: int) -> List[Dict[str, str]]:
+        if record is None:
+            return []
+        try:
+            linked = self.get_news_intel(query_id=getattr(record, "query_id", None), limit=limit, record=record)
+        except Exception:
+            saved = merge_report_news(record, [], limit)
+            if saved:
+                logger.warning("Linked news unavailable; using the report's saved evidence", exc_info=True)
+                return saved
+            raise
+        return merge_report_news(record, linked, limit)
 
     def get_news_intel_by_record_id(self, record_id: int, limit: int = 20) -> List[Dict[str, str]]:
-        """
-        Get associated news intelligence based on analysis history record ID.
+        """Read news for this exact archive record, even when a batch shares the query ID."""
+        return self._news_for_report(self.db.get_analysis_history_by_id(record_id), limit)
 
-        Parses record_id to query_id, then calls get_news_intel.
-
-        Args:
-            record_id: Analysis history primary key ID
-            limit: Result limit
-
-        Returns:
-            List of news intelligence (containing title, snippet, and url)
-        """
-        try:
-            # Look up the corresponding AnalysisHistory record by record_id
-            record = self.db.get_analysis_history_by_id(record_id)
-            if not record:
-                logger.warning(f"No analysis record found for record_id={record_id}")
-                return []
-
-            # Get query_id from record, then call original method
-            original = self.get_news_intel(query_id=record.query_id, limit=limit)
-            return merge_report_news(record, original, limit)
-
-        except Exception as e:
-            logger.error(f"根据 record_id 查询新闻情报失败: {e}", exc_info=True)
+    def _fallback_news_by_analysis_context(
+        self, query_id: Optional[str], limit: int, *, record: Any = None, codes: Optional[Tuple[str, ...]] = None,
+    ) -> List[Any]:
+        """Use same-security news captured before a legacy report was archived."""
+        if record is None:
+            rows = self.db.get_analysis_history(query_id=query_id, limit=1) if query_id else []
+            record = rows[0] if rows else None
+        report_time = self._news_local_time(getattr(record, "created_at", None))
+        codes = self._news_code_candidates(record) if codes is None else codes
+        if report_time is None or not codes:
             return []
-
-    def _fallback_news_by_analysis_context(self, query_id: str, limit: int) -> List[Any]:
-        """
-        Fallback by analysis context when direct query_id lookup returns no news.
-
-        Typical scenarios:
-        - URL-level dedup keeps one canonical news row across repeated analyses.
-        - Legacy records may have different historical query_id strategies.
-        """
-        records = self.db.get_analysis_history(query_id=query_id, limit=1)
-        if not records:
-            return []
-
-        analysis = records[0]
-        if not analysis.code or not analysis.created_at:
-            return []
-
-        # Narrow down to same-stock recent news, then filter by analysis time window.
-        days = max(1, (datetime.now() - analysis.created_at).days + 1)
-        candidates = self.db.get_recent_news(code=analysis.code, days=days, limit=max(limit * 5, 50))
-
-        start_time = analysis.created_at - timedelta(hours=6)
-        end_time = analysis.created_at + timedelta(hours=6)
-        matched = [
-            item for item in candidates
-            if item.fetched_at and start_time <= item.fetched_at <= end_time
-        ]
-
-        # 历史兜底链路也做发布时间硬过滤，避免旧库脏数据重新冒出。
         cfg = get_config()
         window_days = resolve_news_window_days(
             news_max_age_days=getattr(cfg, "news_max_age_days", 3),
             news_strategy_profile=getattr(cfg, "news_strategy_profile", "short"),
         )
-        # Anchor to analysis date instead of "today" to preserve historical context.
-        anchor_date = analysis.created_at.date()
-        latest_allowed = anchor_date + timedelta(days=1)
-        earliest_allowed = anchor_date - timedelta(days=max(0, window_days - 1))
-
-        filtered = []
-        for item in matched:
-            if not item.published_date:
-                continue
-            if isinstance(item.published_date, datetime):
-                published = item.published_date.date()
-            elif isinstance(item.published_date, date):
-                published = item.published_date
-            else:
-                continue
-            if earliest_allowed <= published <= latest_allowed:
-                filtered.append(item)
-
-        return filtered[:limit]
+        start_time = report_time - timedelta(hours=6)
+        publication_ceiling = self._news_publication_ceiling(report_time)
+        publication_start = publication_ceiling.replace(hour=0, minute=0, second=0, microsecond=0) - timedelta(days=window_days - 1)
+        candidates = self.db.get_recent_news(
+            code=record.code, codes=codes, limit=limit, fetched_from=start_time, fetched_through=report_time,
+            published_from=publication_start, published_through=publication_ceiling,
+        )
+        eligible = []
+        for item in candidates:
+            fetched = self._news_local_time(getattr(item, "fetched_at", None))
+            published = self._news_local_time(getattr(item, "published_date", None))
+            if (fetched is not None and published is not None
+                    and start_time <= fetched <= report_time and publication_start <= published <= publication_ceiling):
+                eligible.append(item)
+        return eligible[:limit]
     
     def _get_sentiment_label(self, score: int) -> str:
         """

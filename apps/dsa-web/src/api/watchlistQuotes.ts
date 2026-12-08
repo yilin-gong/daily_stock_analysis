@@ -31,7 +31,11 @@ export interface WatchlistQuotesSnapshot {
   updatedAt: string | null;
   sessionDate?: string | null;
   nextExtendedRefreshAt?: string | null;
+  nextScheduledExtendedRefreshAt?: string | null;
   extendedMarketPhase?: 'premarket' | 'postmarket' | null;
+  nextMarketPhaseAt?: string | null;
+  regularSessionOpenAt?: string | null;
+  regularSessionCloseAt?: string | null;
   nextRefreshAt: string | null;
   autoQuotesEnabled?: boolean;
   hourlyAnalysisEnabled?: boolean;

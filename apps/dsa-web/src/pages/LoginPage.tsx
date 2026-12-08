@@ -1,7 +1,7 @@
 import type React from 'react';
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { motion, useMotionValue, useReducedMotion, useTransform, useSpring } from "motion/react";
-import { Lock, Loader2, Cpu, TrendingUp, Network, ShieldCheck } from "lucide-react";
+import { Lock, Loader2, Cpu, TrendingUp, ShieldCheck } from "lucide-react";
 import { Button, Input, ParticleBackground } from '../components/common';
 import { UiLanguageToggle } from '../components/i18n/UiLanguageToggle';
 import { useNavigate, useSearchParams } from 'react-router-dom';
@@ -27,10 +27,21 @@ const LoginPage: React.FC = () => {
 
   const [password, setPassword] = useState('');
   const [passwordConfirm, setPasswordConfirm] = useState('');
+  const [confirmMismatch, setConfirmMismatch] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [error, setError] = useState<string | ParsedApiError | null>(null);
+  const confirmationField = useRef<HTMLInputElement>(null);
+  const errorSummary = useRef<HTMLDivElement>(null);
 
   const isFirstTime = setupState === 'no_password' || !passwordSet;
+
+  useEffect(() => {
+    if (confirmMismatch) confirmationField.current?.focus();
+  }, [confirmMismatch]);
+
+  useEffect(() => {
+    if (error) errorSummary.current?.focus();
+  }, [error]);
 
   // 3D Tilt effect values
   const mouseX = useMotionValue(0);
@@ -58,11 +69,13 @@ const LoginPage: React.FC = () => {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isSubmitting) return;
     setError(null);
     if (isFirstTime && password !== passwordConfirm) {
-      setError(t('login.passwordMismatch'));
+      setConfirmMismatch(true);
       return;
     }
+    setConfirmMismatch(false);
     setIsSubmitting(true);
     try {
       const result = await login(password, isFirstTime ? passwordConfirm : undefined);
@@ -77,7 +90,7 @@ const LoginPage: React.FC = () => {
   };
 
   return (
-    <div className="relative flex min-h-screen flex-col justify-center overflow-hidden bg-[var(--login-bg-main)] py-12 font-sans selection:bg-[var(--login-accent-soft)] sm:px-6 lg:px-8 [perspective:1500px]">
+    <main className="relative flex min-h-screen flex-col justify-center overflow-hidden bg-[var(--login-bg-main)] px-3 py-12 font-sans selection:bg-[var(--login-accent-soft)] sm:px-6 lg:px-8 [perspective:1500px]">
       {/* Dynamic Background */}
       <ParticleBackground />
 
@@ -119,6 +132,7 @@ const LoginPage: React.FC = () => {
               rotate: useTransform(smoothX, [-0.5, 0.5], [-0.5, 0.5]),
             }}
             className="pointer-events-none absolute -top-[20vh] -z-10 opacity-80"
+            aria-hidden="true"
           >
             <div className="relative flex h-[120vh] w-[120vh] items-center justify-center rounded-full border border-[var(--login-accent-soft)] bg-gradient-to-br from-[var(--login-accent-soft)] to-[hsl(214_100%_20%_/_0.18)] shadow-[inset_0_0_200px_var(--login-accent-glow)] blur-[4px]">
               <Cpu className="h-[70vh] w-[70vh] text-[hsl(200_80%_22%_/_0.4)] brightness-50" />
@@ -127,24 +141,11 @@ const LoginPage: React.FC = () => {
           </motion.div>
 
           <div className="mt-8 flex flex-col items-center">
-            <h2 className="text-4xl font-extrabold tracking-tighter text-[var(--login-text-primary)] sm:text-6xl">
+            <p className="text-4xl font-extrabold tracking-tighter text-[var(--login-text-primary)] sm:text-6xl">
               <span className="bg-gradient-to-r from-[var(--login-text-primary)] via-[var(--login-text-primary)] to-[var(--login-text-secondary)] bg-clip-text text-transparent">DAILY </span>
               <span className="bg-gradient-to-r from-[var(--login-brand-start)] to-[var(--login-brand-end)] bg-clip-text text-transparent drop-shadow-[0_0_20px_var(--login-accent-glow)]">STOCK</span>
-            </h2>
-            <h3 className="mt-1 text-xl font-bold uppercase tracking-[0.5em] text-[var(--login-text-muted)]">
-              Analysis Engine
-            </h3>
+            </p>
           </div>
-
-          <motion.div 
-            initial={reduceMotion ? false : { opacity: 0 }}
-            animate={{ opacity: 1 }}
-            transition={{ delay: 0.3 }}
-            className="mt-6 flex items-center gap-2 rounded-full border border-[var(--login-accent-border)] bg-[var(--login-accent-soft)] px-3 py-1 text-[10px] font-medium text-[var(--login-accent-text)] backdrop-blur-sm"
-          >
-            <Network className="h-3 w-3" />
-            <span>V3.X QUANTITATIVE SYSTEM</span>
-          </motion.div>
         </motion.div>
 
         <motion.div
@@ -156,7 +157,7 @@ const LoginPage: React.FC = () => {
           {/* Card Border Glow */}
           <div className="pointer-events-none absolute -inset-0.5 rounded-3xl bg-gradient-to-b from-[var(--login-accent-glow)] to-[hsl(214_100%_56%_/_0.18)] opacity-50 blur-sm transition duration-1000 group-hover:opacity-100 group-hover:duration-200" />
 
-          <div className="pointer-events-auto relative flex flex-col overflow-hidden rounded-3xl border border-[var(--login-border-card)] bg-[var(--login-bg-card)]/80 p-8 shadow-2xl backdrop-blur-xl">
+          <div className="pointer-events-auto relative flex flex-col overflow-hidden rounded-3xl border border-[var(--login-border-card)] bg-[var(--login-bg-card)]/80 p-5 shadow-2xl backdrop-blur-xl sm:p-8">
             {/* Inner corner glow */}
             <div className="absolute -right-20 -top-20 h-40 w-40 rounded-full bg-[var(--login-accent-soft)] blur-[50px]" />
             <div className="absolute -bottom-20 -left-20 h-40 w-40 rounded-full bg-blue-600/10 blur-[50px]" />
@@ -165,12 +166,12 @@ const LoginPage: React.FC = () => {
               <h1 className="flex items-center gap-2 text-2xl font-bold tracking-tight text-[var(--login-text-primary)]">
                 {isFirstTime ? (
                   <>
-                    <ShieldCheck className="h-6 w-6 text-emerald-400" />
+                    <ShieldCheck className="h-6 w-6 text-emerald-400" aria-hidden="true" />
                     <span>{t('login.setupTitle')}</span>
                   </>
                 ) : (
                   <>
-                    <Lock className="h-5 w-5 text-[var(--login-accent-text)]" />
+                    <Lock className="h-5 w-5 text-[var(--login-accent-text)]" aria-hidden="true" />
                     <span>{t('login.adminLogin')}</span>
                   </>
                 )}
@@ -182,7 +183,17 @@ const LoginPage: React.FC = () => {
               </p>
             </div>
 
-            <form onSubmit={handleSubmit} className="space-y-6">
+            <form onSubmit={handleSubmit} className="space-y-6" aria-busy={isSubmitting}>
+              {error && (
+                <div ref={errorSummary} tabIndex={-1} className="rounded-xl focus-visible:outline-2 focus-visible:outline-[var(--login-accent-text)]">
+                  <SettingsAlert
+                    title={isFirstTime ? t('login.setupFailed') : t('login.validationFailed')}
+                    message={isParsedApiError(error) ? error.message : error}
+                    variant="error"
+                    className="!border-[var(--login-error-border)] !bg-[var(--login-error-bg)] !text-[var(--login-error-text)]"
+                  />
+                </div>
+              )}
               <div className="space-y-4">
                 <Input
                   id="password"
@@ -193,8 +204,9 @@ const LoginPage: React.FC = () => {
                   label={isFirstTime ? t('login.adminPassword') : t('login.loginPassword')}
                   placeholder={isFirstTime ? t('login.setupPasswordPlaceholder') : t('login.loginPasswordPlaceholder')}
                   value={password}
-                  onChange={(e) => setPassword(e.target.value)}
+                  onChange={(e) => { setPassword(e.target.value); setConfirmMismatch(false); }}
                   disabled={isSubmitting}
+                  required
                   autoFocus
                   autoComplete={isFirstTime ? 'new-password' : 'current-password'}
                 />
@@ -202,6 +214,7 @@ const LoginPage: React.FC = () => {
                 {isFirstTime && (
                   <Input
                     id="passwordConfirm"
+                    ref={confirmationField}
                     type="password"
                     appearance="login"
                     allowTogglePassword
@@ -209,27 +222,14 @@ const LoginPage: React.FC = () => {
                     label={t('login.confirmPassword')}
                     placeholder={t('login.confirmPasswordPlaceholder')}
                     value={passwordConfirm}
-                    onChange={(e) => setPasswordConfirm(e.target.value)}
+                    onChange={(e) => { setPasswordConfirm(e.target.value); setConfirmMismatch(false); }}
+                    error={confirmMismatch ? t('login.passwordMismatch') : undefined}
                     disabled={isSubmitting}
+                    required
                     autoComplete="new-password"
                   />
                 )}
               </div>
-
-              {error && (
-                <motion.div
-                  initial={reduceMotion ? false : { opacity: 0, height: 0 }}
-                  animate={{ opacity: 1, height: 'auto' }}
-                  className="overflow-hidden"
-                >
-                  <SettingsAlert
-                    title={isFirstTime ? t('login.setupFailed') : t('login.validationFailed')}
-                    message={isParsedApiError(error) ? error.message : error}
-                    variant="error"
-                    className="!border-[var(--login-error-border)] !bg-[var(--login-error-bg)] !text-[var(--login-error-text)]"
-                  />
-                </motion.div>
-              )}
 
               <Button
                 type="submit"
@@ -238,7 +238,7 @@ const LoginPage: React.FC = () => {
                 className="group/btn relative h-12 w-full overflow-hidden rounded-xl border-0 bg-gradient-to-r from-[var(--login-brand-button-start)] to-[var(--login-brand-button-end)] font-medium text-[var(--login-button-text)] shadow-lg shadow-[0_18px_36px_hsl(214_100%_8%_/_0.24)] hover:from-[var(--login-brand-button-start-hover)] hover:to-[var(--login-brand-button-end-hover)]"
                 disabled={isSubmitting}
               >
-                <div className="relative z-10 flex items-center justify-center gap-2">
+                <span className="relative z-10 flex items-center justify-center gap-2">
                   {isSubmitting ? (
                     <>
                       <Loader2 className="h-4 w-4 motion-safe:animate-spin" aria-hidden="true" />
@@ -247,8 +247,8 @@ const LoginPage: React.FC = () => {
                   ) : (
                     <span>{isFirstTime ? t('login.setupSubmit') : t('login.loginSubmit')}</span>
                   )}
-                </div>
-                <div className="absolute inset-0 z-0 bg-gradient-to-r from-transparent via-white/10 to-transparent -translate-x-full motion-safe:group-hover:animate-[shimmer_1.5s_infinite] pointer-events-none" />
+                </span>
+                <span aria-hidden="true" className="absolute inset-0 z-0 bg-gradient-to-r from-transparent via-white/10 to-transparent -translate-x-full motion-safe:group-hover:animate-[shimmer_1.5s_infinite] pointer-events-none" />
               </Button>
             </form>
           </div>
@@ -263,7 +263,7 @@ const LoginPage: React.FC = () => {
           }
         }
       `}} />
-    </div>
+    </main>
   );
 };
 

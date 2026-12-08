@@ -351,6 +351,7 @@ const HomePage: React.FC = () => {
   const taskPanelPreferenceSettledRef = useRef(readTaskPanelCollapsedPreference() !== null);
   const dashboardScrollRef = useRef<HTMLElement | null>(null);
   const overviewHeading = useRef<HTMLHeadingElement>(null);
+  const nowFocusRef = useRef<HTMLElement>(null);
   const originalTrigger = useRef<HTMLElement | null>(null);
   const previousDetail = useRef(false);
   const routeParams = useMemo(() => new URLSearchParams(location.search), [location.search]);
@@ -419,6 +420,8 @@ const HomePage: React.FC = () => {
     isLoadingReport,
     isHistoryTrendOpen,
     marketReviewHistoryItems,
+    isLoadingMarketReviewHistory,
+    marketReviewHistoryLoadError,
     stockHistoryItems,
     stockHistoryTotal,
     stockHistoryHasMore,
@@ -1440,11 +1443,13 @@ const HomePage: React.FC = () => {
     let acceptedCount = 0;
     let duplicateCount = 0;
     let rejectedCount = 0;
-    let rejectedReasons: string[] = [];
+    let rejectionReason: string | undefined;
+    let attemptedCodeCount = 0;
     let confirmedCodeCount = 0;
     let submissionError: ParsedApiError | null = null;
     try {
       for (const chunk of chunkStockCodes(targetCodes)) {
+        attemptedCodeCount += chunk.length;
         try {
           const result = await analysisApi.analyzeAsync({
             stockCodes: chunk,
@@ -1456,10 +1461,9 @@ const HomePage: React.FC = () => {
           acceptedCount += counts.accepted;
           duplicateCount += counts.duplicates;
           rejectedCount += counts.rejected;
-          if (counts.rejected > 0 && 'rejected' in result && result.rejected) {
-            rejectedReasons = rejectedReasons.concat(
-              result.rejected.map((entry) => `${entry.stockCode}: ${entry.message}`),
-            );
+          const rejected = 'rejected' in result ? result.rejected?.[0] : undefined;
+          if (!rejectionReason && rejected) {
+            rejectionReason = `${rejected.stockCode}: ${rejected.message}`;
           }
           // accepted + duplicates + rejected is the server's full disposition of
           // this chunk. Rejected entries are an explicit server response (not a
@@ -1490,49 +1494,23 @@ const HomePage: React.FC = () => {
       await refreshActiveTasks();
       setSidebarWorkspaceTab('watchlist');
 
-      if (submissionError) {
-        if (acceptedCount > 0 || duplicateCount > 0 || rejectedCount > 0) {
-          const partialKey = rejectedCount > 0
-            ? 'watchlist.batchPartiallySubmittedWithRejected'
-            : 'watchlist.batchPartiallySubmitted';
-          setBatchAnalyzeStatus({
-            variant: 'warning',
-            message: t(partialKey, {
-              accepted: acceptedCount,
-              duplicates: duplicateCount,
-              rejected: rejectedCount,
-              unconfirmed: targetCodes.length - confirmedCodeCount,
-              error: submissionError.message || t('watchlist.batchFailed'),
-            }),
-          });
-        } else {
-          setBatchAnalyzeStatus({
-            variant: 'danger',
-            message: submissionError.message || t('watchlist.batchFailed'),
-          });
-        }
-        return;
-      }
-
-      if (rejectedCount > 0) {
-        setBatchAnalyzeStatus({
-          variant: 'warning',
-          message: t('watchlist.batchSubmittedWithRejected', {
-            accepted: acceptedCount,
-            duplicates: duplicateCount,
-            rejected: rejectedCount,
-            reason: rejectedReasons[0] ?? t('watchlist.batchFailed'),
-          }),
-        });
-        return;
-      }
-
+      // This receipt describes this submission. The task panel and stock rows
+      // show current work, which can change before the receipt is even rendered.
+      const unconfirmedCount = attemptedCodeCount - confirmedCodeCount;
+      const unsentCount = targetCodes.length - attemptedCodeCount;
+      const messages = [
+        acceptedCount > 0 && t('watchlist.batchQueued', { count: acceptedCount }),
+        duplicateCount > 0 && t('watchlist.batchAlreadyQueued', { count: duplicateCount }),
+        rejectedCount > 0 && t('watchlist.batchRejected', { count: rejectedCount }),
+        unconfirmedCount > 0 && t('watchlist.batchUnconfirmed', { count: unconfirmedCount }),
+        unsentCount > 0 && t('watchlist.batchNotSent', { count: unsentCount }),
+        rejectionReason && t('watchlist.batchRejectionReason', { reason: rejectionReason }),
+        submissionError && t('watchlist.batchInterrupted', { error: submissionError.message || t('watchlist.batchFailed') }),
+      ];
+      const allAccepted = !submissionError && acceptedCount === targetCodes.length;
       setBatchAnalyzeStatus({
-        variant: acceptedCount > 0 ? 'success' : 'warning',
-        message: t('watchlist.batchSubmitted', {
-          accepted: acceptedCount,
-          duplicates: duplicateCount,
-        }),
+        variant: allAccepted ? 'success' : submissionError && confirmedCodeCount === 0 ? 'danger' : 'warning',
+        message: messages.filter(Boolean).join(t('watchlist.batchResultSeparator')),
       });
     } catch (error: unknown) {
       const parsed = getParsedApiError(error);
@@ -1555,8 +1533,16 @@ const HomePage: React.FC = () => {
     watchlistState.watchlistCodes,
   ]);
 
+  const latestMarketReview = marketReviewHistoryItems[0];
+  const showMarketReviewShortcut = activeWorkspaceTab === 'watchlist';
+  const marketReviewSession = latestMarketReview?.marketReview?.sessionDate;
+  const marketReviewTime = marketReviewSession ? parseAnalysisTime(`${marketReviewSession}T12:00:00Z`)
+    : latestMarketReview ? parseAnalysisTime(latestMarketReview.createdAt) : 0;
+  const marketReviewDate = marketReviewTime ? new Intl.DateTimeFormat(uiLanguage === 'en' ? 'en-US' : 'zh-CN', {
+    year: 'numeric', month: 'short', day: 'numeric', timeZone: marketReviewSession ? 'UTC' : 'America/New_York',
+  }).format(marketReviewTime) : null;
+  const marketReviewLabel = t('home.marketReviewHistoryTitle');
   const mergedStockBarItems = useMemo<StockBarItem[]>(() => {
-    const latestMarketReview = marketReviewHistoryItems[0];
     const stockItems = stockBarItems.filter((item) => item.stockCode !== 'MARKET');
     if (!latestMarketReview) {
       return stockItems;
@@ -1580,13 +1566,20 @@ const HomePage: React.FC = () => {
       const rightTime = right.lastAnalysisTime ? Date.parse(right.lastAnalysisTime) : 0;
       return rightTime - leftTime;
     });
-  }, [marketReviewHistoryItems, stockBarItems, t]);
+  }, [latestMarketReview, marketReviewHistoryItems.length, stockBarItems, t]);
 
   return (
     <div className="research-home" data-testid="home-dashboard">
       <div hidden={readingReport}>
         <header className="research-masthead">
-          <h1 ref={overviewHeading} tabIndex={-1}>{t('home.workspaceTitle')}</h1>
+          <div className="research-title">
+            <h1 ref={overviewHeading} tabIndex={-1}>{t('home.workspaceTitle')}</h1>
+            {usEdition ? <a href="#home-now-focus" className="research-jump" onClick={(event) => {
+              event.preventDefault();
+              nowFocusRef.current?.scrollIntoView?.({ block: 'start' });
+              nowFocusRef.current?.focus({ preventScroll: true });
+            }}>{t('home.jumpToAttention')}<ArrowRight size={14} aria-hidden="true" /></a> : null}
+          </div>
           <HomeMarketClock market={usEdition ? 'us' : 'cn'} language={uiLanguage} active={!readingReport}
             schedule={usEdition ? watchlistQuotes : undefined} />
         </header>
@@ -1751,8 +1744,37 @@ const HomePage: React.FC = () => {
               </div>
             ) : null}
 
-            {error ? <ApiErrorAlert error={error} onDismiss={clearError} /> : null}
-            {usEdition && <HomeAttention state={homeAttentionState} onReport={handleHistoryItemClick} />}
+            {error && !(showMarketReviewShortcut && !latestMarketReview && error === marketReviewHistoryLoadError)
+              ? <ApiErrorAlert error={error} onDismiss={clearError} /> : null}
+            {showMarketReviewShortcut ? (latestMarketReview ? (
+              <button type="button" className="research-review-shortcut research-review-shortcut--open" onClick={(event) => {
+                event.currentTarget.focus({ preventScroll: true });
+                handleHistoryItemClick(latestMarketReview.id);
+              }}>
+                <BarChart3 size={17} aria-hidden="true" />
+                <span className="research-review-shortcut__label">{marketReviewLabel}</span>
+                {marketReviewDate ? (
+                  <time className="research-review-shortcut__status" dateTime={marketReviewSession || new Date(marketReviewTime).toISOString()}>
+                    {t(marketReviewSession ? 'home.marketReviewTradingDate' : 'home.marketReviewSavedDate', { date: marketReviewDate })}
+                  </time>
+                ) : null}
+                <ArrowRight size={16} aria-hidden="true" />
+              </button>
+            ) : (
+              <div className="research-review-shortcut">
+                <BarChart3 size={17} aria-hidden="true" />
+                <span className="research-review-shortcut__label">{marketReviewLabel}</span>
+                <span className="research-review-shortcut__status" role="status">
+                  {isLoadingMarketReviewHistory ? t('common.loading') : marketReviewHistoryLoadError
+                    ? t('home.marketReviewHistoryLoadFailed') : t('home.marketReviewHistoryEmptyTitle')}
+                </span>
+                {marketReviewHistoryLoadError && !isLoadingMarketReviewHistory ? (
+                  <button type="button" className="research-review-shortcut__retry" onClick={() => void refreshMarketReviewHistory(false)}>
+                    {t('common.retry')}
+                  </button>
+                ) : null}
+              </div>
+            )) : null}
             <section ref={workspaceRef} tabIndex={-1} aria-label={t('home.stockPanelTitle')} className="research-workspace">
               <HomeStockWorkspace
                 activeTab={activeWorkspaceTab}
@@ -1788,16 +1810,17 @@ const HomePage: React.FC = () => {
               />
             </section>
           </div>
-          <aside className="research-rail" aria-label={t(usEdition ? 'home.marketAndCalendar' : 'home.reportsAndTools')}>
-            {usEdition && <HomeUsSectors active={!readingReport} />}
-            {usEdition && !readingReport && <HomeMarketNews />}
+          <aside className="research-rail" aria-label={t('home.reportsAndTools')}>
+            {usEdition ? <section ref={nowFocusRef} id="home-now-focus" tabIndex={-1}
+              className="research-now" aria-label={t('home.attentionRegion')}>
+              <HomeAttention view="attention" state={homeAttentionState} onReport={handleHistoryItemClick} />
+            </section> : null}
             <TaskPanel
               tasks={activeTasks}
               onOpenRunFlow={openTaskRunFlow}
               collapsed={isTaskPanelCollapsed}
               onCollapsedChange={handleTaskPanelCollapsedChange}
             />
-            {usEdition && <HomeKeyDates state={homeAttentionState} language={uiLanguage} />}
             <details className="research-tools">
               <summary><BarChart3 size={17} aria-hidden="true" />{t('home.marketReview')}<ChevronDown size={16} aria-hidden="true" /></summary>
               <div
@@ -1836,6 +1859,19 @@ const HomePage: React.FC = () => {
             </details>
           </aside>
         </div>
+        {usEdition ? <section className="research-secondary" aria-labelledby="home-market-context">
+          <h2 id="home-market-context">{t('home.marketAndCalendar')}</h2>
+          <div className="research-secondary__grid">
+            <div className="research-secondary__column">
+              <HomeAttention view="weekly" state={homeAttentionState} onReport={handleHistoryItemClick} />
+              <HomeKeyDates state={homeAttentionState} language={uiLanguage} headingAs="h3" />
+            </div>
+            <div className="research-secondary__column">
+              <HomeUsSectors active={!readingReport} headingAs="h3" />
+              {!readingReport && <HomeMarketNews headingAs="h3" />}
+            </div>
+          </div>
+        </section> : null}
       </div>
 
       {readingReport ? (
@@ -1950,7 +1986,7 @@ const HomePage: React.FC = () => {
                     }}
                   >
                     <BarChart3 className="h-4 w-4" />
-                    {t('home.historyTrend')}
+                    {t(isMarketReviewHistoryReport ? 'home.marketReviewHistoryTitle' : 'home.historyTrend')}
                   </Button>
                   <Button
                     variant="home-action-ai"

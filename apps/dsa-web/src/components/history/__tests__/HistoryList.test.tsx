@@ -43,6 +43,16 @@ const longChineseNameItem: HistoryItem = {
 };
 
 describe('HistoryList', () => {
+  it('keeps legacy market review placeholders out of history list rows', () => {
+    render(<HistoryList {...baseProps} items={[{
+      ...items[0], stockCode: 'MARKET', stockName: '大盘复盘', reportType: 'market_review',
+      sentimentScore: 50, operationAdvice: '查看复盘',
+    }]} />);
+
+    expect(screen.getByRole('button', { name: /大盘复盘 MARKET/ })).toBeInTheDocument();
+    expect(screen.queryByText('查看复盘 50')).not.toBeInTheDocument();
+  });
+
   it('shows the empty state copy when no history exists', () => {
     const { container } = render(<HistoryList {...baseProps} items={[]} />);
 

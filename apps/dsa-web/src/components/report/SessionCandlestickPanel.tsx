@@ -1,4 +1,4 @@
-import { useEffect, useId, useState } from 'react';
+import { useEffect, useId, useMemo, useState } from 'react';
 import { historyApi } from '../../api/history';
 import { watchlistSessionChartApi, type WatchlistMarketSession, type WatchlistSessionChartData } from '../../api/watchlistSessionChart';
 import { useUiLanguage } from '../../contexts/UiLanguageContext';
@@ -207,7 +207,7 @@ export function SessionCandlestickPanel({
     };
   }, [scope, stockCode, sessionDate, reportId, expectedCutoff]);
 
-  const bars = data ? completedSessionBars(data) : [];
+  const bars = useMemo(() => data ? completedSessionBars(data) : [], [data]);
   const inspection = cursor?.scope === scope ? cursor : null;
   const selectedIndex = Math.min(inspection?.hover ?? inspection?.pinned ?? (bars.length - 1), bars.length - 1);
   const selected = bars[selectedIndex];
@@ -282,6 +282,7 @@ export function SessionCandlestickPanel({
       {data && selected ? <>
         <StockTechnicalChart bars={bars} interval="5m" index={selectedIndex} inspectLabel={copy.chart} hintId={hintId} layers={LAYERS} momentum={[]}
           priceAxis={(value) => number.format(value)} dateAxis={(_, bar) => formatTime(bar?.timestamp) ?? ''}
+          volumeProfile={{ language, formatPrice: (value) => number.format(value), mixedPriceBasis: data.mixedPriceBasis }}
           timeAxis={(timestamp) => formatTime(timestamp) ?? ''}
           timeScale={{
             startsAt: data.sessionStartsAt, endsAt: data.sessionEndsAt, asOfAt: data.asOfAt,

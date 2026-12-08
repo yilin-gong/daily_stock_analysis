@@ -31,7 +31,7 @@ _CURRENCY = re.compile(r"[A-Z]{3}")
 _MAX_QUOTE_AGE = timedelta(minutes=30)
 _ANNOUNCEMENT = re.compile(
     r"\b(?:announc\w+|earnings|guidance|buyback|dividend|merger|acquir\w+|recall|lawsuit|"
-    r"settlement|hearing|investigation|regulatory approval|trading halt|contract award)\b"
+    r"settlement|hearing|investigation|regulatory approval|trading halt|contract award|sec 8-k)\b"
     r"|财报|业绩|公告|分红|回购|并购|诉讼|调查|获批|中标|停牌|听证",
     re.IGNORECASE,
 )
@@ -259,8 +259,8 @@ def _reported_factor(title: str, stock: str, name: str, published: datetime, mov
     return match["factor"].rstrip(".。")
 
 
-def _catalysts(items: Iterable, stock: str, name: str, move: _Move) -> list[dict]:
-    candidates = []
+def qualified_stock_move_news(items: Iterable, stock: str, name: str, *, since: datetime, through: datetime):
+    """Apply the same timestamp, publisher and company gate before and after retrieval."""
     for item in islice(items or (), 64):
         if isinstance(item, SearchResult):
             item = vars(item)
@@ -279,7 +279,7 @@ def _catalysts(items: Iterable, stock: str, name: str, move: _Move) -> list[dict
         published = _aware(row.get("published_at") or row.get("published_date"))
         updated = _aware(row.get("updated_at")) if row.get("updated_at") else published
         if not title or not publisher or not url or published is None or updated is None or not (
-            move.sessions.previous_close_at < published <= updated <= move.observed_at
+            since < published <= updated <= through
         ):
             continue
         scored = SearchService._score_news_relevance(
@@ -287,6 +287,14 @@ def _catalysts(items: Iterable, stock: str, name: str, move: _Move) -> list[dict
         )
         if scored.relevance_category != "direct_company_news":
             continue
+        yield title, publisher, url, published
+
+
+def _catalysts(items: Iterable, stock: str, name: str, move: _Move) -> list[dict]:
+    candidates = []
+    for title, publisher, url, published in qualified_stock_move_news(
+        items, stock, name, since=move.sessions.previous_close_at, through=move.observed_at,
+    ):
         factor = _reported_factor(title, stock, name, published, move)
         event_headline = bool(_ANNOUNCEMENT.search(title)) and not _SPECULATION.search(title)
         priority = 2 if factor else 1 if event_headline else 0

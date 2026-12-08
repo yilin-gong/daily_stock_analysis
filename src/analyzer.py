@@ -16,7 +16,7 @@ import math
 import re
 import time
 from dataclasses import dataclass
-from typing import Optional, Dict, Any, List, Tuple, Callable, Union
+from typing import Optional, Dict, Any, List, Tuple, Callable, Literal, Union
 
 import litellm
 from json_repair import repair_json
@@ -1643,12 +1643,15 @@ def _set_structural_hold_wording(
         _bound_hold_watch_sentiment_score(result, reason=reason, final_action=final_action)
     result.operation_advice = advice
     if advice_key == "range":
+        prior_trend = result.trend_prediction
         if language == "zh" and "震荡" not in str(result.trend_prediction):
             result.trend_prediction = "震荡"
         elif language == "en":
             result.trend_prediction = "Sideways"
         elif language == "ko":
             result.trend_prediction = "횡보"
+        if result.trend_prediction != prior_trend:
+            result.trend_prediction_source = "rule"
 
     if language == "zh":
         no_position = "空仓先不追涨杀跌，等待支撑确认、放量突破或资金回流后再行动。"
@@ -1824,6 +1827,8 @@ class AnalysisResult:
     # ========== 基本面上下文（仅运行时，用于通知拼装；不持久化到 to_dict）==========
     fundamental_context: Optional[Dict[str, Any]] = None
     market_structure_context: Optional[Dict[str, Any]] = None
+    trend_prediction_source: Optional[Literal["model", "technical", "rule", "unavailable"]] = None
+    trend_prediction_observed: bool = False
 
     def to_dict(self) -> Dict[str, Any]:
         """转换为字典"""
@@ -1832,6 +1837,8 @@ class AnalysisResult:
             'name': self.name,
             'sentiment_score': self.sentiment_score,
             'trend_prediction': self.trend_prediction,
+            'trend_prediction_source': self.trend_prediction_source if self.success else "unavailable",
+            'trend_prediction_observed': self.success and self.trend_prediction_source == "model" and self.trend_prediction_observed,
             'operation_advice': self.operation_advice,
             'decision_type': self.decision_type,
             'confidence_level': self.confidence_level,
@@ -5665,12 +5672,21 @@ Output the complete Decision Dashboard in JSON format."""
             if not decision_type or action_source == "position_advice":
                 decision_type = infer_decision_type_from_advice(operation_advice, default="hold")
 
+            raw_trend = data.get("trend_prediction")
+            trend_text = raw_trend.strip() if isinstance(raw_trend, str) else ""
+            trend_missing = trend_text.casefold() in {
+                "", "-", "--", "—", "n/a", "unknown", "none", "null", "未知", "暂无", "未记录", "미상",
+                get_unknown_text(report_language).casefold(),
+                get_placeholder_text(report_language).casefold(),
+            }
             result = AnalysisResult(
                 code=code,
                 name=name,
                 # 核心指标
                 sentiment_score=int(data.get('sentiment_score', 50)),
-                trend_prediction=data.get('trend_prediction', localize_trend_prediction('震荡', report_language)),
+                trend_prediction=trend_text if not trend_missing else localize_trend_prediction('震荡', report_language),
+                trend_prediction_source="unavailable" if trend_missing else "model",
+                trend_prediction_observed=not trend_missing,
                 operation_advice=operation_advice,
                 decision_type=decision_type,
                 decision_action_source=action_source,

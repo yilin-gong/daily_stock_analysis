@@ -199,7 +199,8 @@ def test_original_open_graph_date_takes_precedence_over_update_date(monkeypatch)
         </head></html>'''
     _publisher_routes(monkeypatch, {_FRESH: (200, {"Content-Type": "application/xhtml+xml"}, page)})
     assert news_article_metadata.get_article_metadata(_FRESH, deadline=news_article_metadata.monotonic() + 4) == {
-        "title": "Publisher title", "publisher": "Publisher", "summary": "", "published_at": "2026-12-02", "url": _FRESH,
+        "title": "Publisher title", "publisher": "Publisher", "summary": "", "published_at": "2026-12-02",
+        "updated_at": "2026-12-04", "url": _FRESH,
     }
 
 

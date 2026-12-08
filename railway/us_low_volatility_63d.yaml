@@ -1,0 +1,18 @@
+name: us_low_volatility_63d
+display_name: 63 日低波动
+description: 取 63 个交易日复权收盘日收益，筛出年化波动率不超过 35% 的股票，波动越低排名越前。
+version: "1.0"
+category: risk
+tags: [low_volatility, defensive]
+
+screening:
+  enabled: true
+  market_scope: [us]
+  hard_filters:
+    exclude_st: false
+    price_min: 5
+    amount_min: 10000000
+    volatility_63d_pct_max: 35
+  factor_weights:
+    volatility_63d_pct: 1.0
+  max_output: 20

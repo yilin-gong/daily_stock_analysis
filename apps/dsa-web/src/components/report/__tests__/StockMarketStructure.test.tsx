@@ -86,10 +86,10 @@ describe('StockMarketStructure', () => {
 
   it('keeps an unconfigured portfolio panel out of a retry loop and restores the opener', async () => {
     get.mockResolvedValue(result(null, { optionsFlow: { ...source, status: 'unconfigured', reason: 'not_configured', sourceUrl: 'http://nonsecure.example' } }));
-    render(<StockMarketStructureButton scope={{ stockCode: 'NVDA' }} compact language="en" />);
+    render(<><button type="button">Previous action</button><StockMarketStructureButton scope={{ stockCode: 'NVDA' }} compact language="en" /></>);
     const opener = screen.getByRole('button', { name: 'Market structure · NVDA' });
     expect(get).not.toHaveBeenCalled();
-    opener.focus();
+    screen.getByRole('button', { name: 'Previous action' }).focus();
     fireEvent.click(opener);
     const dialog = screen.getByRole('dialog', { name: 'Market structure · NVDA' });
     expect(await within(dialog).findByText('Tradytics is not configured.')).toBeVisible();

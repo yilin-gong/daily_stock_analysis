@@ -1,0 +1,19 @@
+name: us_near_52w_high
+display_name: 接近 52 周新高
+description: 关注复权收盘价距离最近 252 个交易日最高价不超过 10% 的股票，越接近高点排名越前。
+version: "1.0"
+category: trend
+tags: [momentum, trend]
+analysis_skills: [bull_trend]
+
+screening:
+  enabled: true
+  market_scope: [us]
+  hard_filters:
+    exclude_st: false
+    price_min: 5
+    amount_min: 10000000
+    distance_52w_high_pct_min: -10
+  factor_weights:
+    distance_52w_high_pct: 1.0
+  max_output: 20

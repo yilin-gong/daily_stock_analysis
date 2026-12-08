@@ -10,6 +10,7 @@ from dataclasses import fields, replace
 import pandas as pd
 
 from src.services.screening.models import HardFilterConfig
+from src.services.screening.snapshot_signals import active_signal_filters, signal_numbers
 
 logger = logging.getLogger(__name__)
 _DAILY_FILTER_DEFAULTS = {
@@ -99,6 +100,8 @@ def apply_hard_filters(df: pd.DataFrame, filters: HardFilterConfig) -> pd.DataFr
     mask = _filter_max(result, mask, ["max_drawdown_20d_pct"], filters.max_drawdown_20d_pct_max)
     mask = _filter_min(result, mask, ["atr_20_pct"], filters.atr_20_pct_min)
     mask = _filter_max(result, mask, ["atr_20_pct"], filters.atr_20_pct_max)
+    for name, column, threshold in active_signal_filters(filters):
+        mask = _apply_signal_filter(result, mask, name, column, threshold)
 
     return result.loc[mask].copy()
 
@@ -270,6 +273,8 @@ def hard_filter_rejection_summary(
     record_max("max_drawdown_20d_pct_max", ["max_drawdown_20d_pct"], filters.max_drawdown_20d_pct_max)
     record_min("atr_20_pct_min", ["atr_20_pct"], filters.atr_20_pct_min)
     record_max("atr_20_pct_max", ["atr_20_pct"], filters.atr_20_pct_max)
+    for name, column, threshold in active_signal_filters(filters):
+        record(name, _apply_signal_filter(df, mask, name, column, threshold))
 
     return diagnostics
 
@@ -370,6 +375,8 @@ def hard_filter_waterfall(
     record_max("max_drawdown_20d_pct_max", ["max_drawdown_20d_pct"], filters.max_drawdown_20d_pct_max)
     record_min("atr_20_pct_min", ["atr_20_pct"], filters.atr_20_pct_min)
     record_max("atr_20_pct_max", ["atr_20_pct"], filters.atr_20_pct_max)
+    for name, column, threshold in active_signal_filters(filters):
+        record(name, _apply_signal_filter(df, mask, name, column, threshold), [column])
 
     return steps
 
@@ -414,6 +421,16 @@ def _find_col(df: pd.DataFrame, candidates: list[str]) -> str | None:
         if c in df.columns:
             return c
     return None
+
+
+def _apply_signal_filter(df: pd.DataFrame, mask: pd.Series, name: str, column: str, threshold: float) -> pd.Series:
+    if not mask.any():
+        return mask
+    if column not in df:
+        raise SnapshotFieldMissingError(f"Missing required snapshot column for {name}: {column}")
+    values = signal_numbers(df[column])
+    passes = values.le(threshold) if name.endswith("_max") else values.ge(threshold)
+    return mask & passes
 
 
 def _filter_min(

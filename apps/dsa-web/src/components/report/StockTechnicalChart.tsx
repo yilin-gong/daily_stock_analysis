@@ -1,6 +1,9 @@
-import { useEffect, useRef, useState, type KeyboardEvent, type PointerEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent } from 'react';
+import type { ReportLanguage } from '../../types/analysis';
 import type { StockTechnicalBar, StockTechnicalInterval, StockTechnicalMomentumPoint } from '../../types/stockTechnicalChart';
+import { buildPriceVolumeProfile } from '../../utils/priceVolumeProfile';
 import { chartBarKey, hourTimestamp } from '../../utils/stockTechnicalTime';
+import { StockPriceVolumeBars, StockPriceVolumeControls, StockPriceVolumeDetails, StockPriceVolumeSelection } from './StockChartPriceVolume';
 import styles from './StockTechnicalPanel.module.css';
 import layersCss from './StockTechnicalLayers.module.css';
 
@@ -203,11 +206,13 @@ function TimeProjection({ plot, top, bottom }: { plot: PlotGeometry; top: number
   );
 }
 
-function ScaleGuides({ ticks, y, plot, format }: { ticks: number[]; y: (value: number) => number; plot: PlotGeometry; format: AxisFormat }) {
+function ScaleGuides({ ticks, y, plot, format, axisRight = plot.right }: {
+  ticks: number[]; y: (value: number) => number; plot: PlotGeometry; format: AxisFormat; axisRight?: number;
+}) {
   return ticks.map((value) => (
     <g key={value}>
-      <line className={styles.gridLine} x1={plot.left} x2={plot.right} y1={y(value)} y2={y(value)} />
-      <text className={styles.axis} data-axis-value={value} x={plot.right + 4} y={y(value) + 3}>{format(value)}</text>
+      <line className={styles.gridLine} x1={plot.left} x2={axisRight} y1={y(value)} y2={y(value)} />
+      <text className={styles.axis} data-axis-value={value} x={axisRight + 4} y={y(value) + 3}>{format(value)}</text>
     </g>
   ));
 }
@@ -270,18 +275,27 @@ interface StockTechnicalChartProps {
   dateAxis: (date: string, bar?: StockTechnicalBar) => string;
   timeAxis?: (timestamp: string) => string;
   timeScale?: FiveMinuteTimeScale;
+  volumeProfile?: { language: ReportLanguage; formatPrice: AxisFormat; mixedPriceBasis?: boolean };
   labels: ChartLabels;
 }
 
 export function StockTechnicalChart({
   bars, interval, index, inspect, pin, clearInspection, inspectLabel, hintId,
-  layers, momentum, priceAxis, dateAxis, timeAxis, timeScale, labels,
+  layers, momentum, priceAxis, dateAxis, timeAxis, timeScale, volumeProfile, labels,
 }: StockTechnicalChartProps) {
   const { container, width } = useChartWidth();
+  const [profileEnabled, setProfileEnabled] = useState(true);
+  const [bucket, setBucket] = useState<{ scope: string; hover: number | null; pinned: number | null } | null>(null);
+  const includeProfile = Boolean(volumeProfile && !volumeProfile.mixedPriceBasis && profileEnabled);
+  const profile = useMemo(() => includeProfile ? buildPriceVolumeProfile(bars) : null, [bars, includeProfile]);
   if (!bars.length) return null;
 
   const left = 9;
-  const right = width - 55;
+  const axisRight = width - 55;
+  const showProfile = Boolean(profile && profile.totalVolume > 0);
+  const right = showProfile ? axisRight - Math.min(140, Math.round((axisRight - left) / 4)) : axisRight;
+  const profileScope = JSON.stringify([chartBarKey(bars[0]), chartBarKey(bars[bars.length - 1]), profile?.priceLow, profile?.priceHigh]);
+  const activeBucket = bucket?.scope === profileScope ? bucket.hover ?? bucket.pinned : null;
   const domain = interval === '5m' ? fiveMinuteDomain(bars, timeScale) : null;
   const toX = (stamp: number) => domain ? left + (stamp - domain.start) * (right - left) / (domain.end - domain.start) : left;
   const slot = domain ? toX(domain.start + FIVE_MINUTES) - left : (right - left) / bars.length;
@@ -345,6 +359,7 @@ export function StockTechnicalChart({
   };
 
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (event.target !== event.currentTarget) return;
     if (event.key === 'Delete') {
       if (clearInspection()) {
         event.preventDefault();
@@ -361,7 +376,9 @@ export function StockTechnicalChart({
     pin(next);
   };
 
-  return (
+  return (<>
+    {volumeProfile && <StockPriceVolumeControls language={volumeProfile.language} enabled={profileEnabled}
+      compatible={!volumeProfile.mixedPriceBasis} onToggle={(enabled) => { setProfileEnabled(enabled); setBucket(null); }} />}
     <div ref={container} className={styles.plot} role="group" tabIndex={0} aria-label={inspectLabel} aria-describedby={hintId}
       data-testid="stock-technical-plot-group" onKeyDown={onKeyDown}
       onPointerMove={(event) => { if (event.pointerType !== 'touch') inspect(pointerIndex(event)); }}
@@ -375,7 +392,7 @@ export function StockTechnicalChart({
         width="100%" height={chartBottom + 4} viewBox={`0 0 ${width} ${chartBottom + 4}`}>
         {domain && <SessionBands scale={timeScale} start={domain.start} end={domain.end}
           top={4} bottom={chartBottom - 17} toX={toX} />}
-        <ScaleGuides ticks={priceTicks} y={y} plot={plot} format={priceAxis} />
+        <ScaleGuides ticks={priceTicks} y={y} plot={plot} format={priceAxis} axisRight={axisRight} />
         <BollingerBand upper={bbUpper} lower={bbLower} plot={plot} y={y} />
         {bars.map((bar, i) => {
           const top = y(Math.max(bar.open, bar.close));
@@ -403,6 +420,11 @@ export function StockTechnicalChart({
         <PlotLine values={volumeSma20} overlay="volumeSma20" label={labels.volumeAverage} plot={plot} y={volumeY} />
         <TimeProjection plot={plot} top={priceTop} bottom={chartBottom - 17} />
         {layers.trend && <TrendMarkers bars={bars} plot={plot} y={y} top={priceTop} bottom={priceBottom} />}
+        {showProfile && profile && <StockPriceVolumeBars profile={profile} left={right + 4} right={axisRight} top={priceTop}
+          bottom={priceBottom} y={y} active={activeBucket}
+          onHover={(hover) => setBucket((current) => current?.scope === profileScope && current.hover === hover ? current
+            : { scope: profileScope, hover, pinned: current?.scope === profileScope ? current.pinned : null })}
+          onSelect={(pinned) => setBucket({ scope: profileScope, hover: null, pinned })} />}
         {timeTicks && timeAxis ? timeTicks.map(({ stamp, x }) => (
           <text key={stamp} className={styles.axis} data-axis-time={new Date(stamp).toISOString()}
             textAnchor={x === left ? 'start' : x === right ? 'end' : 'middle'} x={x} y={chartBottom - 3}>
@@ -414,6 +436,10 @@ export function StockTechnicalChart({
           </text>
         ))}
       </svg>
+      {volumeProfile && showProfile && profile && activeBucket !== null && <StockPriceVolumeSelection profile={profile}
+        language={volumeProfile.language} formatPrice={volumeProfile.formatPrice} active={activeBucket} />}
+      {volumeProfile && profile && <StockPriceVolumeDetails profile={profile} language={volumeProfile.language}
+        formatPrice={volumeProfile.formatPrice} active={activeBucket} />}
       {layers.macd && [...macd, ...macdSignal, ...macdHistogram].some(finite) && (
         <OscillatorPlot kind="macd" primary={macd} comparison={macdSignal} histogram={macdHistogram} plot={plot} format={priceAxis} labels={labels} />
       )}
@@ -427,7 +453,7 @@ export function StockTechnicalChart({
         <OscillatorPlot kind="rsi" primary={rsi} plot={plot} format={String} labels={labels} />
       )}
     </div>
-  );
+  </>);
 }
 
 function extentOf(values: NumberSeries) {

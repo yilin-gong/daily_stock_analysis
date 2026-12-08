@@ -52,7 +52,7 @@ describe('home market clock', () => {
     expect(schedule.getByText(/Mar 6, 2026.*16:16 ET/)).toHaveAttribute('datetime', '2026-03-06T21:16:00.000Z');
     act(() => vi.advanceTimersByTime(1_000));
     expect(schedule.queryByText('Closing review')).not.toBeInTheDocument();
-    expect(schedule.getByText('Quotes, Watchlist analysis')).toBeVisible();
+    expect(schedule.getByText('Regular-session quotes, Watchlist analysis')).toBeVisible();
     expect(schedule.getByText(/Mar 9, 2026.*09:30 ET/)).toHaveAttribute('datetime', '2026-03-09T13:30:00.000Z');
   });
 
@@ -74,9 +74,90 @@ describe('home market clock', () => {
 
     const future = { ...closed, nextRefreshAt: '2026-12-07T14:30:00Z' };
     rerender(clock(state(future)));
-    expect(schedule.getByText('Quotes')).toBeVisible();
+    expect(schedule.getByText('Regular-session quotes')).toBeVisible();
     rerender(clock(state(future, true)));
     expect(schedule.getByText('Time unavailable')).toBeVisible();
-    expect(schedule.queryByText('Quotes')).not.toBeInTheDocument();
+    expect(schedule.queryByText('Regular-session quotes')).not.toBeInTheDocument();
+  });
+
+  it('uses the verified regular or extended session and clears it after a failed read', () => {
+    const clock = (schedule: WatchlistQuotesState) => <HomeMarketClock market="us" language="zh" active schedule={schedule} />;
+    const { rerender } = render(clock(state({ ...closed, extendedMarketPhase: 'premarket' })));
+    const phase = screen.getByTestId('home-market-state');
+    expect(phase).toHaveTextContent('盘前交易中');
+    rerender(clock(state({ ...closed, extendedMarketPhase: 'postmarket' })));
+    expect(phase).toHaveTextContent('盘后交易中');
+    rerender(clock(state(closed)));
+    expect(phase).toHaveTextContent('休市');
+    rerender(clock(state({ ...closed, extendedMarketPhase: 'postmarket' }, true)));
+    expect(phase).toHaveTextContent('交易状态待确认');
+  });
+
+  it('enters regular trading at the verified opening while awaiting a new schedule', () => {
+    vi.setSystemTime(new Date('2026-12-08T09:29:59-05:00'));
+    const opens = '2026-12-08T14:30:00Z';
+    const closes = '2026-12-08T21:00:00Z';
+    const premarket: WatchlistQuotesSnapshot = {
+      ...closed, extendedMarketPhase: 'premarket', nextMarketPhaseAt: opens,
+      regularSessionOpenAt: opens, regularSessionCloseAt: closes, nextRefreshAt: opens,
+      nextExtendedRefreshAt: opens, nextScheduledExtendedRefreshAt: closes,
+    };
+    const renderClock = (snapshot: WatchlistQuotesSnapshot) => <HomeMarketClock market="us" language="zh" active schedule={state(snapshot)} />;
+    const { rerender } = render(renderClock(premarket));
+    const phase = screen.getByTestId('home-market-state');
+    const schedule = within(screen.getByTestId('home-update-schedule'));
+    expect(phase).toHaveTextContent('盘前交易中');
+    expect(schedule.getByText('常规盘行情')).toBeVisible();
+
+    act(() => vi.advanceTimersByTime(1_000));
+    expect(phase).toHaveTextContent('常规交易中');
+    expect(schedule.getByText('已到计划时间，等待读取新计划')).toBeVisible();
+
+    rerender(renderClock({ ...premarket, marketState: 'open', extendedMarketPhase: null,
+      nextMarketPhaseAt: closes, nextRefreshAt: '2026-12-08T15:30:00Z',
+      nextExtendedRefreshAt: '2026-12-08T14:30:05Z', nextScheduledExtendedRefreshAt: closes,
+    }));
+    expect(phase).toHaveTextContent('常规交易中');
+    expect(schedule.getByText('常规盘行情')).toBeVisible();
+    expect(schedule.getByText(/10:30 美东/)).toHaveAttribute('datetime', '2026-12-08T15:30:00.000Z');
+    expect(schedule.queryByText('盘前盘后行情')).not.toBeInTheDocument();
+  });
+
+  it('distinguishes a real scheduled after-hours update from the verified early-close trading phase', () => {
+    vi.setSystemTime(new Date('2026-11-27T12:59:59-05:00'));
+    const opens = '2026-11-27T14:30:00Z';
+    const closes = '2026-11-27T18:00:00Z';
+    const earlyClose: WatchlistQuotesSnapshot = {
+      ...closed, marketState: 'open', nextMarketPhaseAt: closes, regularSessionOpenAt: opens, regularSessionCloseAt: closes,
+      nextRefreshAt: '2026-11-30T14:30:00Z', nextExtendedRefreshAt: closes, nextScheduledExtendedRefreshAt: closes,
+    };
+    const renderClock = (snapshot: WatchlistQuotesSnapshot) => <HomeMarketClock market="us" language="en" active schedule={state(snapshot)} />;
+    const { rerender } = render(renderClock(earlyClose));
+    const phase = screen.getByTestId('home-market-state');
+    const schedule = within(screen.getByTestId('home-update-schedule'));
+    expect(phase).toHaveTextContent('Regular session open');
+    expect(schedule.getByText('Extended-hours quotes')).toBeVisible();
+    expect(schedule.getByText(/13:00 ET/)).toHaveAttribute('datetime', '2026-11-27T18:00:00.000Z');
+
+    act(() => vi.advanceTimersByTime(1_000));
+    expect(phase).toHaveTextContent('Market status unconfirmed');
+    expect(schedule.getByText(/Waiting for the updated schedule/)).toBeVisible();
+
+    rerender(renderClock({ ...earlyClose, marketState: 'closed', extendedMarketPhase: 'postmarket',
+      nextMarketPhaseAt: '2026-11-27T22:00:00Z', nextScheduledExtendedRefreshAt: '2026-11-27T18:30:00Z',
+    }));
+    expect(phase).toHaveTextContent('After hours');
+    expect(schedule.getByText(/13:30 ET/)).toHaveAttribute('datetime', '2026-11-27T18:30:00.000Z');
+  });
+
+  it('never infers an opening on an unverified weekday or from incomplete exchange bounds', () => {
+    vi.setSystemTime(new Date('2026-11-26T10:00:00-05:00'));
+    const { rerender } = render(<HomeMarketClock market="us" language="en" active schedule={state(closed)} />);
+    const phase = screen.getByTestId('home-market-state');
+    expect(phase).toHaveTextContent('Market closed');
+    rerender(<HomeMarketClock market="us" language="en" active schedule={state({ ...closed, marketState: 'unknown',
+      regularSessionOpenAt: '2026-11-26T09:30:00', regularSessionCloseAt: '2026-11-26T16:00:00-05:00',
+    })} />);
+    expect(phase).toHaveTextContent('Market status unconfirmed');
   });
 });

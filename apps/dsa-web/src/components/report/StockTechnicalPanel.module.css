@@ -104,6 +104,24 @@
 .sessionLabel { fill: hsl(var(--secondary-text)); font-size: 10px; font-weight: 600; }
 .gridLine { stroke: hsl(var(--muted-text) / .28); stroke-dasharray: 3 3; stroke-width: 1; }
 .cursor { stroke: hsl(var(--muted-text) / .75); stroke-dasharray: 4 3; stroke-width: 1; }
+.priceVolumeControls, .priceVolumeDetails { color: hsl(var(--secondary-text)); font-size: .75rem; }
+.priceVolumeControls input { accent-color: hsl(var(--primary)); }
+.priceVolumeControls p { padding-block: .35rem; }
+.priceVolumeControls input:focus-visible, .priceVolumeDetails summary:focus-visible { outline: 2px solid hsl(var(--primary)); outline-offset: 2px; }
+.priceVolumeDivider { stroke: hsl(var(--muted-text) / .45); stroke-dasharray: 3 3; }
+.priceVolumeBucket { fill: var(--chart-primary); fill-opacity: .56; }
+[data-price-volume-bucket][data-active] .priceVolumeBucket { fill-opacity: .92; }
+.priceVolumeHit { fill: transparent; cursor: pointer; }
+.priceVolumeDetails { padding-inline: .5rem; }
+.priceVolumeDetails > p { margin-block: .35rem .5rem; }
+.priceVolumeDetails summary { min-height: 2.75rem; width: fit-content; padding-block: .75rem; cursor: pointer; color: hsl(var(--foreground)); }
+.priceVolumeDetails summary span { color: hsl(var(--secondary-text)); }
+.priceVolumeDetails table { width: 100%; margin-block: .35rem; font-variant-numeric: tabular-nums; }
+.priceVolumeDetails :is(th, td) { border-bottom: 1px solid var(--border-subtle); padding: .35rem .25rem; text-align: right; }
+.priceVolumeDetails :is(th, td):first-child { text-align: left; }
+.priceVolumeDetails td { white-space: nowrap; }
+.priceVolumeDetails tr[data-active] { background: hsl(var(--hover)); }
+.priceVolumeSelection { padding: .18rem .5rem .35rem; color: hsl(var(--foreground)); font-size: .75rem; font-variant-numeric: tabular-nums; }
 .plot [data-direction="bullish"], .readout [data-direction="bullish"], .events [data-direction="bullish"] { --chart-direction: var(--trend-up); }
 .plot [data-direction="bearish"], .readout [data-direction="bearish"], .events [data-direction="bearish"] { --chart-direction: var(--trend-down); }
 .plot [data-direction="neutral"] { --chart-direction: var(--trend-mixed); }

@@ -191,7 +191,8 @@ function ReportTechnicalChartAccess({ identity, meta }: { identity: ChartIdentit
 
   return (
     <>
-      <Button variant="ghost" size="sm" aria-haspopup="dialog" className="min-h-9 gap-1.5 px-2" onClick={() => setOpen(true)}>
+      <Button variant="ghost" size="sm" aria-haspopup="dialog" aria-expanded={open} className="min-h-11 gap-1.5 px-2"
+        onClick={(event) => { event.currentTarget.focus({ preventScroll: true }); setOpen(true); }}>
         <CandlestickChart className="size-4" aria-hidden="true" />
         {text.technicalChart}
       </Button>

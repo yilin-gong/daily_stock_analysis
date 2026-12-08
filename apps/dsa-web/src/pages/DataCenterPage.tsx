@@ -1,7 +1,7 @@
 import type React from 'react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Database, RefreshCw, Settings2 } from 'lucide-react';
-import { Link } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import { dataCapabilityApi } from '../api/dataCapability';
 import { AppPage, Badge, Button, Card, EmptyState, InlineAlert, Loading, PageHeader } from '../components/common';
 import { MarketNewsSourceMonitor } from '../components/intelligence/MarketNews';
@@ -302,7 +302,9 @@ function DatasetCard({ view, presentation }: { view: ScopedDataset; presentation
 
 const DataCenterPage: React.FC = () => {
   const { language, t } = useUiLanguage();
-  const [market, setMarket] = useState<Market>(DEFAULT_MARKET);
+  const [searchParams, setSearchParams] = useSearchParams();
+  const marketParam = searchParams.get('market');
+  const market = MARKETS.find((option) => option === marketParam) ?? DEFAULT_MARKET;
   const [overview, setOverview] = useState<DataCapabilityOverview | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadFailed, setLoadFailed] = useState(false);
@@ -391,7 +393,12 @@ const DataCenterPage: React.FC = () => {
           <select
             className="input-surface input-focus-glow h-11 min-w-36 rounded-xl border bg-transparent px-3 text-sm text-foreground"
             value={market}
-            onChange={(event) => setMarket(event.target.value as Market)}
+            onChange={(event) => {
+              const params = new URLSearchParams(searchParams);
+              if (event.target.value === DEFAULT_MARKET) params.delete('market');
+              else params.set('market', event.target.value);
+              setSearchParams(params);
+            }}
           >
             {MARKETS.map((item) => <option key={item} value={item}>{t(MARKET_NAMES[item])}</option>)}
           </select>
@@ -412,6 +419,7 @@ const DataCenterPage: React.FC = () => {
         </div>
       </div>
 
+      <p role="status" className="sr-only">{overview && loading ? t('dataCenter.refreshing') : ''}</p>
       {market === 'all' || market === 'us' ? <MarketNewsSourceMonitor refresh={newsRefresh} /> : null}
 
       {loadFailed ? (

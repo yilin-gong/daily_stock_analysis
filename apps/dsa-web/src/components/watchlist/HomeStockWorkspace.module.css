@@ -6,7 +6,10 @@
 }
 
 .toolbar {
-  padding: 12px;
+  display: grid;
+  gap: 5px;
+  min-width: 0;
+  padding: 10px 12px;
   border-bottom: 1px solid hsl(var(--border));
 }
 
@@ -14,14 +17,6 @@
   color: hsl(var(--secondary-text));
   font-size: 11px;
   line-height: 1.45;
-}
-
-.marketState {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  font-weight: 600;
-  color: hsl(var(--foreground));
 }
 
 .coverage {
@@ -176,10 +171,17 @@
 
 .ledgerScroll {
   max-block-size: 26rem;
-  max-block-size: min(26rem, 58svh);
+  max-block-size: min(26rem, 52svh);
   overflow-y: auto;
   scrollbar-gutter: stable;
   scroll-padding-block-start: 2.25rem;
+}
+
+@media (max-width: 520px) {
+  .toolbar { padding: 8px 10px; }
+  .headerActions button { padding-inline: .35rem; font-size: .75rem; }
+  .batchControls button { font-size: .76rem; }
+  .ledgerScroll { max-block-size: min(19rem, 43svh); }
 }
 
 .ledgerScroll:focus-visible {

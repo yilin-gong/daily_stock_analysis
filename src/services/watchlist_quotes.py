@@ -74,11 +74,15 @@ class WatchlistQuote(BaseModel):
 
 class WatchlistQuotesResponse(BaseModel):
     market_state: _MarketState
+    next_market_phase_at: Optional[AwareDatetime] = Field(None, description="Next verified US session phase boundary, independent of quote jobs.")
+    regular_session_open_at: Optional[AwareDatetime] = Field(None, description="Regular open for the current New York date when it is a US trading session.")
+    regular_session_close_at: Optional[AwareDatetime] = Field(None, description="Regular close for the current New York date when it is a US trading session.")
     updated_at: Optional[datetime] = None
     next_refresh_at: Optional[datetime] = None
     session_date: Optional[date] = None
     extended_market_phase: Optional[_ExtendedPhase] = None
     next_extended_refresh_at: Optional[datetime] = None
+    next_scheduled_extended_refresh_at: Optional[AwareDatetime] = Field(None, description="Next nominal extended-hours quote slot, excluding catch-up and retries.")
     auto_quotes_enabled: bool = False
     hourly_analysis_enabled: bool = False
     next_analysis_at: Optional[datetime] = Field(None, description="Next nominal US hourly analysis kickoff, excluding retries.")
@@ -100,6 +104,7 @@ class _SessionSlot:
     next: Optional[datetime] = None
     session_close: Optional[datetime] = None
     next_session_close: Optional[datetime] = None
+    session_open: Optional[datetime] = None
 
     def next_review(self, now: datetime, delay_minutes: Optional[int]) -> Optional[datetime]:
         if delay_minutes is None:
@@ -142,20 +147,21 @@ def _session_slot(now: datetime) -> _SessionSlot:
         opened_at = calendar.session_open(session).to_pydatetime()
         closes_at = calendar.session_close(session).to_pydatetime()
         if now < opened_at:
-            return _SessionSlot("closed", next=opened_at, session_close=closes_at)
+            return _SessionSlot("closed", next=opened_at, session_close=closes_at, session_open=opened_at)
         if now < closes_at:
             current = opened_at + ((now - opened_at) // _HOUR) * _HOUR
             if current + _HOUR < closes_at:
-                return _SessionSlot("open", current, current + _HOUR, session_close=closes_at)
+                return _SessionSlot("open", current, current + _HOUR, session_close=closes_at, session_open=opened_at)
             next_session = calendar.next_session(session)
             return _SessionSlot(
-                "open", current, calendar.session_open(next_session).to_pydatetime(), session_close=closes_at,
+                "open", current, calendar.session_open(next_session).to_pydatetime(),
+                session_close=closes_at, session_open=opened_at,
             )
 
         next_session = calendar.next_session(session)
         return _SessionSlot(
             "closed", next=calendar.session_open(next_session).to_pydatetime(), session_close=closes_at,
-            next_session_close=calendar.session_close(next_session).to_pydatetime(),
+            next_session_close=calendar.session_close(next_session).to_pydatetime(), session_open=opened_at,
         )
     except Exception:
         # Fail closed if the exchange calendar cannot establish a session.
@@ -407,6 +413,49 @@ def _extended_windows(now: datetime) -> tuple[Optional[date], tuple[ExtendedSess
         window for phase in _EXTENDED_PHASES
         if (window := extended_session_for_date(day, phase)) is not None
     )
+
+
+def _next_premarket_start(now: datetime, state: _SessionSlot) -> Optional[datetime]:
+    from src.services.watchlist_extended_quotes import extended_session_for_date
+
+    if state.next is None:
+        return None
+    next_date = trading_calendar.get_market_now("us", current_time=state.next).date()
+    if next_date <= trading_calendar.get_market_now("us", current_time=now).date():
+        return None
+    window = extended_session_for_date(next_date, "premarket")
+    return window.starts_at.astimezone(timezone.utc) if window else None
+
+
+def _next_phase_boundary(
+    now: datetime, state: _SessionSlot, windows: tuple[ExtendedSession, ...], next_premarket: Optional[datetime],
+) -> Optional[datetime]:
+    if state.market_state == "unknown":
+        return None
+    boundaries = [state.session_open, state.session_close, next_premarket]
+    boundaries.extend(boundary for window in windows for boundary in (window.starts_at, window.ends_at))
+    preferred = min((boundary for boundary in boundaries if boundary is not None and boundary > now), default=None)
+    if preferred is not None:
+        return preferred.astimezone(timezone.utc)
+    return state.next if state.market_state == "closed" else None
+
+
+def _next_scheduled_extended_refresh(
+    now: datetime, windows: tuple[ExtendedSession, ...],
+) -> Optional[datetime]:
+    slots = []
+    for window in windows:
+        if now < window.starts_at:
+            slots.append(window.starts_at)
+        elif now < window.ends_at:
+            elapsed_slots = (now - window.starts_at) // _EXTENDED_INTERVAL
+            slot = window.starts_at + (elapsed_slots + 1) * _EXTENDED_INTERVAL
+            if slot < window.ends_at:
+                slots.append(slot)
+    # The background planner may finalize the ending phase at its endpoint.
+    # That is different from a nominal quote slot inside the extended phase.
+    next_slot = min(slots, default=None)
+    return next_slot.astimezone(timezone.utc) if next_slot else None
 
 
 def _extended_codes(symbols: list[str]) -> list[str]:
@@ -675,9 +724,15 @@ def read_watchlist_quotes(stock_codes: list[str]) -> WatchlistQuotesResponse:
     extended = _load_extended_session(_extended_snapshot_path(), session_date) if extended_windows else {"quotes": {}}
     symbols = _us_symbols(stock_codes)
     auto_quotes_enabled = watchlist_quotes_enabled()
-    next_extended = None
-    if auto_quotes_enabled and extended_windows:
-        _, next_extended = _extended_plan(extended, extended_windows, _extended_codes(symbols), now)
+    extended_codes = _extended_codes(symbols) if auto_quotes_enabled else []
+    next_premarket = _next_premarket_start(now, state) if not any(window.ends_at > now for window in extended_windows) else None
+    next_extended = next_scheduled_extended = None
+    if extended_codes:
+        _, next_extended = _extended_plan(extended, extended_windows, extended_codes, now)
+        next_scheduled_extended = _next_scheduled_extended_refresh(now, extended_windows)
+        if next_scheduled_extended is None:
+            next_premarket = next_premarket or _next_premarket_start(now, state)
+            next_scheduled_extended = next_premarket
     active_phase = next((
         window.phase for window in extended_windows if window.starts_at <= now < window.ends_at
     ), None)
@@ -701,11 +756,15 @@ def read_watchlist_quotes(stock_codes: list[str]) -> WatchlistQuotesResponse:
         quotes.append(quote)
     return WatchlistQuotesResponse(
         market_state=state.market_state,
+        next_market_phase_at=_next_phase_boundary(now, state, extended_windows, next_premarket),
+        regular_session_open_at=state.session_open,
+        regular_session_close_at=state.session_close,
         updated_at=_as_utc(snapshot.get("updated_at")),
         next_refresh_at=state.next if auto_quotes_enabled and symbols else None,
         session_date=session_date,
         extended_market_phase=active_phase,
         next_extended_refresh_at=next_extended,
+        next_scheduled_extended_refresh_at=next_scheduled_extended,
         auto_quotes_enabled=auto_quotes_enabled,
         hourly_analysis_enabled=hourly_analysis,
         next_analysis_at=state.next if hourly_analysis and any(is_us_stock_code(code) for code in symbols) else None,

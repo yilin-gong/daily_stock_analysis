@@ -51,6 +51,7 @@ import { buildDecisionActionLabelMap } from '../utils/decisionAction';
 import {
   getDecisionSignalMarketLabel,
   getDecisionSignalMarketPhaseLabel,
+  getDecisionSignalRecordedHorizon,
   getDecisionSignalSourceTypeLabel,
 } from '../utils/decisionSignalLabels';
 import { getDecisionProfile } from '../utils/decisionSignalProfile';
@@ -520,6 +521,7 @@ const DecisionSignalsPage: React.FC = () => {
     const requestId = requestIdRef.current + 1;
     requestIdRef.current = requestId;
     setLoading(true);
+    setError(null);
     try {
       const response = await decisionSignalsApi.list(toListParams(appliedFilters, nextPage));
       if (requestIdRef.current !== requestId) return;
@@ -1149,7 +1151,7 @@ const DecisionSignalsPage: React.FC = () => {
               </div>
               <div className="rounded-lg border border-border/50 bg-background/40 p-3">
                 <p className="text-xs text-secondary-text">{t('decisionSignals.horizon')}</p>
-                <p className="mt-1 text-sm font-semibold text-foreground">{preview.horizon ?? '-'}</p>
+                <p className="mt-1 text-sm font-semibold text-foreground">{getDecisionSignalRecordedHorizon(preview.horizon, t)}</p>
               </div>
             </div>
             <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
@@ -1353,18 +1355,17 @@ const DecisionSignalsPage: React.FC = () => {
           />
         ) : null}
 
-        <div className="flex items-center justify-between gap-3">
-          <p className="text-sm text-secondary-text">{t('decisionSignals.total', { total })}</p>
-          {loading ? <span className="text-xs text-secondary-text">{t('common.loading')}...</span> : null}
-        </div>
+        {!error ? <p className="text-sm text-secondary-text" role="status">
+          {loading ? `${t('common.loading')}…` : t('decisionSignals.total', { total })}
+        </p> : null}
 
-        {!loading && items.length === 0 ? (
+        {!error && (items.length === 0 ? (!loading && (
           <EmptyState
             title={t('decisionSignals.emptyTitle')}
             description={t('decisionSignals.emptyDescription')}
             icon={<Activity className="h-7 w-7" />}
           />
-        ) : (
+        )) : (
           <div className="grid gap-3 xl:grid-cols-2">
             {items.map((item) => (
               <DecisionSignalCard
@@ -1375,9 +1376,9 @@ const DecisionSignalsPage: React.FC = () => {
               />
             ))}
           </div>
-        )}
+        ))}
 
-        <Pagination currentPage={page} totalPages={totalPages} onPageChange={setPage} />
+        {!error ? <Pagination currentPage={page} totalPages={totalPages} onPageChange={setPage} /> : null}
 
         {!selected && appliedSourceReportId ? (
           <Card padding="md">

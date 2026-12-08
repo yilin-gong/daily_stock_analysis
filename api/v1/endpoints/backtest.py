@@ -15,10 +15,13 @@ from api.v1.schemas.backtest import (
     BacktestRunResponse,
     BacktestResultItem,
     BacktestResultsResponse,
+    ForecastBacktestPerformance,
     PerformanceMetrics,
 )
 from api.v1.schemas.common import ErrorResponse
+from src.config import get_config
 from src.services.backtest_service import BacktestService
+from src.services.forecast_backtest import evaluate_forecast_performance
 from src.storage import DatabaseManager
 
 logger = logging.getLogger(__name__)
@@ -26,6 +29,23 @@ logger = logging.getLogger(__name__)
 router = APIRouter()
 
 BacktestAnalysisPhaseQuery = Literal["premarket", "intraday", "postmarket", "unknown"]
+
+
+@router.get(
+    "/forecast-performance",
+    response_model=ForecastBacktestPerformance,
+    summary="按报告保存后交易窗口评估美股 AI 方向",
+)
+def get_forecast_performance(
+    horizon_days: int = Query(1, ge=1, le=120),
+    lookback_days: int = Query(60, ge=1, le=365),
+    db_manager: DatabaseManager = Depends(get_database_manager),
+) -> ForecastBacktestPerformance:
+    performance = evaluate_forecast_performance(
+        db_manager, horizon_days=horizon_days, lookback_days=lookback_days,
+        neutral_band_pct=get_config().backtest_neutral_band_pct,
+    )
+    return ForecastBacktestPerformance(**performance)
 
 
 def _validate_analysis_date_range(

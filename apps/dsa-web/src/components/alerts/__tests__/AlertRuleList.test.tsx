@@ -129,6 +129,17 @@ describe('AlertRuleList', () => {
     expect(onPageChange).toHaveBeenCalledWith(2);
   });
 
+  it('distinguishes an empty filter and identifies the row of a simulation button', () => {
+    renderList({ rules: [], total: 0, alertTypeFilter: 'volume_spike' });
+    expect(screen.getByText('没有符合筛选条件的告警规则')).toBeInTheDocument();
+    expect(screen.queryByText('暂无告警规则')).not.toBeInTheDocument();
+  });
+
+  it('provides each simulation button with its own rule as a description', () => {
+    renderList();
+    expect(screen.getAllByRole('button', { name: '模拟评估' })[0]).toHaveAccessibleDescription(/茅台价格突破/);
+  });
+
   it('uses backend cooldownActive instead of parsing cooldownUntil locally', () => {
     renderList({
       rules: [

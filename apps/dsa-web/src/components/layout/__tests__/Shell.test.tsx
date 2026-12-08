@@ -2,6 +2,7 @@ import { fireEvent, render, screen } from '@testing-library/react';
 import { MemoryRouter, useLocation } from 'react-router-dom';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { ThemeProvider } from '../../theme/ThemeProvider';
+import { AppPage } from '../../common/AppPage';
 import { Shell } from '../Shell';
 
 const mockLogout = vi.fn().mockResolvedValue(undefined);
@@ -97,6 +98,15 @@ describe('Shell', () => {
     );
 
     expect(screen.queryByRole('button', { name: '桌面端更新' })).not.toBeInTheDocument();
+  });
+
+  it('lets keyboard users skip to the single page landmark', () => {
+    render(<MemoryRouter initialEntries={['/data']}><ThemeProvider><Shell><AppPage>Page content</AppPage></Shell></ThemeProvider></MemoryRouter>);
+    const skip = screen.getByRole('link', { name: '跳到页面内容' });
+    const main = screen.getByRole('main');
+    expect(skip).toHaveAttribute('href', `#${main.id}`);
+    fireEvent.click(skip);
+    expect(main).toHaveFocus();
   });
 
   it('supports both keyboard shortcuts and restores focus when dismissed', () => {

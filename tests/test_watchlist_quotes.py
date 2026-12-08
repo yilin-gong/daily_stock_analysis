@@ -87,6 +87,8 @@ def test_public_watchlist_schedule_respects_independent_jobs_and_eligible_symbol
     assert not response.auto_quotes_enabled and response.hourly_analysis_enabled
     assert response.next_refresh_at is None and response.next_review_at is None
     assert response.next_analysis_at is not None
+    assert response.next_scheduled_extended_refresh_at is None
+    assert response.next_market_phase_at.isoformat() == "2026-12-04T21:00:00+00:00"
 
     _freeze_schedule(monkeypatch, tmp_path, now, hourly=False)
     response = quotes.read_watchlist_quotes(["MSFT"])
@@ -98,6 +100,8 @@ def test_public_watchlist_schedule_respects_independent_jobs_and_eligible_symbol
     response = quotes.read_watchlist_quotes(["600519"])
     assert response.next_refresh_at is None and response.next_analysis_at is None
     assert response.next_review_at is not None
+    assert response.next_scheduled_extended_refresh_at is None
+    assert response.regular_session_open_at is not None
     index_only = quotes.read_watchlist_quotes(["^GSPC"])
     assert index_only.next_refresh_at is not None and index_only.next_analysis_at is None
 
@@ -105,6 +109,46 @@ def test_public_watchlist_schedule_respects_independent_jobs_and_eligible_symbol
     response = quotes.read_watchlist_quotes(["MSFT"])
     assert response.market_state == "unknown"
     assert response.next_refresh_at is None and response.next_analysis_at is None and response.next_review_at is None
+    assert response.next_market_phase_at is None and response.next_scheduled_extended_refresh_at is None
+    assert response.regular_session_open_at is None and response.regular_session_close_at is None
+
+
+@pytest.mark.parametrize(
+    "when, state, phase, boundary, nominal, regular_open, regular_close",
+    [
+        ("2026-12-07T08:59:59Z", "closed", None, "2026-12-07T09:00Z", "2026-12-07T09:00Z", "2026-12-07T14:30Z", "2026-12-07T21:00Z"),
+        ("2026-12-07T09:00:00Z", "closed", "premarket", "2026-12-07T14:30Z", "2026-12-07T09:05Z", "2026-12-07T14:30Z", "2026-12-07T21:00Z"),
+        ("2026-12-07T14:29:00Z", "closed", "premarket", "2026-12-07T14:30Z", "2026-12-07T21:00Z", "2026-12-07T14:30Z", "2026-12-07T21:00Z"),
+        ("2026-12-07T14:30:00Z", "open", None, "2026-12-07T21:00Z", "2026-12-07T21:00Z", "2026-12-07T14:30Z", "2026-12-07T21:00Z"),
+        ("2026-12-07T15:00:00Z", "open", None, "2026-12-07T21:00Z", "2026-12-07T21:00Z", "2026-12-07T14:30Z", "2026-12-07T21:00Z"),
+        ("2026-12-07T21:00:00Z", "closed", "postmarket", "2026-12-08T01:00Z", "2026-12-07T21:05Z", "2026-12-07T14:30Z", "2026-12-07T21:00Z"),
+        ("2026-12-08T00:58:00Z", "closed", "postmarket", "2026-12-08T01:00Z", "2026-12-08T09:00Z", "2026-12-07T14:30Z", "2026-12-07T21:00Z"),
+        ("2026-12-08T01:00:00Z", "closed", None, "2026-12-08T09:00Z", "2026-12-08T09:00Z", "2026-12-07T14:30Z", "2026-12-07T21:00Z"),
+        ("2026-11-26T15:00:00Z", "closed", None, "2026-11-27T09:00Z", "2026-11-27T09:00Z", None, None),
+        ("2026-11-27T17:59:59Z", "open", None, "2026-11-27T18:00Z", "2026-11-27T18:00Z", "2026-11-27T14:30Z", "2026-11-27T18:00Z"),
+        ("2026-11-27T18:00:00Z", "closed", "postmarket", "2026-11-27T22:00Z", "2026-11-27T18:05Z", "2026-11-27T14:30Z", "2026-11-27T18:00Z"),
+        ("2026-11-27T21:58:00Z", "closed", "postmarket", "2026-11-27T22:00Z", "2026-11-30T09:00Z", "2026-11-27T14:30Z", "2026-11-27T18:00Z"),
+        ("2026-11-27T22:00:00Z", "closed", None, "2026-11-30T09:00Z", "2026-11-30T09:00Z", "2026-11-27T14:30Z", "2026-11-27T18:00Z"),
+        ("2026-11-28T15:00:00Z", "closed", None, "2026-11-30T09:00Z", "2026-11-30T09:00Z", None, None),
+        ("2026-03-09T14:00:00Z", "open", None, "2026-03-09T20:00Z", "2026-03-09T20:00Z", "2026-03-09T13:30Z", "2026-03-09T20:00Z"),
+    ],
+)
+def test_watchlist_clock_metadata_follows_exchange_phase_and_skips_catchup(
+    when, state, phase, boundary, nominal, regular_open, regular_close, tmp_path, monkeypatch,
+):
+    _freeze_schedule(monkeypatch, tmp_path, when)
+    monkeypatch.setattr(extended, "fetch_extended_watchlist_quotes", lambda *args, **kwargs: pytest.fail("read fetched a quote"))
+
+    result = quotes.read_watchlist_quotes(["AAPL"])
+
+    assert (result.market_state, result.extended_market_phase) == (state, phase)
+    assert result.next_market_phase_at == datetime.fromisoformat(boundary)
+    assert result.next_scheduled_extended_refresh_at == datetime.fromisoformat(nominal)
+    assert result.regular_session_open_at == (datetime.fromisoformat(regular_open) if regular_open else None)
+    assert result.regular_session_close_at == (datetime.fromisoformat(regular_close) if regular_close else None)
+    if when == "2026-12-07T15:00:00Z":
+        assert result.next_extended_refresh_at == datetime.fromisoformat(when) + timedelta(seconds=30)
+        assert result.next_refresh_at == datetime.fromisoformat("2026-12-07T15:30Z")
 
 
 def test_us_symbols_keep_order_and_canonicalize_ticker_aliases():
@@ -256,6 +300,8 @@ def test_weekend_cold_backfill_is_durable_coalesced_and_dated(tmp_path, monkeypa
     assert row["post_market"]["reference_date"] == "2026-12-04"
     assert row["post_market"]["change_percent"] == pytest.approx(10)
     assert snapshot["next_extended_refresh_at"] == "2026-12-05T16:30:00Z"
+    assert snapshot["next_market_phase_at"] == snapshot["next_scheduled_extended_refresh_at"] == "2026-12-07T09:00:00Z"
+    assert snapshot["regular_session_open_at"] is None and snapshot["regular_session_close_at"] is None
     assert len(calls) == 2
 
     # Both retry counters were persisted. Only the missing symbol retries,

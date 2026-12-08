@@ -1,4 +1,9 @@
-.block { display: grid; justify-items: end; gap: .28rem; min-width: 0; color: hsl(var(--secondary-text)); }
+.block { display: grid; justify-items: end; gap: .32rem; min-width: 0; color: hsl(var(--secondary-text)); }
+.topline { display: flex; flex-wrap: wrap; align-items: center; gap: .26rem .65rem; }
+.marketState { display: inline-flex; align-items: center; gap: .35rem; padding: .16rem .48rem; border-radius: .36rem; background: hsl(var(--muted) / .7); color: hsl(var(--foreground)); font-size: .74rem; font-weight: 650; }
+.marketState > span { width: .42rem; height: .42rem; border-radius: 50%; background: currentColor; }
+.marketState[data-phase='open'] { color: var(--research-accent); background: color-mix(in srgb, var(--research-accent) 10%, transparent); }
+.marketState:is([data-phase='premarket'], [data-phase='postmarket']) { color: color-mix(in srgb, hsl(var(--primary)) 48%, hsl(var(--foreground))); background: hsl(var(--primary) / .1); }
 .clock, .schedule { display: flex; flex-wrap: wrap; align-items: baseline; gap: .18rem .55rem; }
 .clock { font-size: .8rem; }
 .clock svg { flex: none; align-self: center; }
@@ -9,8 +14,11 @@
 .schedule strong, .schedule time { font-variant-numeric: tabular-nums; color: hsl(var(--foreground)); }
 .schedule strong { font-weight: 600; }
 
-@media (max-width: 520px) {
+@media (max-width: 850px) {
   .block { width: 100%; justify-items: start; }
+}
+@media (max-width: 520px) {
+  .topline { gap: .2rem .5rem; }
   .clock { gap: .18rem .4rem; font-size: .74rem; }
   .clock svg { display: none; }
 }

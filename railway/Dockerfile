@@ -204,6 +204,10 @@ COPY --from=runtime-patches --chmod=0444 /tmp/us_screening/models.py /app/src/se
 COPY --from=runtime-patches --chmod=0444 /tmp/us_screening/screening_service.py /app/src/services/screening_service.py
 COPY --chmod=0444 screening_us_snapshot.py /app/src/services/screening/snapshot_us_watchlist.py
 COPY --chmod=0444 us_momentum_liquidity.yaml /app/src/services/screening/strategies/us_momentum_liquidity.yaml
+COPY --chmod=0444 us_momentum_6_1.yaml /app/src/services/screening/strategies/us_momentum_6_1.yaml
+COPY --chmod=0444 us_near_52w_high.yaml /app/src/services/screening/strategies/us_near_52w_high.yaml
+COPY --chmod=0444 us_volume_breakout_20d.yaml /app/src/services/screening/strategies/us_volume_breakout_20d.yaml
+COPY --chmod=0444 us_low_volatility_63d.yaml /app/src/services/screening/strategies/us_low_volatility_63d.yaml
 COPY --chmod=0444 watchlist_quotes.py /app/src/services/watchlist_quotes.py
 COPY --chmod=0444 watchlist_app.py /app/api/app.py
 COPY --chmod=0444 watchlist_stocks.py /app/api/v1/endpoints/stocks.py

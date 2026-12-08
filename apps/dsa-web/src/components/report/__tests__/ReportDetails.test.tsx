@@ -73,4 +73,24 @@ describe('ReportDetails', () => {
     const { container } = render(<ReportDetails />);
     expect(container).toBeEmptyDOMElement();
   });
+
+  it('announces independent disclosure states and their controlled panels', () => {
+    render(<ReportDetails details={{ rawResult: { score: 82 }, contextSnapshot: { window: '30d' } }} />);
+    const raw = screen.getByRole('button', { name: '原始分析结果' });
+    const snapshot = screen.getByRole('button', { name: '分析快照' });
+    const rawPanel = document.getElementById(raw.getAttribute('aria-controls') ?? '');
+    const snapshotPanel = document.getElementById(snapshot.getAttribute('aria-controls') ?? '');
+
+    expect(raw).toHaveAttribute('aria-expanded', 'false');
+    expect(rawPanel).toHaveAttribute('hidden');
+    expect(snapshot).toHaveAttribute('aria-expanded', 'false');
+    expect(snapshotPanel).toHaveAttribute('hidden');
+    fireEvent.click(raw);
+    expect(raw).toHaveAttribute('aria-expanded', 'true');
+    expect(rawPanel).toBeVisible();
+    expect(snapshotPanel).toHaveAttribute('hidden');
+    fireEvent.click(raw);
+    expect(raw).toHaveAttribute('aria-expanded', 'false');
+    expect(rawPanel).toHaveAttribute('hidden');
+  });
 });

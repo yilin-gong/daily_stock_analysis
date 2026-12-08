@@ -240,13 +240,17 @@ export function StockMarketStructureButton({ scope, stockName, language, compact
   const { language: uiLanguage } = useUiLanguage();
   const [open, setOpen] = useState(false);
   const copy = MARKET_STRUCTURE_TEXT[language ?? uiLanguage];
+  const openDrawer = (event: React.MouseEvent<HTMLButtonElement>) => {
+    event.currentTarget.focus({ preventScroll: true });
+    setOpen(true);
+  };
   return <>
     {compact ? <Tooltip content={copy.title}>
-      <button type="button" aria-label={`${copy.title} · ${scope.stockCode}`} aria-haspopup="dialog"
+      <button type="button" aria-label={`${copy.title} · ${scope.stockCode}`} aria-haspopup="dialog" aria-expanded={open}
         className="grid size-11 place-items-center rounded-md text-secondary hover:bg-hover hover:text-foreground focus-visible:outline-2 focus-visible:outline-cyan"
-        onClick={() => setOpen(true)}><Activity size={16} aria-hidden="true" /></button>
-    </Tooltip> : <Button type="button" variant="ghost" size="sm" aria-haspopup="dialog" className="min-h-11 gap-1.5 px-2"
-      onClick={() => setOpen(true)}><Activity className="size-4" aria-hidden="true" />{copy.title}</Button>}
+        onClick={openDrawer}><Activity size={16} aria-hidden="true" /></button>
+    </Tooltip> : <Button type="button" variant="ghost" size="sm" aria-haspopup="dialog" aria-expanded={open} className="min-h-11 gap-1.5 px-2"
+      onClick={openDrawer}><Activity className="size-4" aria-hidden="true" />{copy.title}</Button>}
     {open ? <MarketStructureDrawer key={`${scope.stockCode}:${scope.reportId ?? 'latest'}:${scope.reportCutoff ?? ''}`}
       scope={scope} stockName={stockName} copy={copy} onClose={() => setOpen(false)} /> : null}
   </>;

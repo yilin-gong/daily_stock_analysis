@@ -320,7 +320,7 @@ describe('HomePage', () => {
     });
   });
 
-  it('places the key dates below US sectors and uses one shared snapshot with the main dashboard', async () => {
+  it('leads with the watchlist and separates current alerts from the market and calendar sections', async () => {
     vi.stubEnv('VITE_DSA_DEFAULT_MARKET', 'us');
     try {
       vi.mocked(historyApi.getList).mockResolvedValue({ total: 0, page: 1, limit: 20, items: [] });
@@ -344,13 +344,20 @@ describe('HomePage', () => {
       const panel = screen.getByRole('region', { name: '美股板块' });
       const keyDates = screen.getByRole('region', { name: '关键日期' });
       const watchlist = screen.getByRole('region', { name: '自选股与报告' });
+      const attention = screen.getByRole('region', { name: '现在需要看' });
+      const context = screen.getByRole('region', { name: '市场与日历' });
+      const weekly = within(context).getByRole('region', { name: '本周持仓事件' });
       expect(await within(panel).findByText('暂无板块行情')).toBeVisible();
       expect(await within(keyDates).findByRole('link', { name: '美国劳工统计局' })).toHaveAttribute('href', 'https://www.bls.gov/schedule/');
-      expect(keyDates.closest('aside')).toBe(panel.closest('aside'));
+      expect(context).toContainElement(panel);
+      expect(context).toContainElement(keyDates);
+      expect(context).not.toContainElement(attention);
       expect(screen.getAllByRole('region', { name: '关键日期' })).toHaveLength(1);
-      expect(panel.compareDocumentPosition(keyDates) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-      expect(watchlist.compareDocumentPosition(panel) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-      expect(await within(screen.getByRole('region', { name: '现在需要看' })).findByText('已取得的数据中暂无新变化。')).toBeVisible();
+      expect(watchlist.compareDocumentPosition(attention) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      expect(attention.compareDocumentPosition(weekly) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      expect(await within(attention).findByText('已取得的数据中暂无新变化。')).toBeVisible();
+      expect(within(watchlist).getByRole('heading', { name: '自选股', level: 2 })).toBeVisible();
+      expect(within(context).getByRole('heading', { name: '关键日期', level: 3 })).toBeVisible();
       expect(homeAttentionApi.getSnapshot).toHaveBeenCalledOnce();
       expect(screen.queryByRole('region', { name: '最近报告' })).not.toBeInTheDocument();
       expect(screen.queryByRole('region', { name: '分析报告' })).not.toBeInTheDocument();
@@ -379,7 +386,8 @@ describe('HomePage', () => {
       render(<MemoryRouter><HomePage /></MemoryRouter>);
 
       const schedule = within(screen.getByTestId('home-update-schedule'));
-      expect(await schedule.findByText('行情、自选分析')).toBeVisible();
+      expect(await schedule.findByText('常规盘行情、自选分析')).toBeVisible();
+      expect(screen.getByTestId('home-market-state')).toHaveTextContent('常规交易中');
       expect(screen.getByTestId('home-update-schedule').querySelector('time')).toHaveAttribute('datetime', next);
       const row = within(await screen.findByTestId('watchlist-row-AAPL'));
       expect(await row.findByText('US$154.32')).toBeVisible();
@@ -415,8 +423,11 @@ describe('HomePage', () => {
       const section = screen.getByRole('region', { name: '现在需要看' });
       const search = screen.getByRole('combobox', { name: '股票代码或名称' });
       const ledger = screen.getByRole('region', { name: '自选股与报告' });
-      expect(search.compareDocumentPosition(section) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-      expect(section.compareDocumentPosition(ledger) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      expect(search.compareDocumentPosition(ledger) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      expect(ledger.compareDocumentPosition(section) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      fireEvent.click(screen.getByRole('link', { name: '看提醒' }));
+      expect(screen.getByRole('region', { name: '近期提醒' })).toHaveFocus();
+      expect(navigateMock).not.toHaveBeenCalled();
       const trigger = await within(section).findByRole('button', { name: /AAPL.*持有 → 减仓/ });
       trigger.focus();
       fireEvent.click(trigger);
@@ -767,7 +778,7 @@ describe('HomePage', () => {
     expect(screen.getByText('贵州茅台 历史运行流')).toBeInTheDocument();
   });
 
-  it('shows market review history in the stock bar', async () => {
+  it('opens the saved market review from above the watchlist and keeps its stock bar history', async () => {
     vi.mocked(historyApi.getStockBarList).mockResolvedValue({
       total: 1,
       items: [{
@@ -787,7 +798,9 @@ describe('HomePage', () => {
           total: 1,
           page: 1,
           limit: 10,
-          items: [marketReviewHistoryItem],
+          items: [{ ...marketReviewHistoryItem, marketReview: {
+            region: 'us', sessionDate: '2026-03-18', indices: [], sectors: [],
+          } }],
         });
       }
       return Promise.resolve({
@@ -805,6 +818,18 @@ describe('HomePage', () => {
       </MemoryRouter>,
     );
 
+    const shortcut = await screen.findByRole('button', { name: /^大盘复盘历史/ });
+    expect(shortcut.querySelector('time')).toHaveAttribute('datetime', '2026-03-18');
+    expect(within(shortcut).getByText(/交易日/)).toBeInTheDocument();
+    const watchlist = screen.getByTestId('home-stock-workspace');
+    expect(shortcut.compareDocumentPosition(watchlist) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    fireEvent.click(shortcut);
+    expect(await screen.findByText('大盘复盘摘要')).toBeInTheDocument();
+    expect(historyApi.getDetail).toHaveBeenCalledWith(marketReviewHistoryItem.id);
+    expect(analysisApi.triggerMarketReview).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: '返回看板' }));
+    await waitFor(() => expect(shortcut).toHaveFocus());
+
     const workspace = await openHistoryWorkspace();
     const newerStockButton = await within(workspace).findByRole('button', { name: /AAPL/ });
     const marketButton = within(workspace).getByRole('button', { name: /MARKET/ });
@@ -820,6 +845,23 @@ describe('HomePage', () => {
     fireEvent.click(marketButton);
 
     expect(await screen.findByText('大盘复盘摘要')).toBeInTheDocument();
+  });
+
+  it('distinguishes a failed market review history load from an empty one and retries', async () => {
+    let fail = true;
+    vi.mocked(historyApi.getList).mockImplementation(async (params: { reportType?: string } = {}) => {
+      if (params.reportType === 'market_review' && fail) throw new Error('offline');
+      return { total: 0, page: 1, limit: 10, items: [] };
+    });
+    render(<MemoryRouter><HomePage /></MemoryRouter>);
+
+    expect(await screen.findByText('记录读取失败')).toBeVisible();
+    expect(screen.queryByText('暂无大盘复盘')).not.toBeInTheDocument();
+    fail = false;
+    fireEvent.click(screen.getByRole('button', { name: '重试' }));
+    expect(await screen.findByText('暂无大盘复盘')).toBeVisible();
+    expect(screen.queryByRole('button', { name: /^大盘复盘历史/ })).not.toBeInTheDocument();
+    expect(analysisApi.triggerMarketReview).not.toHaveBeenCalled();
   });
 
   it('treats timezone-less stock-bar timestamps as Shanghai local time for watchlist pending state', async () => {
@@ -2620,11 +2662,50 @@ describe('HomePage', () => {
     const taskRefreshCallsBeforeSubmit = vi.mocked(analysisApi.getTasks).mock.calls.length;
     fireEvent.click(analyzeAll);
 
-    expect(await screen.findByText('已提交 51 个任务，0 个正在运行')).toHaveAttribute('role', 'status');
+    expect(await screen.findByText('已将 51 个新任务加入队列。')).toHaveAttribute('role', 'status');
     expect(analysisApi.analyzeAsync).toHaveBeenCalledTimes(2);
     expect(vi.mocked(analysisApi.analyzeAsync).mock.calls[0]?.[0].stockCodes).toHaveLength(50);
     expect(vi.mocked(analysisApi.analyzeAsync).mock.calls[1]?.[0].stockCodes).toHaveLength(1);
     expect(vi.mocked(analysisApi.getTasks).mock.calls.length).toBeGreaterThan(taskRefreshCallsBeforeSubmit);
+  });
+
+  it('keeps the 43-task submission receipt separate from live queued, processing and completed states', async () => {
+    const codes = configureWatchlistBatch(43);
+    const queued = {
+      taskId: 'task-first', stockCode: codes[0], status: 'pending' as const, progress: 0,
+      reportType: 'detailed', createdAt: '2026-12-07T17:00:00Z',
+    };
+    const running = { ...queued, taskId: 'task-second', stockCode: codes[1], status: 'processing' as const, progress: 10 };
+    let submitted = false;
+    vi.mocked(analysisApi.analyzeAsync).mockImplementation(async () => {
+      submitted = true;
+      return {
+        accepted: codes.map((stockCode, index) => ({
+          stockCode, taskId: [queued.taskId, running.taskId][index] ?? `task-${index}`, status: 'pending',
+        })),
+        duplicates: [], message: 'accepted',
+      };
+    });
+    vi.mocked(analysisApi.getTasks).mockImplementation(async () => submitted
+      ? { total: 2, pending: 1, processing: 1, tasks: [queued, running] }
+      : { total: 0, pending: 0, processing: 0, tasks: [] });
+
+    render(<MemoryRouter><HomePage /></MemoryRouter>);
+    fireEvent.click(await screen.findByRole('button', { name: '分析全部自选' }));
+
+    const receipt = await screen.findByText('已将 43 个新任务加入队列。');
+    expect(receipt).toHaveAttribute('role', 'status');
+    expect(screen.queryByText(/0 个正在运行/)).not.toBeInTheDocument();
+    expect(screen.getAllByText('1 等待中').length).toBeGreaterThan(0);
+    expect(screen.getAllByText('1 进行中').length).toBeGreaterThan(0);
+
+    act(() => {
+      useStockPoolStore.getState().syncTaskUpdated({ ...queued, status: 'completed', progress: 100 });
+      useStockPoolStore.getState().syncTaskUpdated({ ...running, status: 'completed', progress: 100 });
+    });
+    expect(screen.queryByText('1 等待中')).not.toBeInTheDocument();
+    expect(screen.queryByText('1 进行中')).not.toBeInTheDocument();
+    expect(receipt).toHaveTextContent('已将 43 个新任务加入队列。');
   });
 
   it('deduplicates index aliases while keeping the same-code stock in analyze-all (PR #2312)', async () => {
@@ -2719,8 +2800,8 @@ describe('HomePage', () => {
     const taskRefreshCallsBeforeSubmit = vi.mocked(analysisApi.getTasks).mock.calls.length;
     fireEvent.click(screen.getByRole('button', { name: '分析全部自选' }));
 
-    const status = await screen.findByText(/已确认提交 45 个任务，5 个正在运行；另有 1 只未确认/);
-    expect(status).toHaveTextContent('已停止后续提交并刷新任务列表');
+    const status = await screen.findByText(/已将 45 个新任务加入队列。5 个标的已有任务，本次跳过。1 个标的的提交结果未确认/);
+    expect(status).not.toHaveTextContent('尚未提交');
     expect(status).toHaveTextContent('服务端访问外部依赖时超时');
     expect(analysisApi.analyzeAsync).toHaveBeenCalledTimes(2);
     expect(vi.mocked(analysisApi.getTasks).mock.calls.length).toBeGreaterThan(taskRefreshCallsBeforeSubmit);
@@ -2748,13 +2829,13 @@ describe('HomePage', () => {
     const taskRefreshCallsBeforeSubmit = vi.mocked(analysisApi.getTasks).mock.calls.length;
     fireEvent.click(screen.getByRole('button', { name: '分析全部自选' }));
 
-    const status = await screen.findByText(/已确认提交 40 个任务，0 个正在运行；另有 11 只未确认/);
+    const status = await screen.findByText(/已将 40 个新任务加入队列。10 个标的的提交结果未确认。另有 1 个标的尚未提交/);
     expect(status).toHaveTextContent('本组请求 50 只，仅确认 40 只');
     expect(analysisApi.analyzeAsync).toHaveBeenCalledTimes(1);
     expect(vi.mocked(analysisApi.getTasks).mock.calls.length).toBeGreaterThan(taskRefreshCallsBeforeSubmit);
   });
 
-  it('refreshes the task list and reports a full failure when the first chunk fails', async () => {
+  it('distinguishes an unconfirmed first request from later batches never sent', async () => {
     configureWatchlistBatch(51);
     vi.mocked(analysisApi.analyzeAsync).mockRejectedValueOnce(new Error('gateway timeout'));
 
@@ -2768,13 +2849,14 @@ describe('HomePage', () => {
     const taskRefreshCallsBeforeSubmit = vi.mocked(analysisApi.getTasks).mock.calls.length;
     fireEvent.click(screen.getByRole('button', { name: '分析全部自选' }));
 
-    expect(await screen.findByText(/服务端访问外部依赖时超时/)).toBeInTheDocument();
-    expect(screen.queryByText(/已确认提交/)).not.toBeInTheDocument();
+    const status = await screen.findByText(/50 个标的的提交结果未确认。另有 1 个标的尚未提交/);
+    expect(status).toHaveTextContent('服务端访问外部依赖时超时');
+    expect(status).not.toHaveTextContent('加入队列');
     expect(analysisApi.analyzeAsync).toHaveBeenCalledTimes(1);
     expect(vi.mocked(analysisApi.getTasks).mock.calls.length).toBeGreaterThan(taskRefreshCallsBeforeSubmit);
   });
 
-  it('counts a single-stock duplicate as a confirmed running task', async () => {
+  it('counts a single-stock conflict as skipped for an existing task without guessing its current phase', async () => {
     configureWatchlistBatch(1);
     vi.mocked(analysisApi.analyzeAsync).mockRejectedValueOnce(
       new DuplicateTaskError('T001', 'existing-task', 'T001 is already running'),
@@ -2789,7 +2871,7 @@ describe('HomePage', () => {
     await openWatchlistManagement();
     fireEvent.click(screen.getByRole('button', { name: '分析全部自选' }));
 
-    expect(await screen.findByText('已提交 0 个任务，1 个正在运行')).toBeInTheDocument();
+    expect(await screen.findByText('1 个标的已有任务，本次跳过。')).toBeInTheDocument();
     expect(analysisApi.analyzeAsync).toHaveBeenCalledTimes(1);
   });
 
@@ -2835,7 +2917,8 @@ describe('HomePage', () => {
 
     // 40 accepted + 5 duplicates + 5 rejected = 50 = full chunk, so the next
     // chunk is submitted (2 analyzeAsync calls), not reported as incomplete.
-    expect(await screen.findByText(/已提交 41 个任务，5 个正在运行，5 个被拒绝/)).toBeInTheDocument();
+    const status = await screen.findByText(/已将 41 个新任务加入队列。5 个标的已有任务，本次跳过。服务端拒绝了 5 个标的的提交/);
+    expect(status).toHaveTextContent('unregistered CSI index');
     expect(analysisApi.analyzeAsync).toHaveBeenCalledTimes(2);
     expect(vi.mocked(analysisApi.getTasks).mock.calls.length).toBeGreaterThan(taskRefreshCallsBeforeSubmit);
   });
@@ -3834,7 +3917,7 @@ describe('HomePage', () => {
     expect(screen.queryByRole('button', { name: /重新分析/ })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: '就这份报告提问' })).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: '重新复盘' })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: '历史趋势' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '大盘复盘历史' })).toBeInTheDocument();
     expect(historyApi.getMarkdown).toHaveBeenCalledWith(marketReviewHistoryReport.meta.id);
 
     expect(analysisApi.analyzeAsync).not.toHaveBeenCalled();

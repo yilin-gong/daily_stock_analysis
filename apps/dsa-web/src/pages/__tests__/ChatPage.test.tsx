@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { StrictMode, useState } from 'react';
 import { createMemoryRouter, MemoryRouter, RouterProvider } from 'react-router-dom';
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -1318,9 +1318,9 @@ describe('ChatPage', () => {
     });
   });
 
-  it('keeps assistant message actions directly activatable in the DOM', async () => {
+  it('places directly activatable answer actions after the message and exposes keyboard-scrollable tables', async () => {
     mockStoreState.messages = [
-      { id: 'assistant-1', role: 'assistant', content: '趋势偏强', skillName: '趋势分析' },
+      { id: 'assistant-1', role: 'assistant', content: '趋势偏强\n\n|指标|数值|\n|---|---|\n|营收|50|', skillName: '趋势分析' },
     ];
 
     render(
@@ -1331,8 +1331,14 @@ describe('ChatPage', () => {
 
     const exportButton = await screen.findByRole('button', { name: '导出此条消息为 Markdown' });
     const actionGroup = exportButton.parentElement;
+    const transcript = screen.getByRole('log');
+    const answerTable = within(transcript).getByRole('region', { name: '回答中的数据表' });
 
-    expect(actionGroup).toHaveClass('chat-message-actions');
+    expect(within(transcript).getByText('助手')).toBeInTheDocument();
+    expect(answerTable).toHaveAttribute('tabindex', '0');
+    expect(within(answerTable).getByRole('cell', { name: '营收' })).toBeVisible();
+    expect(answerTable.compareDocumentPosition(exportButton) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(exportButton).toHaveClass('min-h-11');
     expect(actionGroup?.className).not.toMatch(/pointer-events-none|opacity-0/);
   });
 

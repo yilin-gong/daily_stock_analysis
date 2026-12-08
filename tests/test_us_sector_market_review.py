@@ -261,6 +261,11 @@ def test_holiday_is_rejected_and_verified_partial_close_archives_without_news_bu
     schedule, search, generate, persist = Mock(), Mock(), Mock(), Mock()
     monkeypatch.setattr(market_analyzer, "schedule_us_sector_news_refresh", schedule)
     monkeypatch.setattr(market_analyzer, "add_us_sector_news", lambda snapshot, **_: snapshot)
+    fetch_indices = Mock(return_value={
+        "^GSPC": {date(2026, 11, 25): 100.0, date(2026, 11, 27): 101.0},
+        "^IXIC": {date(2026, 11, 25): 300.0},
+    })
+    monkeypatch.setattr(market_analyzer, "_fetch_yahoo", fetch_indices)
     monkeypatch.setattr(analyzer, "search_market_news", search)
     monkeypatch.setattr(analyzer, "generate_market_review", generate)
     monkeypatch.setattr(market_review, "MarketAnalyzer", lambda **_: analyzer)
@@ -276,12 +281,16 @@ def test_holiday_is_rejected_and_verified_partial_close_archives_without_news_bu
         side_effect.assert_not_called()
     if target.day == 26:
         assert result is None
+        fetch_indices.assert_not_called()
         persist.assert_not_called()
         notifier.save_report_to_file.assert_not_called()
     else:
         archived = result.market_review_payload["us_sector_snapshot"]
         assert archived["as_of_date"] == "2026-11-27" and archived["status"] == "partial"
         assert archived["coverage"]["priced_sectors"] == 1 and len(archived["sectors"]) == 11
+        assert [(row["code"], row["session_date"], row["current"]) for row in result.market_review_payload["indices"]] == [
+            ("SPX", "2026-11-27", 101.0),
+        ]
         assert "行情覆盖 1/11" in result.report
         sector_review = result.market_review_payload["us_sector_review"]
         assert sector_review["coverage"]["priced"] == 1 and sector_review["spread_pp"] is None

@@ -2975,28 +2975,49 @@ class DatabaseManager(metaclass=_DatabaseManagerMeta):
             payload["result"] = result if isinstance(result, dict) else {}
         return payload
 
-    def get_recent_news(self, code: str, days: int = 7, limit: int = 20) -> List[NewsIntel]:
+    def get_recent_news(
+        self,
+        code: str,
+        days: int = 7,
+        limit: int = 20,
+        *,
+        codes: Optional[Tuple[str, ...]] = None,
+        fetched_from: Optional[datetime] = None,
+        fetched_through: Optional[datetime] = None,
+        published_from: Optional[datetime] = None,
+        published_through: Optional[datetime] = None,
+    ) -> List[NewsIntel]:
         """
         获取指定股票最近 N 天的新闻情报
         """
-        cutoff_date = datetime.now() - timedelta(days=days)
+        cutoff_date = fetched_from if fetched_from is not None else datetime.now() - timedelta(days=days)
+        filters = [NewsIntel.code.in_((code,) if codes is None else codes), NewsIntel.fetched_at >= cutoff_date]
+        if fetched_through is not None:
+            filters.append(NewsIntel.fetched_at <= fetched_through)
+        if published_from is not None:
+            filters.append(NewsIntel.published_date >= published_from)
+        if published_through is not None:
+            filters.append(NewsIntel.published_date <= published_through)
 
         with self.get_session() as session:
             results = session.execute(
                 select(NewsIntel)
-                .where(
-                    and_(
-                        NewsIntel.code == code,
-                        NewsIntel.fetched_at >= cutoff_date
-                    )
-                )
-                .order_by(desc(NewsIntel.fetched_at))
+                .where(*filters)
+                .order_by(desc(NewsIntel.fetched_at), desc(NewsIntel.id))
                 .limit(limit)
             ).scalars().all()
 
             return list(results)
 
-    def get_news_intel_by_query_id(self, query_id: str, limit: int = 20) -> List[NewsIntel]:
+    def get_news_intel_by_query_id(
+        self,
+        query_id: str,
+        limit: int = 20,
+        *,
+        codes: Optional[Tuple[str, ...]] = None,
+        fetched_through: Optional[datetime] = None,
+        published_through: Optional[datetime] = None,
+    ) -> List[NewsIntel]:
         """
         根据 query_id 获取新闻情报列表
 
@@ -3007,15 +3028,24 @@ class DatabaseManager(metaclass=_DatabaseManagerMeta):
         Returns:
             NewsIntel 列表（按发布时间或抓取时间倒序）
         """
-        from sqlalchemy import func
+        from sqlalchemy import func, or_
+
+        filters = [NewsIntel.query_id == query_id]
+        if codes is not None:
+            filters.append(NewsIntel.code.in_(codes))
+        if fetched_through is not None:
+            filters.append(NewsIntel.fetched_at <= fetched_through)
+        if published_through is not None:
+            filters.append(or_(NewsIntel.published_date.is_(None), NewsIntel.published_date <= published_through))
 
         with self.get_session() as session:
             results = session.execute(
                 select(NewsIntel)
-                .where(NewsIntel.query_id == query_id)
+                .where(*filters)
                 .order_by(
                     desc(func.coalesce(NewsIntel.published_date, NewsIntel.fetched_at)),
-                    desc(NewsIntel.fetched_at)
+                    desc(NewsIntel.fetched_at),
+                    desc(NewsIntel.id),
                 )
                 .limit(limit)
             ).scalars().all()

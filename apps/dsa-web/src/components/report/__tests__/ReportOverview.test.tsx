@@ -19,6 +19,77 @@ const baseSummary = {
 };
 
 describe('ReportOverview', () => {
+  it('labels the recorded directional forecast apart from the market snapshot and sentiment score', () => {
+    render(<ReportOverview meta={{ ...baseMeta, id: 72, currentPrice: 203.2, changePct: 2.5,
+      responseModel: 'gpt-6.2-sol', requestedModel: 'codex' }}
+    summary={{ ...baseSummary, trendPrediction: '未来走势偏弱', trendPredictionSource: 'model' }} />);
+
+    const forecast = within(screen.getByTestId('report-ai-forecast'));
+    expect(forecast.getByRole('heading', { name: 'AI 方向预测' })).toBeInTheDocument();
+    expect(forecast.getByText('未来走势偏弱')).toBeInTheDocument();
+    expect(forecast.getByText('gpt-6.2-sol')).toBeVisible();
+    expect(forecast.getByText(/报告未记录预测期限.*报告未附复盘结果/)).toBeVisible();
+    expect(forecast.getByRole('link', { name: '查看本报告的信号与复盘' })).toHaveAttribute('href', '/decision-signals?sourceReportId=72');
+    expect(forecast.queryByText('203.20')).not.toBeInTheDocument();
+    expect(screen.getByText('行情快照')).toBeVisible();
+    expect(screen.getByRole('heading', { name: '报告情绪评分' })).toBeInTheDocument();
+    expect(screen.getByText(/此处展示情绪得分（0–100）/)).toBeVisible();
+  });
+
+  it('keeps a request model distinct from an unknown response model and omits unsaved review links', () => {
+    render(<ReportOverview meta={{ ...baseMeta, requestedModel: 'codex' }} summary={{ ...baseSummary, trendPredictionSource: 'model', sentimentScore: NaN }} />);
+
+    const forecast = within(screen.getByTestId('report-ai-forecast'));
+    expect(forecast.getByText('实际响应模型未记录')).toBeVisible();
+    expect(forecast.getByText('请求模型 · codex')).toBeVisible();
+    expect(forecast.queryByRole('link')).not.toBeInTheDocument();
+    expect(screen.getByText('评分未记录')).toBeVisible();
+  });
+
+  it('preserves an archived direction without treating the recorded response model as its source', () => {
+    render(<ReportOverview meta={{ ...baseMeta, responseModel: 'gpt-6.2-sol' }} summary={baseSummary} />);
+
+    const forecast = within(screen.getByTestId('report-ai-forecast'));
+    expect(forecast.getByRole('heading', { name: '报告方向（来源未记录）' })).toBeVisible();
+    expect(forecast.getByText('短线震荡偏强')).toBeVisible();
+    expect(forecast.queryByText('gpt-6.2-sol')).not.toBeInTheDocument();
+  });
+
+  it.each([
+    ['technical', '技术指标方向判断'],
+    ['rule', '规则方向判断'],
+  ] as const)('labels a %s source without attributing it to AI', (source, title) => {
+    render(<ReportOverview meta={{ ...baseMeta, responseModel: 'gpt-6.2-sol' }}
+      summary={{ ...baseSummary, trendPredictionSource: source }} />);
+
+    const forecast = within(screen.getByTestId('report-ai-forecast'));
+    expect(forecast.getByRole('heading', { name: title })).toBeVisible();
+    expect(forecast.getByText('短线震荡偏强')).toBeVisible();
+    expect(forecast.queryByText('gpt-6.2-sol')).not.toBeInTheDocument();
+  });
+
+  it('does not display a synthesized sideways direction when the source is unavailable', () => {
+    render(<ReportOverview meta={{ ...baseMeta, id: 72, responseModel: 'gpt-6.2-sol' }}
+      summary={{ ...baseSummary, trendPrediction: '震荡', trendPredictionSource: 'unavailable' }} />);
+
+    const forecast = within(screen.getByTestId('report-ai-forecast'));
+    expect(forecast.getByRole('heading', { name: '方向预测不可用' })).toBeVisible();
+    expect(forecast.getByText('本次分析未提供可显示的方向预测。')).toBeVisible();
+    expect(forecast.queryByText('震荡')).not.toBeInTheDocument();
+    expect(forecast.queryByText('gpt-6.2-sol')).not.toBeInTheDocument();
+    expect(forecast.getByRole('link', { name: '查看本报告的信号与复盘' })).toBeInTheDocument();
+  });
+
+  it('offers latest valuation for a US stock report while excluding index and non-US reports', () => {
+    const us = { ...baseMeta, stockCode: 'NVDA', stockName: 'NVIDIA' };
+    const view = render(<ReportOverview meta={us} summary={baseSummary} />);
+    expect(screen.getByRole('button', { name: '公允估值' })).toHaveAttribute('aria-haspopup', 'dialog');
+    view.rerender(<ReportOverview meta={{ ...us, assetType: 'index' }} summary={baseSummary} />);
+    expect(screen.queryByRole('button', { name: '公允估值' })).not.toBeInTheDocument();
+    view.rerender(<ReportOverview meta={baseMeta} summary={baseSummary} />);
+    expect(screen.queryByRole('button', { name: '公允估值' })).not.toBeInTheDocument();
+  });
+
   it('renders final market phase and partial-bar labels from report metadata', () => {
     render(
       <ReportOverview

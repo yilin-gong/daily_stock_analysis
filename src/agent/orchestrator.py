@@ -453,6 +453,7 @@ class AgentOrchestrator:
             decision_action_source=action_source if orch_result.success else "failed",
             decision_initial_action=initial_action,
             decision_position_advice_sources=position_sources,
+            trend_prediction_source=ctx.meta.get("report_trend_source", "unavailable") if orch_result.success else "unavailable",
         )
 
     def chat(
@@ -601,9 +602,15 @@ class AgentOrchestrator:
 
         raw = getattr(result.opinion, "raw_data", None)
         if not isinstance(raw, dict) or not raw:
+            ctx.meta.pop("observed_report_trend", None)
             return
         dashboard = raw.get("dashboard")
         dashboard = dashboard if isinstance(dashboard, dict) else raw
+        observed_trend = _first_non_empty_text(raw.get("trend_prediction"), dashboard.get("trend_prediction"))
+        ctx.meta["observed_report_trend"] = observed_trend if observed_trend.casefold() not in {
+            "", "-", "--", "—", "n/a", "na", "none", "null", "unknown", "tbd", "未知", "待补充", "无",
+            "数据缺失", "暂无", "未记录", "미상", "待结合更多阶段结果确认",
+        } else None
         candidate = raw.get("action")
         if not isinstance(candidate, str) or normalize_decision_action(candidate) is None:
             candidate = dashboard.get("action")
@@ -1729,11 +1736,15 @@ class AgentOrchestrator:
                 analysis_summary = f"{transition_prefix} {analysis_summary}"
         analysis_summary = _truncate_text(analysis_summary, 220)
 
-        trend_prediction = _first_non_empty_text(
-            payload.get("trend_prediction"),
-            (getattr(base_opinion, "raw_data", {}) or {}).get("trend_summary")
-            if base_opinion is not None else "",
-        )
+        trend_prediction = _first_non_empty_text(payload.get("trend_prediction"))
+        trend_source = "unavailable"
+        if trend_prediction and trend_prediction == ctx.meta.get("observed_report_trend"):
+            trend_source = "model"
+        if not trend_prediction and base_opinion is not None:
+            base_data = getattr(base_opinion, "raw_data", {})
+            trend_prediction = _first_non_empty_text(base_data.get("trend_summary") if isinstance(base_data, dict) else None)
+            if trend_prediction and base_opinion.agent_name == "technical":
+                trend_source = "technical"
         if not trend_prediction:
             technical = self._latest_opinion(ctx, {"technical"})
             tech_raw = technical.raw_data if technical and isinstance(technical.raw_data, dict) else {}
@@ -1741,8 +1752,10 @@ class AgentOrchestrator:
             trend_score = tech_raw.get("trend_score")
             if ma_alignment or trend_score is not None:
                 trend_prediction = f"技术面{ma_alignment or 'neutral'}，趋势评分 {trend_score if trend_score is not None else 'N/A'}"
+                trend_source = "technical"
             else:
                 trend_prediction = "待结合更多阶段结果确认"
+        ctx.meta["report_trend_source"] = trend_source
 
         operation_advice_raw = payload.get("operation_advice")
         if risk_applied:

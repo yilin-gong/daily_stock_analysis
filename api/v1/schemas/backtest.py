@@ -6,7 +6,7 @@ from __future__ import annotations
 from datetime import date
 from typing import Any, Dict, List, Literal, Optional
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 from typing_extensions import TypedDict
 
 from api.v1.schemas.market_phase import MarketPhaseSummary
@@ -86,6 +86,28 @@ class BacktestResultsResponse(BaseModel):
     page: int
     limit: int
     items: List[BacktestResultItem] = Field(default_factory=list)
+
+
+class ForecastBacktestSession(BaseModel):
+    entry_date: date
+    samples: int
+    correct: int
+
+
+class ForecastBacktestPerformance(BaseModel):
+    horizon_days: int
+    lookback_days: int
+    neutral_band_pct: float
+    as_of: AwareDatetime
+    sample_count: int
+    correct_count: int
+    accuracy_pct: Optional[float]
+    stock_count: int
+    session_count: int
+    sample_truncated: bool
+    coverage: Dict[str, int]
+    baseline_accuracy_pct: Dict[str, Optional[float]]
+    sessions: List[ForecastBacktestSession]
 
 
 class ActiveLongCohortPoint(BaseModel):

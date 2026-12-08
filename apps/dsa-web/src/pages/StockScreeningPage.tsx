@@ -46,8 +46,11 @@ import { getParsedApiError, toApiErrorMessage, type ParsedApiError } from '../ap
 import { useUiLanguage } from '../contexts/UiLanguageContext';
 import type { UiLanguage } from '../i18n/uiText';
 import { SCREENING_SELECTION_STATUS, SCREENING_TEXT, screeningText, type ScreeningTextKey } from '../locales/screening';
+import { SCREENING_BASIC_RISK_TEXT } from '../locales/screeningBasicRisk';
+import { getUsScreeningStrategy } from '../locales/usScreeningStrategies';
 import { AppPage, Button, InlineAlert, Select } from '../components/common';
 import { ScreeningRunScorecard } from '../components/screening/ScreeningRunScorecard';
+import { ScreeningBasicRiskBadge, ScreeningBasicRiskDetails } from '../components/screening/ScreeningBasicRisk';
 
 const MARKET_IDS = ['us', 'cn'];
 const DEFAULT_STRATEGIES: Record<string, string> = { us: 'us_momentum_liquidity', cn: 'dual_low' };
@@ -67,6 +70,7 @@ const STRATEGY_CATEGORY_LABELS: Record<string, ScreeningTextKey> = {
   momentum: 'momentum',
   quality: 'quality',
   reversal: 'reversal',
+  risk: 'risk',
   trend: 'trend',
   value: 'value',
 };
@@ -105,9 +109,9 @@ const formatRunCreatedAt = (language: UiLanguage, value: string | null | undefin
 };
 
 // Retain the stored strategy ID when a strategy is no longer in the catalog.
-const formatHistoryStrategyName = (language: UiLanguage, strategyId: string, strategies: ScreeningStrategy[]): string => {
+const formatHistoryStrategyName = (language: UiLanguage, market: string | undefined, strategyId: string, strategies: ScreeningStrategy[]): string => {
   const matched = strategies.find((item) => item.id === strategyId);
-  return matched?.name || matched?.title || strategyId || SCREENING_TEXT[language].unknownStrategy;
+  return getUsScreeningStrategy(language, market, strategyId)?.title || matched?.name || matched?.title || strategyId || SCREENING_TEXT[language].unknownStrategy;
 };
 
 const formatHistoryMarketLabel = (language: UiLanguage, marketId: string | null | undefined): string => {
@@ -240,6 +244,30 @@ const FACTOR_LABELS: Record<string, ScreeningTextKey> = {
   theme_heat: 'themeHeat',
   topicAlignment: 'topicAlignment',
   topic_alignment: 'topicAlignment',
+  momentum61Pct: 'momentumSixOne',
+  momentum_6_1_pct: 'momentumSixOne',
+  distance52wHighPct: 'distanceYearHigh',
+  distance_52w_high_pct: 'distanceYearHigh',
+  breakoutPrior20dPct: 'breakoutTwenty',
+  breakout_prior_20d_pct: 'breakoutTwenty',
+  volatility63dPct: 'volatilitySixtyThree',
+  volatility_63d_pct: 'volatilitySixtyThree',
+};
+
+const US_DAILY_SOURCE = 'yfinance_us_daily';
+const US_SIGNAL_LABELS: Record<string, ScreeningTextKey> = {
+  momentum_6_1_pct: 'momentumSixOne',
+  distance_52w_high_pct: 'distanceYearHigh',
+  breakout_prior_20d_pct: 'breakoutTwenty',
+  prior_20d_volume_ratio: 'volumeRatioTwenty',
+  volatility_63d_pct: 'volatilitySixtyThree',
+};
+
+const formatUsSignalEvidence = (language: UiLanguage, item: ScreeningExplanationItem) => {
+  if (item.source !== US_DAILY_SOURCE || item.quality !== 'observed' || !Object.hasOwn(US_SIGNAL_LABELS, item.code)
+    || typeof item.value !== 'number' || !Number.isFinite(item.value)) return undefined;
+  const value = new Intl.NumberFormat(language === 'en' ? 'en-US' : 'zh-CN', { maximumSignificantDigits: 5 }).format(item.value);
+  return `${SCREENING_TEXT[language][US_SIGNAL_LABELS[item.code]]} · ${value}${item.code === 'prior_20d_volume_ratio' ? '×' : '%'}`;
 };
 
 const HOTSPOT_QUALITY_LABELS: Record<string, ScreeningTextKey> = {
@@ -353,7 +381,8 @@ const ExplanationItems = ({ items, emptyText, dailyObservation }: {
   return (
     <ul className="mt-2 space-y-2">
       {items.map((item, index) => {
-        const observation = item.code === 'completed_us_session' && item.source === 'yfinance_us_daily'
+        const usDailySource = item.source === US_DAILY_SOURCE;
+        const observation = item.code === 'completed_us_session' && usDailySource
           ? dailyObservation
           : undefined;
         return (
@@ -364,11 +393,11 @@ const ExplanationItems = ({ items, emptyText, dailyObservation }: {
                 close: formatNumber(observation.adjustedClose),
                 change: formatCandidateChange(observation.changePct),
                 amount: formatAmount(language, observation.estimatedDollarVolume),
-              }) : item.text}
+              }) : formatUsSignalEvidence(language, item) ?? item.text}
             </p>
             <p className="mt-1 text-xs text-secondary-text">
-              {copy.sourceLabel}{observation ? copy.usDailySource : item.source || 'unknown'}{' '}
-              {copy.qualityLabel}{observation ? copy.usDailyObserved : item.quality || 'unknown'}
+              {copy.sourceLabel}{usDailySource ? copy.usDailySource : item.source || 'unknown'}{' '}
+              {copy.qualityLabel}{usDailySource && item.quality === 'observed' ? copy.usDailyObserved : item.quality || 'unknown'}
             </p>
           </li>
         );
@@ -450,6 +479,10 @@ const formatEnrichmentSummary = (language: UiLanguage, value: string) =>
     .replace(/DSA事件\s*[:：]\s*/gi, SCREENING_TEXT[language].eventPrefix);
 
 const formatScreenMessage = (language: UiLanguage, value: string) => {
+  const signalCoverage = value.match(/^美股策略所需日线数据可用 (\d+)\/(\d+) 只，缺少所需数据的标的已跳过。$/);
+  if (signalCoverage) {
+    return screeningText(language, 'usStrategyCoverage', { available: signalCoverage[1], total: signalCoverage[2] });
+  }
   if (/^DSA provider context applied \d+ of \d+ candidates/i.test(value)) {
     return '';
   }
@@ -1014,11 +1047,18 @@ const StockScreeningPage: React.FC = () => {
   if (!marketOptions.includes(market)) marketOptions.push(market);
   const marketStrategies = strategies.filter((item) => supportsMarket(item, market));
   const selectedStrategy = useMemo(() => strategies.find((item) => item.id === strategy), [strategies, strategy]);
-  const selectedStrategyTitle = selectedStrategy?.name || selectedStrategy?.title || copy.customStrategy;
+  const selectedUsStrategy = selectedStrategy && supportsMarket(selectedStrategy, market)
+    ? getUsScreeningStrategy(language, market, selectedStrategy.id) : undefined;
+  const availableUsStrategies = marketStrategies.flatMap((item) => {
+    const details = getUsScreeningStrategy(language, market, item.id);
+    return details ? [{ ...details, id: item.id }] : [];
+  });
+  const selectedStrategyTitle = selectedUsStrategy?.title || selectedStrategy?.name || selectedStrategy?.title || copy.customStrategy;
   const selectedStrategyTag = formatStrategyCategory(language,
     selectedStrategy?.category || selectedStrategy?.tag || selectedStrategy?.tags?.[0],
   );
-  const displayedStrategy = selectedStrategy ? selectedStrategyTitle : screeningText(language, 'customStrategyValue', { strategy });
+  const displayedStrategy = getUsScreeningStrategy(language, screenMeta?.market ?? market, screenMeta?.strategy ?? strategy)?.title
+    ?? (selectedStrategy ? selectedStrategyTitle : screeningText(language, 'customStrategyValue', { strategy }));
   const selectionRunId = !loading && screenMeta?.market === 'us' ? screenMeta.runId?.trim() : undefined;
   const selectableCodes = useMemo(() => [...new Set(candidates.flatMap(({ code }) => selectionSymbol(code) ?? []))], [candidates]);
   const showSelection = Boolean(selectionRunId && selectableCodes.length);
@@ -1032,8 +1072,9 @@ const StockScreeningPage: React.FC = () => {
     [hotspots, selectedHotspotTopic],
   );
   const factorRanking = Boolean(screenMeta && (screenMeta.rankingMode === 'factor' || screenMeta.llmRanked === false));
-  const isUsDailyResult = (screenMeta?.market ?? market) === 'us'
-    && (screenMeta?.strategy ?? strategy) === DEFAULT_STRATEGIES.us;
+  const resultMarket = screenMeta?.market ?? market;
+  const isUsDailyResult = resultMarket === 'us' && (screenMeta?.snapshotSource === US_DAILY_SOURCE
+    || Boolean(getUsScreeningStrategy(language, resultMarket, screenMeta?.strategy ?? strategy)));
   const llmFailed = Boolean(factorRanking && screenMeta?.llmFailureReason);
   const alertMessages = llmFailed
     ? screenMessages.length > 0
@@ -1101,8 +1142,8 @@ const StockScreeningPage: React.FC = () => {
     try {
       const result = await screeningApi.getHistory({ limit: 10 });
       setHistoryRuns(result.runs || []);
-    } catch (err) {
-      setHistoryError((language) => formatScreeningApiError(language, err, SCREENING_TEXT[language].historyLoadFailed));
+    } catch {
+      setHistoryError((language) => SCREENING_TEXT[language].historyLoadFailed);
     } finally {
       setHistoryLoading(false);
     }
@@ -1618,7 +1659,11 @@ const StockScreeningPage: React.FC = () => {
     setMaxResults(nextMaxResults);
   };
 
+  const validMaxResults = Number.isInteger(maxResults) && maxResults >= 1 && maxResults <= 100;
+  const canSubmit = isScreeningEnabled && !loading && !loadingStrategies && Boolean(strategy.trim()) && validMaxResults;
+
   const handleSubmit = async () => {
+    if (!canSubmit) return;
     // 新任务提交即代表用户放弃当前历史/恢复上下文：
     // 递增请求代号作废飞行中的历史详情与自动恢复响应；
     // 解除自动恢复门闩，保证刚提交的任务轮询立即可启动。
@@ -1967,7 +2012,11 @@ const StockScreeningPage: React.FC = () => {
           </span>
         </div>
 
-        <div className="grid gap-4 lg:grid-cols-[1fr_1.2fr_180px_auto] lg:items-end">
+        <form
+          noValidate
+          className="grid gap-4 lg:grid-cols-[1fr_1.2fr_180px_auto] lg:items-start"
+          onSubmit={(event) => { event.preventDefault(); void handleSubmit(); }}
+        >
           <label className="space-y-2 text-xs font-medium text-secondary-text">
             {copy.market}<select
               className="h-11 w-full rounded-xl border border-border bg-surface px-3 text-sm text-foreground outline-none transition-colors focus:border-cyan"
@@ -1993,7 +2042,7 @@ const StockScreeningPage: React.FC = () => {
               options={[
                 ...marketStrategies.map((item) => ({
                   value: item.id,
-                  label: item.name || item.title || item.id,
+                  label: getUsScreeningStrategy(language, market, item.id)?.title || item.name || item.title || item.id,
                 })),
                 { value: CUSTOM_STRATEGY_OPTION_VALUE, label: copy.customStrategyOption },
               ]}
@@ -2024,29 +2073,51 @@ const StockScreeningPage: React.FC = () => {
               type="number"
               min={1}
               max={100}
-              value={maxResults}
+              step={1}
+              value={Number.isNaN(maxResults) ? '' : maxResults}
+              aria-invalid={!validMaxResults || undefined}
+              aria-describedby={validMaxResults ? undefined : 'screening-limit-error'}
               disabled={loading}
-              onChange={(event) => handleMaxResultsChange(Number(event.target.value))}
+              onChange={(event) => handleMaxResultsChange(event.currentTarget.valueAsNumber)}
             />
+            {!validMaxResults ? (
+              <span id="screening-limit-error" className="block text-danger">
+                {language === 'en' ? 'Enter a whole number from 1 to 100.' : '请输入 1 到 100 之间的整数。'}
+              </span>
+            ) : null}
           </label>
 
           <Button
-            className="h-11 min-w-40"
+            type="submit"
+            className="h-11 min-w-40 lg:mt-[1.25rem]"
             isLoading={loading}
             loadingText={copy.screening}
-            disabled={!isScreeningEnabled || loading || loadingStrategies || !strategy.trim()}
-            onClick={() => void handleSubmit()}
+            disabled={!canSubmit}
           >
             <Play className="h-4 w-4" />
             {market === 'us' ? copy.runUs : copy.run}
           </Button>
-        </div>
+        </form>
 
         <div className="mt-3 rounded-xl border border-border/75 bg-surface/55 px-3 py-2 text-xs leading-5 text-secondary-text">
           {strategyLoadError
             ? strategyLoadError
-            : selectedStrategy?.description || copy.strategyHint}
-          {market === 'us' && selectedStrategy?.id === DEFAULT_STRATEGIES.us ? <p>{copy.usUniverse}</p> : null}
+            : selectedUsStrategy?.description || selectedStrategy?.description || copy.strategyHint}
+          {selectedUsStrategy ? <p>{copy.usUniverse}</p> : null}
+          {availableUsStrategies.length > 1 ? (
+            <details className="mt-2 border-t border-border/75" data-testid="screening-us-strategy-guide">
+              <summary className="w-fit cursor-pointer rounded py-2.5 text-foreground focus-visible:outline-2 focus-visible:outline-cyan">{copy.usStrategyGuide}</summary>
+              <dl className="grid gap-2 sm:grid-cols-2">
+                {availableUsStrategies.map(({ id, title, description }) => (
+                  <div key={id}>
+                    <dt className="font-semibold text-foreground">{title}</dt>
+                    <dd>{description}</dd>
+                  </div>
+                ))}
+              </dl>
+              <p className="mt-2">{copy.usStrategyMinimum} {copy.usStrategyComparison}</p>
+            </details>
+          ) : null}
         </div>
       </section>
 
@@ -2201,7 +2272,9 @@ const StockScreeningPage: React.FC = () => {
                   </th>
                   <th scope="col" className="w-10 whitespace-nowrap px-1 py-3 font-semibold sm:w-[19%] sm:px-3 xl:w-auto">{copy.score}</th>
                   <th scope="col" className="hidden px-3 py-3 font-semibold xl:table-cell">{copy.rankingBasis}</th>
-                  <th scope="col" className="hidden px-3 py-3 font-semibold xl:table-cell">{copy.risk}</th>
+                  <th scope="col" className="hidden px-3 py-3 font-semibold xl:table-cell">
+                    {isUsDailyResult ? SCREENING_BASIC_RISK_TEXT[language].title : copy.risk}
+                  </th>
                   <th scope="col" className={`${showSelection ? 'sm:w-auto' : 'sm:w-[25%]'} w-9 px-1 py-3 font-semibold sm:px-3 xl:w-auto`}>
                     <span className="sr-only sm:not-sr-only">{copy.details}</span>
                   </th>
@@ -2253,6 +2326,9 @@ const StockScreeningPage: React.FC = () => {
                           {item.name && item.name !== item.code ? (
                             <span className="mt-1 block text-xs font-normal text-secondary-text">{item.name}</span>
                           ) : null}
+                          {isUsDailyResult ? (
+                            <ScreeningBasicRiskBadge risk={item.basicRisk} language={language} className="mt-1 xl:hidden" />
+                          ) : null}
                         </th>
                         <td className="hidden px-3 py-3 text-secondary-text xl:table-cell">{item.industry || '—'}</td>
                         <td className="whitespace-nowrap px-1 py-3 text-secondary-text tabular-nums sm:px-3">
@@ -2264,9 +2340,11 @@ const StockScreeningPage: React.FC = () => {
                         <td className="whitespace-nowrap px-1 py-3 text-xs font-bold tabular-nums text-cyan sm:px-3 sm:text-sm">{formatScore(item.score)}</td>
                         <td className="hidden px-3 py-3 text-secondary-text xl:table-cell">{factorRanking ? copy.factorRanking : formatScore(item.llmScore)}</td>
                         <td className="hidden px-3 py-3 xl:table-cell">
-                          <span className={`rounded-lg px-2.5 py-1 text-xs font-semibold ${getRiskClassName(riskWasSkipped ? undefined : item.riskLevel)}`}>
-                            {riskWasSkipped ? copy.riskNotAssessed : getRiskLabel(language, item.riskLevel)}
-                          </span>
+                          {isUsDailyResult ? <ScreeningBasicRiskBadge risk={item.basicRisk} language={language} /> : (
+                            <span className={`rounded-lg px-2.5 py-1 text-xs font-semibold ${getRiskClassName(riskWasSkipped ? undefined : item.riskLevel)}`}>
+                              {riskWasSkipped ? copy.riskNotAssessed : getRiskLabel(language, item.riskLevel)}
+                            </span>
+                          )}
                         </td>
                         <td className="py-1 sm:px-2">
                           <button
@@ -2312,6 +2390,9 @@ const StockScreeningPage: React.FC = () => {
                                     ) : null}
                                   </div>
                                 </div>
+                                {isUsDailyResult ? (
+                                  <ScreeningBasicRiskDetails risk={item.basicRisk} language={language} code={item.code} />
+                                ) : null}
                                 <div>
                                   <p className="text-xs font-semibold text-secondary-text">{copy.summary}</p>
                                   <p className="mt-1 text-sm leading-6 text-foreground">{getCandidateReason(language, item)}</p>
@@ -2344,14 +2425,16 @@ const StockScreeningPage: React.FC = () => {
                                     </p>
                                   </div>
                                 ) : null}
-                                <div>
-                                  <p className="text-xs font-semibold text-secondary-text">{copy.riskFlags}</p>
-                                  <p className="mt-1 text-sm text-foreground">
-                                    {riskFlags.length ? riskFlags.join(language === 'en' ? ', ' : '，')
-                                      : riskWasSkipped ? copy.riskNotAssessed : copy.none}
-                                  </p>
-                                </div>
-                                {item.riskSummary ? (
+                                {!isUsDailyResult ? (
+                                  <div>
+                                    <p className="text-xs font-semibold text-secondary-text">{copy.riskFlags}</p>
+                                    <p className="mt-1 text-sm text-foreground">
+                                      {riskFlags.length ? riskFlags.join(language === 'en' ? ', ' : '，')
+                                        : riskWasSkipped ? copy.riskNotAssessed : copy.none}
+                                    </p>
+                                  </div>
+                                ) : null}
+                                {!isUsDailyResult && item.riskSummary ? (
                                   <div>
                                     <p className="text-xs font-semibold text-secondary-text">{copy.riskSummary}</p>
                                     <p className="mt-1 text-sm text-foreground">{item.riskSummary}</p>
@@ -2449,34 +2532,38 @@ const StockScreeningPage: React.FC = () => {
             <Clock3 className="h-4 w-4 text-cyan" />
             {copy.history}
           </div>
-          <button
+          <Button
             type="button"
-            className="text-xs font-medium text-cyan transition-colors hover:text-foreground"
+            size="sm"
+            variant="ghost"
+            className="min-h-11 text-cyan"
             onClick={() => void loadHistory()}
             disabled={historyLoading}
           >
             {historyLoading ? copy.loading : copy.refresh}
-          </button>
+          </Button>
         </div>
         {historyError ? (
-          <p className="mb-3 text-xs text-danger">{historyError}</p>
+          <p role="alert" className="mb-3 text-xs text-danger">{historyError}</p>
         ) : null}
         {historyRuns.length === 0 ? (
-          <p className="py-3 text-center text-xs text-secondary-text">
-            {historyLoading ? copy.loadingHistory : copy.emptyHistory}
-          </p>
+          !historyError && (
+            <p role="status" className="py-3 text-center text-xs text-secondary-text">
+              {historyLoading ? copy.loadingHistory : copy.emptyHistory}
+            </p>
+          )
         ) : (
           <div className="divide-y divide-border/70">
             {historyRuns.map((run) => (
               <button
                 key={run.runId}
                 type="button"
-                className="flex w-full items-center justify-between gap-3 py-2.5 text-left transition-colors hover:bg-hover/50"
+                className="flex min-h-11 w-full items-center justify-between gap-3 py-2.5 text-left transition-colors hover:bg-hover/50 focus-visible:outline focus-visible:outline-cyan"
                 onClick={() => void handleHistoryRunSelect(run.runId)}
               >
                 <span className="min-w-0">
                   <span className="block truncate text-sm font-semibold text-foreground">
-                    {formatHistoryStrategyName(language, run.strategy, strategies)}
+                    {formatHistoryStrategyName(language, run.market, run.strategy, strategies)}
                     <span className="ml-2 text-xs font-normal text-secondary-text">
                       {formatHistoryMarketLabel(language, run.market)}
                     </span>

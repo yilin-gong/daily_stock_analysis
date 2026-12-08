@@ -1,4 +1,4 @@
-"""Add the U.S. rule strategy to the pinned v3.35.0 screening pipeline."""
+"""Run completed-session U.S. rules in the pinned v3.35.0 screening pipeline."""
 
 from pathlib import Path
 import sys
@@ -94,8 +94,9 @@ def patch_service(source: str) -> str:
         )
     source = replace(
         source,
-        'DSA_SCREENING_DAILY_FETCH_RETRIES = 3',
-        'DSA_SCREENING_DAILY_FETCH_RETRIES = 3\nUS_WATCHLIST_SCREENING_STRATEGY = "us_momentum_liquidity"',
+        'from src.services.screening.source_guard import parse_source_timeout_seconds\n',
+        'from src.services.screening.source_guard import parse_source_timeout_seconds\n'
+        'from src.services.screening.snapshot_signals import US_COMPLETED_SESSION_STRATEGIES, describe_signal_observations\n',
     )
     source = replace(
         source,
@@ -105,7 +106,7 @@ def patch_service(source: str) -> str:
         '            "正在补充入选股票的新闻与事件",\n'
         '        )\n'
         '        selected, dsa_enrichment = _enrich_candidates_with_dsa(selected, candidate_context_cache=candidate_context_cache)',
-        '        if market == "us" and strategy == US_WATCHLIST_SCREENING_STRATEGY:\n'
+        '        if market == "us" and strategy in US_COMPLETED_SESSION_STRATEGIES:\n'
         '            dsa_enrichment = {"enabled": False, "requested_count": 0, "enriched_count": 0, "warnings": []}\n'
         '        else:\n'
         '            _emit_screening_progress(progress_callback, 92, "正在补充入选股票的新闻与事件")\n'
@@ -123,6 +124,19 @@ def patch_service(source: str) -> str:
         '                if raw_data.get(key):\n'
         '                    response[key] = raw_data[key]\n'
         '        if self.db_manager is not None:\n            self.db_manager.save_screening_run(response)',
+    )
+    source = replace(
+        source,
+        '        warnings = _collect_screening_warning_messages(raw_data)\n        response = {',
+        '        if market == "us" and strategy in US_COMPLETED_SESSION_STRATEGIES:\n'
+        '            from src.services.screening.snapshot_us_watchlist import us_basic_risk\n'
+        '\n'
+        '            for candidate in selected:\n'
+        '                candidate["basic_risk"] = us_basic_risk(\n'
+        '                    candidate.get("code"), candidate.get("daily_observation"),\n'
+        '                    snapshot_session=raw_data.get("snapshot_as_of"),\n'
+        '                )\n'
+        '        warnings = _collect_screening_warning_messages(raw_data)\n        response = {',
     )
     source = replace(
         source,
@@ -149,6 +163,8 @@ def patch_service(source: str) -> str:
                     quality="observed",
                 )
             )
+            for field, text, value in describe_signal_observations(observation.get("signals"), factor_weights or {}):
+                why_now.append(_explanation_item(field, text, source=observation["source"], quality="observed", value=value))
 
     if not why_now:
         why_now.append(''',
@@ -163,7 +179,7 @@ def patch_service(source: str) -> str:
         '            include_news=pipeline_config.has_llm_config(),\n'
         '            candidate_context_cache=candidate_context_cache,\n'
         '        )',
-        '    use_us_rules = market == "us" and strategy == US_WATCHLIST_SCREENING_STRATEGY\n'
+        '    use_us_rules = market == "us" and strategy in US_COMPLETED_SESSION_STRATEGIES\n'
         '    with _screening_runtime_env(config, max_results=max_results):\n'
         '        pipeline_config = ScreeningPipelineConfig.from_env()\n'
         '        if use_us_rules:\n'
@@ -201,7 +217,11 @@ def main() -> None:
         ("src/services/screening/models.py", patch_models),
         ("src/services/screening_service.py", patch_service),
     ):
-        source_path = service_source if transform is patch_service else root / filename
+        source_path = root / filename
+        if transform is patch_service:
+            source_path = service_source
+        elif transform in (patch_models, patch_pipeline):
+            source_path = service_source.parent / "screening" / source_path.name
         patched = transform(source_path.read_text(encoding="utf-8"))
         compile(patched, filename, "exec")
         (output / source_path.name).write_text(patched, encoding="utf-8")

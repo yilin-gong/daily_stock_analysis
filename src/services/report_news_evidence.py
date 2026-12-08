@@ -12,8 +12,9 @@ from zoneinfo import ZoneInfo
 CODEX_NEWS_SECTION = "Codex 网页新闻"
 FINNHUB_NEWS_SECTION = "Finnhub 个股新闻"
 YAHOO_RSS_NEWS_SECTION = "Yahoo Finance 个股 RSS"
+SEC_ISSUER_NEWS_SECTION = "SEC 公司公告"
 _HEADER = re.compile(
-    rf"## (?P<section>本地资讯证据池|{CODEX_NEWS_SECTION}|{FINNHUB_NEWS_SECTION}|{YAHOO_RSS_NEWS_SECTION})"
+    rf"## (?P<section>本地资讯证据池|{CODEX_NEWS_SECTION}|{FINNHUB_NEWS_SECTION}|{YAHOO_RSS_NEWS_SECTION}|{SEC_ISSUER_NEWS_SECTION})"
     rf"（.+/(?P<code>[^/]+)）"
 )
 _TRACKING_PARAMS = {"fbclid", "gclid", "mc_cid", "mc_eid"}
@@ -294,6 +295,7 @@ def _saved_section(lines: Iterator[str], section: str) -> Generator[dict[str, st
             CODEX_NEWS_SECTION: "Codex Web",
             "本地资讯证据池": "Local intelligence",
             YAHOO_RSS_NEWS_SECTION: "Yahoo Finance RSS",
+            SEC_ISSUER_NEWS_SECTION: "SEC EDGAR",
         }[section]
         if section == CODEX_NEWS_SECTION and verification != SOURCE_METADATA:
             # Historical Codex rows also predate explicit publisher corroboration.

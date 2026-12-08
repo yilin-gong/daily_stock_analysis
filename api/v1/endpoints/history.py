@@ -14,6 +14,7 @@ from typing import Any, Mapping, Optional
 
 from fastapi import APIRouter, HTTPException, Query, Depends, Body, Path
 from fastapi.responses import HTMLResponse, Response
+from pydantic import ValidationError
 
 from api.deps import get_database_manager
 from api.v1.schemas.history import (
@@ -28,6 +29,7 @@ from api.v1.schemas.history import (
     ReportSummary,
     ReportStrategy,
     ReportDetails,
+    ReportReviewContinuity,
     ReportTechnicalChart,
     ReportTechnicalChartInterval,
     ReportTechnicalChartSession,
@@ -285,6 +287,7 @@ def get_history_list(
                 stock_name=item.get("stock_name"),
                 report_type=item.get("report_type"),
                 region=item.get("region"),
+                market_review=item.get("market_review"),
                 trend_prediction=item.get("trend_prediction"),
                 analysis_summary=item.get("analysis_summary"),
                 sentiment_score=item.get("sentiment_score"),
@@ -637,6 +640,7 @@ def get_history_detail(
                 result.get("trend_prediction"),
                 report_language,
             ),
+            trend_prediction_source=result.get("trend_prediction_source"),
             sentiment_score=result.get("sentiment_score"),
             sentiment_label=(
                 get_sentiment_label(result.get("sentiment_score"), report_language)
@@ -668,6 +672,13 @@ def get_history_detail(
             result.get("context_snapshot"),
             result.get("raw_result"),
         )
+        continuity = None
+        continuity_payload = service.load_report_review_continuity(result)
+        if isinstance(continuity_payload, dict):
+            try:
+                continuity = ReportReviewContinuity.model_validate(continuity_payload)
+            except ValidationError:
+                logger.info("Archived continuity validation failed for report %s", meta.id)
 
         details = ReportDetails(
             news_content=result.get("news_content"),
@@ -682,6 +693,7 @@ def get_history_detail(
             sector_rankings=extracted_boards.get("sector_rankings"),
             concept_rankings=extracted_boards.get("concept_rankings"),
             market_structure=market_structure,
+            review_continuity=continuity,
             stock_move_explanation=historical_report_move(
                 code=meta.stock_code, name=meta.stock_name or meta.stock_code, context_snapshot=context_snapshot,
                 news_content=result.get("news_content"), raw_result=raw_result,

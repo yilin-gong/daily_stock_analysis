@@ -17,6 +17,7 @@ from src.services.screening.models import (
     StrategyInfo,
     StrategyStyle,
 )
+from src.services.screening.snapshot_signals import active_signal_filters
 
 logger = logging.getLogger(__name__)
 _TOP_LEVEL_KEYS = {
@@ -808,6 +809,7 @@ def _required_snapshot_fields(filters_config: HardFilterConfig) -> list[str]:
         fields.append("turnover_rate")
     if filters_config.change_pct_min is not None or filters_config.change_pct_max is not None:
         fields.append("change_pct")
+    fields.extend(column for _, column, _ in active_signal_filters(filters_config))
     return list(dict.fromkeys(fields))
 
 

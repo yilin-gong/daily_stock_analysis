@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Mapping, Sequence
-from datetime import datetime
+from datetime import date, datetime
 from math import isclose
 from typing import Any
 
@@ -56,6 +56,30 @@ def build_report_move(
     except Exception as exc:
         logger.debug("Stock move evidence unavailable (%s)", type(exc).__name__)
         return None
+
+
+def report_move_news_window(
+    *, code: str, name: str, phase: Mapping | None, context: Mapping,
+) -> tuple[datetime, datetime] | None:
+    """Return the exact same price observation cutoff used by the report's evidence gate."""
+    from src.core.trading_calendar import get_trading_session_close
+
+    move = build_report_move(code=code, name=name, phase=phase, context=context)
+    if not move or move.get("status") != "available":
+        return None
+    previous_close = get_trading_session_close("us", date.fromisoformat(move["previous_session_date"]))
+    observed_at = datetime.fromisoformat(move["observed_at"])
+    return (previous_close, observed_at) if previous_close is not None and previous_close < observed_at else None
+
+
+def has_report_move_news(
+    news_content: str | None, *, code: str, name: str, window: tuple[datetime, datetime], search_responses: object = None,
+) -> bool:
+    """An unrelated, undated or later article must not stop the issuer fallback."""
+    from src.services.stock_move_explanation import qualified_stock_move_news
+
+    items = [*_search_evidence(search_responses), *stored_report_news_sources(news_content, code)]
+    return next(qualified_stock_move_news(items, code, name, since=window[0], through=window[1]), None) is not None
 
 
 def historical_report_move(

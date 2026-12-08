@@ -5,7 +5,7 @@ import { useUiLanguage } from '../../contexts/UiLanguageContext';
 import { cn } from '../../utils/cn';
 import { EyeToggleIcon } from './EyeToggleIcon';
 
-interface InputProps extends React.InputHTMLAttributes<HTMLInputElement> {
+interface InputProps extends React.ComponentPropsWithRef<'input'> {
   label?: string;
   hint?: string;
   error?: string;
@@ -90,7 +90,8 @@ export const Input = ({
     <button
       type="button"
       className={cn(
-        'inline-flex h-8 w-8 items-center justify-center rounded-lg border transition-all duration-200 focus:outline-none focus:ring-2',
+        'inline-flex items-center justify-center rounded-lg border transition-all duration-200 focus:outline-none focus:ring-2',
+        isLoginAppearance ? 'size-11' : 'size-8',
         isLoginAppearance
           ? visible
             ? 'border-[var(--login-input-toggle-active-border)] bg-[var(--login-input-toggle-active-bg)] text-[var(--login-input-toggle-active-text)] shadow-[0_0_14px_var(--login-accent-glow)] focus:ring-[var(--login-input-toggle-ring)]'
@@ -130,7 +131,7 @@ export const Input = ({
       ) : null}
       <div className="relative flex items-center">
         {leadingIcon && (
-          <div className="absolute left-3.5 z-10 pointer-events-none">
+          <div className="absolute left-3.5 z-10 pointer-events-none" aria-hidden="true">
             {leadingIcon}
           </div>
         )}
@@ -146,7 +147,7 @@ export const Input = ({
             isLoginAppearance ? 'input-appearance-login' : '',
             error ? 'border-danger/30' : '',
             leadingIcon ? 'pl-10' : '',
-            finalTrailingAction ? 'pr-12' : '',
+            finalTrailingAction ? (isLoginAppearance && !trailingAction ? 'pr-14' : 'pr-12') : '',
             'disabled:cursor-not-allowed disabled:opacity-60',
             className,
           )}
@@ -154,7 +155,7 @@ export const Input = ({
           type={effectiveType}
         />
         {finalTrailingAction ? (
-          <div className="absolute inset-y-0 right-2 flex items-center">
+          <div className={cn('absolute inset-y-0 flex items-center', isLoginAppearance && !trailingAction ? 'right-0.5' : 'right-2')}>
             {finalTrailingAction}
           </div>
         ) : null}

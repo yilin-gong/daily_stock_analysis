@@ -7,6 +7,7 @@ import logging
 import math
 import re
 import sqlite3
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
@@ -23,7 +24,7 @@ from lxml import etree, html
 from requests.utils import get_environ_proxies
 from sqlalchemy import select
 
-from src.core.trading_calendar import get_next_trading_date, get_trading_session_close
+from src.core.trading_calendar import get_next_trading_date, get_trading_session_close, get_trading_session_open
 from src.services.intelligence_service import IntelligenceService, IntelligenceServiceError
 from src.services.news_article_metadata import _page_article, _schema_articles
 from src.services.report_news_evidence import normalize_report_news_url, public_report_news_url
@@ -55,11 +56,13 @@ _SECTOR_TERMS = {
     "communication_services": ("XLC|communication services (?:stocks|shares|sector)", "telecom(?:s|munications)? (?:stocks|shares|sector)"),
     "consumer_discretionary": ("XLY|consumer discretionary (?:stocks|shares|sector)", "retail(?:er)?s? (?:stocks|shares|sector)|automaker stocks"),
     "consumer_staples": ("XLP|consumer staples (?:stocks|shares|sector)", "(?:food|beverage|household products) stocks"),
-    "energy": ("XLE|energy (?:stocks|sector)|(?:U\\.?S\\.? )energy shares", "oil(?: and gas)? (?:stocks|shares|producers)|crude oil (?:price|prices|futures)"),
+    "energy": ("XLE|energy (?:stocks|shares|sector)", "oil(?: and gas)? (?:stocks|shares|producers)|crude oil (?:price|prices|futures)"),
     "financials": ("XLF|financial (?:stocks|shares|sector)", "(?:bank|banking|insurance) (?:stocks|shares|sector)"),
     "health_care": ("XLV|health ?care (?:stocks|shares|sector)", "(?:biotech|pharma|drugmaker) (?:stocks|shares|sector)"),
     "industrials": ("XLI|industrial(?:s)? (?:stocks|shares|sector)", "(?:defense|aerospace|transportation) (?:stocks|shares|sector)"),
-    "information_technology": ("XLK|(?:information technology|technology|tech) (?:stocks|shares|sector)", "Big Tech|(?:chip|chipmaker|semiconductor|software|AI) (?:stocks|shares|sector)|tech sell[- ]off|stocks tied to the artificial intelligence industry"),
+    "information_technology": ("XLK|(?:information technology|technology|tech) (?:stocks|shares|sector)",
+                               "Big Tech|(?:chip|chipmaker|semiconductor|software|AI|artificial intelligence) (?:stocks|shares|sector)"
+                               "|tech sell[- ]off|stocks tied to the artificial intelligence industry|AI[- ]focused technology companies"),
     "materials": ("XLB|materials (?:stocks|shares|sector)", "(?:metal|mining|steel|chemical) (?:stocks|shares|sector)"),
     "real_estate": ("XLRE|real estate (?:stocks|shares|sector)", "REITs|(?:property|real estate investment trust) (?:stocks|shares|sector)"),
     "utilities": ("XLU|utilit(?:y|ies) (?:stocks|shares|sector)", "(?:electric|power|water) utilit(?:y|ies)"),
@@ -68,19 +71,23 @@ _SECTOR_CONTEXT = {
     sector: re.compile(rf"\b(?:{terms}|{related})\b", re.IGNORECASE)
     for sector, (terms, related) in _SECTOR_TERMS.items()
 }
-_UP = r"(?:rise|rises|rose|gain|gains|gained|rally|rallies|rallied|climb|climbs|climbed|jump|jumps|jumped|surge|surges|surged|advance|advances|advanced)"
-_DOWN = r"(?:fall|falls|fell|drop|drops|dropped|slip|slips|slipped|slide|slides|slid|sink|sinks|sank|decline|declines|declined|plunge|plunges|plunged)"
+_UP = (r"(?:rise|rises|rose|gain|gains|gained|rally|rallies|rallied|climb|climbs|climbed|jump|jumps|jumped|"
+       r"surge|surges|surged|advance|advances|advanced|led (?:the )?(?:gains|advance|rally))")
+_DOWN = (r"(?:fall|falls|fell|drop|drops|dropped|slip|slips|slipped|slide|slides|slid|sink|sinks|sank|"
+         r"decline|declines|declined|plunge|plunges|plunged|led (?:the )?(?:declines|losses|sell[- ]off))")
 _CATALYST = (
     r"(?:because (?:of )?|due to |driven by |buoyed by |lifted by |weighed down by |as a result of "
+    r"|in (?:direct )?response to |as (?:investors|traders) react(?:ed)? to "
     r"|on (?!\d|(?:Monday|Tuesday|Wednesday|Thursday|Friday|Wall Street)\b)"
     r"(?=[^.!?]*\b(?:earnings|results|guidance|rates|yields|inflation|data|reports?|demand|supply|tariffs?|policy|forecast|prices)\b))"
 )
 _MARKET_SUBJECT_PREFIX = r"(?:(?:U\.?S\.?|the)\s+)*(?:S&P 500(?:'s|’s)\s+)?"
+_SUBJECT_BOUNDARY = r"(?:^|[,;:]\s+(?:(?:and|but|while)\s+)?)"
 _ATTRIBUTION = {
     sector: {
         direction: re.compile(
-            rf"^{_MARKET_SUBJECT_PREFIX}(?:{terms})(?:\s+ETF)?\s+{move}\b"
-            rf"(?:\s+\d+(?:\.\d+)?%)?\s+{_CATALYST}\S",
+            rf"{_SUBJECT_BOUNDARY}{_MARKET_SUBJECT_PREFIX}(?:{terms})(?:\s+ETF)?\s+{move}\b"
+            rf"(?:\s+(?:by\s+)?\d+(?:\.\d+)?(?:%|\s+percent))?\s+{_CATALYST}\S",
             re.IGNORECASE,
         )
         for direction, move in ((1, _UP), (-1, _DOWN))
@@ -88,15 +95,17 @@ _ATTRIBUTION = {
     for sector, (terms, _) in _SECTOR_TERMS.items()
 }
 _SESSION_MOVEMENT = {
-    sector: re.compile(rf"^{_MARKET_SUBJECT_PREFIX}(?:{terms})(?:\s+ETF)?\s+(?:{_UP}|{_DOWN})\b", re.IGNORECASE)
+    sector: re.compile(rf"{_SUBJECT_BOUNDARY}{_MARKET_SUBJECT_PREFIX}(?:{terms})(?:\s+ETF)?\s+(?:{_UP}|{_DOWN})\b", re.IGNORECASE)
     for sector, (terms, _) in _SECTOR_TERMS.items()
 }
-_EXTENDED_SESSION = re.compile(r"\b(?:after[- ]hours|extended trading|premarket trading|stock futures|next session|tomorrow)\b", re.IGNORECASE)
+_EXTENDED_SESSION = re.compile(r"\b(?:after[- ]hours|extended trading|pre[- ]?market|stock futures|next session|tomorrow)\b", re.IGNORECASE)
+_OTHER_SESSION = re.compile(r"\b(?:yesterday|last (?:week|session)|prior session)\b", re.IGNORECASE)
 _RELATED_MOVE = re.compile(rf"\b(?:{_UP}|{_DOWN}|drops?|losses|sell[- ]off)\b", re.IGNORECASE)
 
 _CACHE_INTERVAL = 30 * 60
 _FEED_TIMEOUT = 2.5
 _FEED_MAX_BYTES = 600 * 1024
+_AP_RECAP_LIMIT = 2
 _NATIVE_PENDING_SECONDS = 70
 _CODEX_LIMIT = 4
 _cache_lock = Lock()
@@ -183,14 +192,17 @@ def _fetch_publisher_feed(url: str, publisher: str, domain: str) -> tuple[_Artic
     return _parse_publisher_rss(content, publisher, domain)
 
 
-def _ap_market_article_link(content: bytes) -> str:
+def _ap_market_article_links(content: bytes) -> tuple[str, ...]:
     document = html.fromstring(content)
+    links = {}
     for value in document.xpath("//a/@href"):
         href = public_report_news_url(urljoin(_AP_HUB, value))
         parsed = urlsplit(href)
         if parsed.scheme == "https" and parsed.hostname == "apnews.com" and _AP_MARKET_ARTICLE.fullmatch(parsed.path):
-            return f"https://apnews.com{parsed.path}"
-    return ""
+            links[f"https://apnews.com{parsed.path}"] = None
+            if len(links) == _AP_RECAP_LIMIT:
+                break
+    return tuple(links)
 
 
 def _parse_ap_market_article(content: bytes, url: str) -> _Article | None:
@@ -215,13 +227,18 @@ def _parse_ap_market_article(content: bytes, url: str) -> _Article | None:
     return _Article(base.title, base.url, base.publisher, base.published_at, base.summary, updated) if base else None
 
 
-def _fetch_ap_market_recap() -> _Article | None:
+def _fetch_ap_market_recaps() -> tuple[_Article, ...]:
     hub = _read_publisher_page(_AP_HUB, accept="text/html", max_bytes=1600 * 1024)
-    link = _ap_market_article_link(hub)
-    if not link:
-        return None
-    page = _read_publisher_page(link, accept="text/html", max_bytes=1600 * 1024)
-    return _parse_ap_market_article(page, link)
+
+    def read(link):
+        try:
+            return _parse_ap_market_article(_read_publisher_page(link, accept="text/html", max_bytes=1600 * 1024), link)
+        except (ValueError, OSError, etree.LxmlError, requests.RequestException, IntelligenceServiceError) as exc:
+            logger.info("U.S. market recap unavailable from Associated Press (%s)", type(exc).__name__)
+            return None
+
+    with ThreadPoolExecutor(max_workers=_AP_RECAP_LIMIT) as pool:
+        return tuple(article for article in pool.map(read, _ap_market_article_links(hub)) if article)
 
 
 def _refresh_public_feeds() -> None:
@@ -229,19 +246,17 @@ def _refresh_public_feeds() -> None:
     articles = []
     succeeded = False
     try:
-        for url, (publisher, domain) in _PUBLIC_FEEDS.items():
-            try:
-                articles.extend(_fetch_publisher_feed(url, publisher, domain))
-                succeeded = True
-            except (ValueError, OSError, etree.LxmlError, requests.RequestException, IntelligenceServiceError) as exc:
-                logger.info("U.S. sector RSS unavailable for %s (%s)", publisher, type(exc).__name__)
-        try:
-            recap = _fetch_ap_market_recap()
-            if recap:
-                articles.append(recap)
-                succeeded = True
-        except (ValueError, OSError, etree.LxmlError, requests.RequestException, IntelligenceServiceError) as exc:
-            logger.info("U.S. market recap unavailable from Associated Press (%s)", type(exc).__name__)
+        with ThreadPoolExecutor(max_workers=len(_PUBLIC_FEEDS) + 1) as pool:
+            jobs = [(publisher, pool.submit(_fetch_publisher_feed, url, publisher, domain))
+                    for url, (publisher, domain) in _PUBLIC_FEEDS.items()]
+            jobs.append(("Associated Press", pool.submit(_fetch_ap_market_recaps)))
+            for publisher, future in jobs:
+                try:
+                    rows = future.result()
+                    articles.extend(rows)
+                    succeeded = succeeded or bool(rows) or publisher != "Associated Press"
+                except (ValueError, OSError, etree.LxmlError, requests.RequestException, IntelligenceServiceError) as exc:
+                    logger.info("U.S. sector coverage unavailable for %s (%s)", publisher, type(exc).__name__)
     finally:
         with _cache_lock:
             if succeeded:
@@ -323,25 +338,29 @@ def _load_saved_news(db_manager: DatabaseManager | None, since: datetime, throug
     return tuple(articles)
 
 
-def _article_evidence(article: _Article, sector: str, change: float, close: datetime) -> tuple[str, str | None] | None:
+def _article_evidence(
+    article: _Article, sector: str, change: float, close: datetime, *, open_at: datetime | None = None,
+) -> tuple[str, str | None] | None:
     matches = _SECTOR_CONTEXT.get(sector)
     if matches is None:
         return None
     context = None
     passages = [article.title, *re.split(r"(?<=[.!?])\s+(?=[A-Z0-9])", article.summary)]
+    edition = article.updated_at or article.published_at
     for index, text in enumerate(passages):
         if not matches.search(text) or (index and re.match(r"^The post .+ appeared first on\b", text, re.IGNORECASE)):
             continue
         excerpt = text[:260] if index else None
         extended_session = _EXTENDED_SESSION.search(article.title) or _EXTENDED_SESSION.search(text)
-        if change and not extended_session and _ATTRIBUTION[sector][1 if change > 0 else -1].search(text):
-            return "reported_explanation", excerpt
+        if change and not extended_session and not _OTHER_SESSION.search(text) and (open_at is None or edition >= open_at):
+            if attributed := _ATTRIBUTION[sector][1 if change > 0 else -1].search(text):
+                return "reported_explanation", text[attributed.start():].lstrip(" ,;:")[:260] if index else None
         # Only closing recaps that describe a sector move can follow the close.
         same_session_move = _SESSION_MOVEMENT[sector].search(text) or (
             article.publisher == "Associated Press" and article.updated_at and _RELATED_MOVE.search(text)
         )
         if (context is None or (context[1] is None and excerpt)) and (
-            (article.updated_at or article.published_at) <= close or (not extended_session and same_session_move)
+            edition <= close or (not extended_session and same_session_move)
         ):
             context = "context", excerpt
     return context
@@ -360,11 +379,13 @@ def _verified_market_news(report_news: list[dict] | None) -> tuple[_Article, ...
             continue
         try:
             stamp = datetime.fromisoformat(item.get("published_date") or "")
+            raw_update = item.get("updated_at")
+            updated = datetime.fromisoformat(raw_update) if raw_update is not None else None
         except (ValueError, TypeError):
             continue
         article = _original_article(item.get("title"), url, stamp, item.get("snippet"), publisher, domain)
-        if article:
-            articles.append(article)
+        if article and (updated is None or (updated.utcoffset() is not None and updated >= stamp)):
+            articles.append(_Article(article.title, article.url, article.publisher, stamp, article.summary, updated))
     return tuple(articles)
 
 
@@ -490,11 +511,12 @@ def add_us_sector_news(snapshot: dict, *, db_manager: DatabaseManager | None = N
     try:
         day = date.fromisoformat(snapshot["as_of_date"])
         previous_day = date.fromisoformat(snapshot["previous_session_date"])
+        opened = get_trading_session_open("us", day)
         close = get_trading_session_close("us", day)
         since = get_trading_session_close("us", previous_day)
     except (KeyError, TypeError, ValueError):
         return snapshot
-    if since is None or close is None or since >= close:
+    if since is None or opened is None or close is None or not since < opened < close:
         return snapshot
 
     # Allow a short window for newly filed closing recaps with explicit attribution.
@@ -507,34 +529,37 @@ def add_us_sector_news(snapshot: dict, *, db_manager: DatabaseManager | None = N
         logger.info("Saved U.S. sector news unavailable (%s)", type(exc).__name__)
         saved = ()
     native_state, cached_native = _read_native_day(day.isoformat())
-    native = _verified_market_news([*(report_news or []), *cached_native])
+    native = (*_verified_market_news(report_news), *_verified_market_news(cached_native))
     report_links = {normalize_report_news_url(url) for item in (report_news or [])[:12]
                     if isinstance(item, dict) and (url := public_report_news_url(item.get("url")))}
     with _cache_lock:
         available = _feeds_available or bool(saved) or bool(native) or native_state == "complete"
         pending = not _refresh_done.is_set() or day.isoformat() in _native_active or native_state == "pending"
         articles = (*native, *saved, *_feed_articles)
-    unique = {normalize_report_news_url(article.url): article for article in articles
-              if since < article.published_at <= (article.updated_at or article.published_at) <= through}
+    eligible = [article for article in articles
+                if since < article.published_at <= (article.updated_at or article.published_at) <= through]
 
     for row in rows:
         change = _priced_change(row, day.isoformat())
         if change is None:
             continue
         evidence = []
-        for article in unique.values():
-            matched = _article_evidence(article, row.get("sector_id"), change, close)
+        for article in eligible:
+            matched = _article_evidence(article, row.get("sector_id"), change, close, open_at=opened)
             if matched:
                 evidence.append((*matched, article))
         evidence.sort(key=lambda pair: (pair[0] == "reported_explanation",
                                         normalize_report_news_url(pair[2].url) in report_links,
                                         pair[2].updated_at or pair[2].published_at), reverse=True)
+        distinct = {}
+        for relationship, excerpt, article in evidence:
+            distinct.setdefault(normalize_report_news_url(article.url), (relationship, excerpt, article))
         row["news_evidence"] = [
             {"title": article.title, "url": article.url, "publisher": article.publisher,
              "published_at": article.published_at.astimezone(_EASTERN).isoformat(),
              **({"updated_at": article.updated_at.astimezone(_EASTERN).isoformat()} if article.updated_at else {}),
              "relationship": relationship, "summary": excerpt}
-            for relationship, excerpt, article in evidence[:2]
+            for relationship, excerpt, article in list(distinct.values())[:2]
         ]
         if pending and not any(relationship == "reported_explanation" for relationship, _, _ in evidence):
             row["news_status"] = "pending"
@@ -645,8 +670,9 @@ def build_us_sector_review(snapshot: dict, *, review_time: datetime | None = Non
             continue
         for source in row["news_evidence"]:
             published = _evidence_timestamp(source, "published_at")
-            updated = _evidence_timestamp(source, "updated_at") or published
-            if published is None or not since < published <= updated <= through:
+            stored_update = source.get("updated_at")
+            updated = _evidence_timestamp(source, "updated_at") if stored_update is not None else published
+            if published is None or updated is None or not since < published <= updated <= through:
                 continue
             url = public_report_news_url(source["url"])
             domain = (urlsplit(url).hostname or "").lower().removeprefix("www.")
@@ -656,6 +682,8 @@ def build_us_sector_review(snapshot: dict, *, review_time: datetime | None = Non
                 "symbol": symbol, "relationship": source["relationship"],
                 "title": _clean(source["title"], 280), "url": url,
                 "publisher": _VERIFIED_PUBLISHERS[domain], "published_at": published.isoformat(),
+                **({"updated_at": updated.isoformat()} if stored_update is not None else {}),
+                **({"summary": excerpt} if (excerpt := _clean(source.get("summary"), 260)) else {}),
             })
 
     changes = [row["change_pct"] for row in comparable]

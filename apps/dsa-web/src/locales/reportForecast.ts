@@ -1,0 +1,32 @@
+export const REPORT_FORECAST_TEXT = {
+  zh: {
+    sourceTitles: { model: 'AI 方向预测', technical: '技术指标方向判断', rule: '规则方向判断', unavailable: '方向预测不可用' },
+    archiveTitle: '报告方向（来源未记录）',
+    unavailable: '本次分析未提供可显示的方向预测。', snapshot: '行情快照',
+    model: '实际响应模型', recordedModel: '档案记录模型',
+    modelUnknown: '实际响应模型未记录', requestedModel: '请求模型',
+    horizonUnknown: '报告未记录预测期限', reviewUnknown: '报告未附复盘结果', reviewLink: '查看本报告的信号与复盘',
+    sentiment: '报告情绪评分', sentimentBasis: '此处展示情绪得分（0–100）。历史命中率见信号复盘。',
+    scoreUnknown: '评分未记录',
+  },
+  en: {
+    sourceTitles: { model: 'AI directional forecast', technical: 'Technical indicator outlook', rule: 'Rule-based outlook', unavailable: 'Directional forecast unavailable' },
+    archiveTitle: 'Report outlook (source not recorded)',
+    unavailable: 'This analysis did not produce a directional forecast to display.', snapshot: 'Market snapshot',
+    model: 'Response model', recordedModel: 'Model recorded in the report',
+    modelUnknown: 'Response model not recorded', requestedModel: 'Requested model',
+    horizonUnknown: 'Forecast horizon not recorded', reviewUnknown: 'No review result attached to this report', reviewLink: 'View signals and reviews for this report',
+    sentiment: 'Report sentiment score', sentimentBasis: 'This is the report sentiment score (0–100). See signal reviews for the historical hit rate.',
+    scoreUnknown: 'Score not recorded',
+  },
+  ko: {
+    sourceTitles: { model: 'AI 방향 예측', technical: '기술지표 기반 방향 판단', rule: '규칙 기반 방향 판단', unavailable: '방향 예측 없음' },
+    archiveTitle: '보고서 방향 판단 (출처 미기록)',
+    unavailable: '이 분석에서 표시할 방향 예측이 없습니다.', snapshot: '당시 시세',
+    model: '실제 응답 모델', recordedModel: '보고서에 기록된 모델',
+    modelUnknown: '실제 응답 모델 기록 없음', requestedModel: '요청 모델',
+    horizonUnknown: '예측 기간 기록 없음', reviewUnknown: '보고서에 검증 결과 없음', reviewLink: '이 보고서의 신호 및 검증 보기',
+    sentiment: '보고서 심리 점수', sentimentBasis: '보고서의 심리 점수(0–100)입니다. 과거 적중률은 신호 검증에서 확인할 수 있습니다.',
+    scoreUnknown: '점수 기록 없음',
+  },
+} as const;

@@ -260,6 +260,7 @@ class AnalysisService:
                 "action": action_fields["action"],
                 "action_label": action_fields["action_label"],
                 "trend_prediction": localize_trend_prediction(result.trend_prediction, report_language),
+                "trend_prediction_source": getattr(result, "trend_prediction_source", None),
                 "sentiment_score": result.sentiment_score,
                 "sentiment_label": sentiment_label,
             },

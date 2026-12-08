@@ -1,5 +1,5 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { MemoryRouter } from 'react-router-dom';
+import { MemoryRouter, useLocation, useNavigate } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { UiLanguageProvider, useUiLanguage } from '../../contexts/UiLanguageContext';
 import DataCenterPage from '../DataCenterPage';
@@ -138,6 +138,24 @@ beforeEach(() => {
 });
 
 describe('DataCenterPage', () => {
+  it('restores a linked market and the browser back selection without fetching the snapshot again', async () => {
+    function RouteProbe() {
+      const location = useLocation();
+      const navigate = useNavigate();
+      return <><output data-testid="search">{location.search}</output><button type="button" onClick={() => navigate(-1)}>Back</button></>;
+    }
+    render(<MemoryRouter initialEntries={['/data?market=hk&view=quality']}><RouteProbe /><DataCenterPage /></MemoryRouter>);
+    const select = screen.getByRole('combobox');
+
+    expect(select).toHaveValue('hk');
+    fireEvent.change(select, { target: { value: 'us' } });
+    expect(select).toHaveValue('us');
+    expect(screen.getByTestId('search')).toHaveTextContent('view=quality');
+    fireEvent.click(screen.getByRole('button', { name: 'Back' }));
+    await waitFor(() => expect(select).toHaveValue('hk'));
+    expect(getOverview).toHaveBeenCalledTimes(1);
+  });
+
   it('renders the canonical overview without requesting or exposing configuration values', async () => {
     render(<MemoryRouter><DataCenterPage /></MemoryRouter>);
 

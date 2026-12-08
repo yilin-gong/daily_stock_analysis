@@ -56,7 +56,7 @@ from src.services.us_sector_snapshot import (
     is_complete_us_sector_review_snapshot,
     unavailable_us_sector_snapshot,
 )
-from src.services.report_news_evidence import normalize_report_news_url, public_report_news_url
+from src.services.report_news_evidence import normalize_report_news_url, public_report_news_url, report_news_published_at
 from data_provider.base import DataFetcherManager
 from data_provider.us_index_mapping import get_us_index_yf_symbol
 
@@ -640,9 +640,13 @@ Focus on index trend, liquidity, and sector rotation to shape the next-session t
                 logger.warning("U.S. sector snapshot refresh failed", exc_info=True)
                 overview.us_sector_snapshot = complete_us_sector_review_snapshot(unavailable_us_sector_snapshot(now))
             if us_closes:
-                if not is_complete_us_sector_review_snapshot(overview.us_sector_snapshot, us_closes.latest, review_time=now):
+                if not is_complete_us_sector_review_snapshot(
+                    overview.us_sector_snapshot, us_closes.latest, review_time=now, allow_partial=True,
+                ):
                     return overview
                 overview.indices = self._get_us_completed_indices(us_closes)
+                if overview.us_sector_snapshot["status"] != "ready":
+                    return overview
             try:
                 schedule_us_sector_news_refresh(overview.us_sector_snapshot)
             except Exception as exc:
@@ -1254,12 +1258,14 @@ Focus on index trend, liquidity, and sector rotation to shape the next-session t
 
     @classmethod
     def _normalize_news_item(cls, item: Any) -> Dict[str, str]:
+        publisher_time = report_news_published_at(item.publisher_published_at) if isinstance(item, SearchResult) else ""
         return {
             "title": cls._compact_news_text(cls._get_news_field(item, "title"), limit=120),
             "snippet": cls._compact_news_text(cls._get_news_field(item, "snippet"), limit=260),
             "source": cls._compact_news_text(cls._get_news_field(item, "source"), limit=80),
             "published_date": cls._compact_news_text(cls._get_news_field(item, "published_date"), limit=40),
             "url": cls._compact_news_text(cls._get_news_field(item, "url"), limit=240),
+            **({"publisher_published_at": publisher_time} if publisher_time else {}),
         }
     
     @classmethod

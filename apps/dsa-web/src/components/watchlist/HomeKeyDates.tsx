@@ -71,7 +71,7 @@ function KeyDateRow({ item, language, upcoming }: { item: HomeKeyDateEvent; lang
   );
 }
 
-function DateRows({ items, status, start, end, limit, upcoming, hasPending, language }: {
+function DateRows({ items, status, start, end, limit, upcoming, hasPending, language, headingAs: Heading }: {
   items: HomeKeyDateEvent[];
   status: HomeEventStatus;
   start?: string | null;
@@ -80,6 +80,7 @@ function DateRows({ items, status, start, end, limit, upcoming, hasPending, lang
   upcoming: boolean;
   hasPending: boolean;
   language: UiLanguage;
+  headingAs: 'h3' | 'h4';
 }) {
   const copy = HOME_KEY_DATES_TEXT[language];
   const dates = distinctKeyDates(items);
@@ -91,7 +92,7 @@ function DateRows({ items, status, start, end, limit, upcoming, hasPending, lang
   return (
     <section className={styles.keyDateRange} aria-labelledby={heading}>
       <header className={styles.header}>
-        <h3 id={heading}>{upcoming ? copy.upcoming : copy.recent}</h3>
+        <Heading id={heading}>{upcoming ? copy.upcoming : copy.recent}</Heading>
         {start && end ? <span className={styles.weekRange}>
           <time dateTime={start}>{dateOnlyLabel(start, language)}</time>–<time dateTime={end}>{dateOnlyLabel(end, language)}</time><span>{copy.et}</span>
         </span> : null}
@@ -107,9 +108,10 @@ function DateRows({ items, status, start, end, limit, upcoming, hasPending, lang
   );
 }
 
-export function HomeKeyDates({ state, language }: {
+export function HomeKeyDates({ state, language, headingAs: Heading = 'h2' }: {
   state: HomeAttentionState;
   language: UiLanguage;
+  headingAs?: 'h2' | 'h3';
 }) {
   const copy = HOME_KEY_DATES_TEXT[language];
   const heading = useId();
@@ -124,15 +126,16 @@ export function HomeKeyDates({ state, language }: {
   ].includes(reason ?? '')));
   return (
     <section className={styles.keyDates} aria-labelledby={heading} data-testid="home-key-dates">
-      <header className={styles.header}><h2 id={heading}>{copy.title}</h2></header>
+      <header className={styles.header}><Heading id={heading}>{copy.title}</Heading></header>
       {section && hasError ? <p role="status" className={styles.status}>{copy.refreshFailed}</p> : null}
       {!section ? <p role="status" className={styles.status}>{hasError ? copy.unavailable : copy.loading}</p> : <>
         <div className={styles.keyDateLists}>
           <DateRows items={section.items} status={section.status} start={section.windowStart} end={section.windowEnd}
-            limit={NEXT_LIMIT} upcoming hasPending={pending} language={language} />
+            limit={NEXT_LIMIT} upcoming hasPending={pending} language={language} headingAs={Heading === 'h3' ? 'h4' : 'h3'} />
           {section.recentItems ? <DateRows items={section.recentItems} status={section.recentStatus ?? section.status}
             start={section.recentWindowStart} end={section.recentWindowEnd}
-            limit={RECENT_LIMIT} upcoming={false} hasPending={pending && section.recentStatus !== 'empty'} language={language} /> : null}
+            limit={RECENT_LIMIT} upcoming={false} hasPending={pending && section.recentStatus !== 'empty'} language={language}
+            headingAs={Heading === 'h3' ? 'h4' : 'h3'} /> : null}
         </div>
         {pending && !hasError ? <p role="status" className={styles.status}>{canRecheckPending ? copy.stillPending : copy.pending}</p> : null}
       </>}

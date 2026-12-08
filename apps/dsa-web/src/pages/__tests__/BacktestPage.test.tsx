@@ -126,6 +126,13 @@ describe('BacktestPage', () => {
     expect(rowScope.getByText('观望')).toBeInTheDocument();
     expect(rowScope.getByText('震荡偏多')).toBeInTheDocument();
     expect(rowScope.getByText('继续持有')).toBeInTheDocument();
+    expect(screen.getByRole('columnheader', { name: '报告方向预测' })).toBeInTheDocument();
+    expect(screen.getByRole('columnheader', { name: '回测依据 · 操作建议' })).toBeInTheDocument();
+    const forecastCell = rowScope.getByText('震荡偏多').closest('td') as HTMLElement;
+    const basisCell = rowScope.getByText('继续持有').closest('td') as HTMLElement;
+    expect(within(forecastCell).getByText('来源未记录')).toBeInTheDocument();
+    expect(forecastCell).not.toContainElement(rowScope.getByText('观望'));
+    expect(basisCell).toContainElement(rowScope.getByText('观望'));
     expect(screen.getByText('上涨')).toBeInTheDocument();
     expect(screen.getByText('窗口收益')).toBeInTheDocument();
     expect(screen.getByText('方向匹配')).toBeInTheDocument();
@@ -134,6 +141,22 @@ describe('BacktestPage', () => {
     expect(screen.getByText('方向准确率')).toBeInTheDocument();
     expect(screen.getByText('平均模拟收益')).toBeInTheDocument();
     expect(screen.getByRole('region', { name: '结果集' })).toHaveAttribute('tabindex', '0');
+  });
+
+  it('keeps an unrecorded forecast or advice distinct from a saved flat market result', async () => {
+    mockGetResults.mockResolvedValueOnce({ total: 1, page: 1, limit: 20, items: [{ ...baseResultItem,
+      trendPrediction: null, operationAdvice: null, action: null, actionLabel: null, directionExpected: 'flat',
+      actualMovement: 'flat', actualReturnPct: 0, outcome: 'neutral',
+    }] });
+
+    render(<BacktestPage />);
+
+    const row = (await screen.findByText('贵州茅台')).closest('tr') as HTMLElement;
+    expect(within(row).getByText('预测未记录')).toBeInTheDocument();
+    expect(within(row).getByText('建议未记录')).toBeInTheDocument();
+    expect(within(row).getByText('回测规则方向未核实')).toBeInTheDocument();
+    expect(within(row).getByText('持平')).toBeInTheDocument();
+    expect(within(row).getByText('0.0%')).toBeInTheDocument();
   });
 
   it('shows a usable empty state when no performance summary or results have been saved', async () => {

@@ -56,7 +56,7 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({ collapsed = false, onNav
   );
   const itemInteractiveClass = cn(
     itemBaseClass,
-    'hover:bg-[var(--nav-hover-bg)] hover:text-foreground'
+    'hover:bg-[var(--nav-hover-bg)] hover:text-foreground focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary'
   );
   const itemActiveClass = 'border-[var(--nav-active-border)] bg-[var(--nav-active-bg)] font-medium text-[hsl(var(--primary))]';
   const itemIconClass = cn(isRail ? 'h-[18px] w-[18px]' : 'h-5 w-5', 'shrink-0');
@@ -77,7 +77,7 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({ collapsed = false, onNav
             isRail ? 'h-9 w-9 rounded-[1rem]' : 'h-10 w-10 rounded-2xl'
           )}
         >
-          <BarChart3 className={cn(isRail ? 'h-[19px] w-[19px]' : 'h-5 w-5')} />
+          <BarChart3 className={cn(isRail ? 'h-[19px] w-[19px]' : 'h-5 w-5')} aria-hidden="true" />
         </div>
         {!collapsed ? (
           <p className={cn('min-w-0 truncate font-semibold text-foreground', isRail ? 'text-[0.95rem] leading-none' : 'text-sm')}>DSA</p>
@@ -94,6 +94,7 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({ collapsed = false, onNav
             end={exact}
             onClick={onNavigate}
             aria-label={label}
+            title={isRail || collapsed ? label : undefined}
             className={({ isActive }) =>
               cn(
                 itemInteractiveClass,
@@ -104,7 +105,7 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({ collapsed = false, onNav
           >
             {({ isActive }) => (
               <>
-                <Icon className={cn(itemIconClass, isActive ? 'text-[var(--nav-icon-active)]' : 'text-current')} />
+                <Icon className={cn(itemIconClass, isActive ? 'text-[var(--nav-icon-active)]' : 'text-current')} aria-hidden="true" />
                 {!collapsed ? <span className={itemLabelClass}>{label}</span> : null}
                 {badge === 'completion' && completionBadge ? (
                   <StatusDot
@@ -149,6 +150,7 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({ collapsed = false, onNav
       {authEnabled ? (
         <button
           type="button"
+          aria-label={t('layout.logout')}
           onClick={() => setShowLogoutConfirm(true)}
           className={cn(
             itemInteractiveClass,
@@ -156,7 +158,7 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({ collapsed = false, onNav
             isRail ? 'mt-1.5' : 'mt-5'
           )}
         >
-          <LogOut className={itemIconClass} />
+          <LogOut className={itemIconClass} aria-hidden="true" />
           {!collapsed ? <span className={itemLabelClass}>{t('layout.logout')}</span> : null}
         </button>
       ) : null}

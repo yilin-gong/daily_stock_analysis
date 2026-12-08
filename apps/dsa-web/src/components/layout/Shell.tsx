@@ -1,5 +1,5 @@
 import type React from 'react';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Menu, Search } from 'lucide-react';
 import { Outlet, useLocation, useMatch, useNavigate } from 'react-router-dom';
 import { Drawer } from '../common/Drawer';
@@ -18,6 +18,7 @@ type ShellProps = {
 export const Shell: React.FC<ShellProps> = ({ children }) => {
   const [mobileOpen, setMobileOpen] = useState(false);
   const [lookupOpen, setLookupOpen] = useState(false);
+  const mainContent = useRef<HTMLElement>(null);
   const collapsed = false;
   const { t } = useUiLanguage();
   const onHomePage = Boolean(useMatch('/'));
@@ -68,6 +69,11 @@ export const Shell: React.FC<ShellProps> = ({ children }) => {
 
   return (
     <div className="min-h-screen bg-background text-foreground">
+      <a href="#main-content"
+        onClick={(event) => { event.preventDefault(); mainContent.current?.focus(); }}
+        className="sr-only focus:not-sr-only focus:fixed focus:left-3 focus:top-3 focus:z-[100] focus:rounded-lg focus:bg-card focus:px-4 focus:py-3 focus:text-foreground focus:outline-2 focus:outline-primary">
+        {t('layout.skipToContent')}
+      </a>
       <div className={cn(
         'fixed inset-x-0 z-40 flex items-start justify-between px-3',
         onHomePage ? 'top-0 bg-background py-3 lg:pointer-events-none lg:top-3 lg:bg-transparent lg:py-0' : 'pointer-events-none top-3',
@@ -113,7 +119,8 @@ export const Shell: React.FC<ShellProps> = ({ children }) => {
           <SidebarNav collapsed={collapsed} variant="rail" onNavigate={() => setMobileOpen(false)} />
         </aside>
 
-        <main className="min-h-0 min-w-0 flex-1 pt-14 lg:pl-3 lg:pt-0 touch-pan-y">
+        <main ref={mainContent} id="main-content" tabIndex={-1}
+          className="min-h-0 min-w-0 flex-1 scroll-mt-16 pt-14 focus:outline-none lg:scroll-mt-0 lg:pl-3 lg:pt-0 touch-pan-y">
           {children ?? <Outlet />}
         </main>
       </div>

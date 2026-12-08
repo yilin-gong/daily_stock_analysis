@@ -564,7 +564,7 @@ const BacktestPage: React.FC = () => {
             disabled={isRunning}
             className={`backtest-force-btn min-h-11 justify-center ${isNextDayValidation ? 'active' : ''}`}
           >
-            <span className="dot" />
+            <span className="dot" aria-hidden="true" />
             {runningMode === 'nextDay' ? text.runningNextDay : text.oneDayValidation}
           </button>
           <button
@@ -575,7 +575,7 @@ const BacktestPage: React.FC = () => {
             aria-describedby={forceRerun ? 'backtest-force-hint' : undefined}
             className={`backtest-force-btn min-h-11 justify-center ${forceRerun ? 'active' : ''}`}
           >
-            <span className="dot" />
+            <span className="dot" aria-hidden="true" />
             {text.forceRerun}
           </button>
           <button
@@ -593,7 +593,7 @@ const BacktestPage: React.FC = () => {
           >
             {runningMode === 'standard' ? (
               <>
-                <svg className="w-3.5 h-3.5 animate-spin" fill="none" viewBox="0 0 24 24">
+                <svg className="w-3.5 h-3.5 animate-spin" fill="none" viewBox="0 0 24 24" aria-hidden="true">
                   <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
                   <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z" />
                 </svg>
@@ -675,7 +675,7 @@ const BacktestPage: React.FC = () => {
           {!isLoadingPerf && cohortMetrics ? <BacktestCohortComparison metrics={cohortMetrics} language={language} /> : null}
           {isLoadingResults ? (
             <div className="flex flex-col items-center justify-center h-64" role="status">
-              <div className="backtest-spinner md" />
+              <div className="backtest-spinner md" aria-hidden="true" />
               <p className="mt-3 text-secondary-text text-sm">{text.loadingResults}</p>
             </div>
           ) : resultsError ? (
@@ -719,28 +719,32 @@ const BacktestPage: React.FC = () => {
                 aria-labelledby="backtest-results-title"
                 tabIndex={0}
               >
-                <table className="backtest-table min-w-[900px] w-full text-sm">
+                <table className="backtest-table min-w-[1020px] w-full text-sm">
                   <thead className="backtest-table-head">
                     <tr className="text-left">
-                      <th className="backtest-table-head-cell">{text.stock}</th>
-                      <th className="backtest-table-head-cell">{text.analysisDate}</th>
-                      <th className="backtest-table-head-cell">{text.phase}</th>
-                      <th className="backtest-table-head-cell">{text.aiPrediction}</th>
-                      <th className="backtest-table-head-cell">
+                      <th scope="col" className="backtest-table-head-cell">{text.stock}</th>
+                      <th scope="col" className="backtest-table-head-cell">{text.analysisDate}</th>
+                      <th scope="col" className="backtest-table-head-cell">{text.phase}</th>
+                      <th scope="col" className="backtest-table-head-cell">{text.reportPrediction}</th>
+                      <th scope="col" className="backtest-table-head-cell">{text.adviceBasis}</th>
+                      <th scope="col" className="backtest-table-head-cell">
                         {isNextDayValidation ? text.actualPerformance : text.windowReturn}
                       </th>
-                      <th className="backtest-table-head-cell">
+                      <th scope="col" className="backtest-table-head-cell">
                         {isNextDayValidation ? text.accuracy : text.directionMatch}
                       </th>
-                      <th className="backtest-table-head-cell">{text.result}</th>
-                      <th className="backtest-table-head-cell">{text.status}</th>
+                      <th scope="col" className="backtest-table-head-cell">{text.result}</th>
+                      <th scope="col" className="backtest-table-head-cell">{text.status}</th>
                     </tr>
                   </thead>
                   <tbody>
                     {results.map((row) => {
                       const actionLabel = getDecisionActionLabel(row.action, row.actionLabel, null, null, actionLabels);
-                      const predictionParts = [actionLabel, row.trendPrediction, row.operationAdvice]
-                        .filter((part): part is string => Boolean(part));
+                      const forecast = row.trendPrediction?.trim();
+                      const advice = row.operationAdvice?.trim();
+                      const ruleDirection = row.directionExpected === 'flat'
+                        ? advice ? text.ruleFlat : text.ruleDirectionUnverified
+                        : row.directionExpected ? labelFromMap(row.directionExpected, BACKTEST_DIRECTION_EXPECTED_LABELS[language]) : '';
 
                       return (
                         <tr
@@ -761,24 +765,19 @@ const BacktestPage: React.FC = () => {
                           </td>
                           <td className="backtest-table-cell text-secondary-text">{phaseLabel(row, language)}</td>
                           <td className="backtest-table-cell max-w-[220px] text-foreground">
-                            {predictionParts.length ? (
-                              <Tooltip
-                                content={predictionParts.join(' / ')}
-                                focusable
-                              >
-                                <div className="flex flex-col gap-1">
-                                  <span className="block truncate">{actionLabel || row.trendPrediction || '--'}</span>
-                                  {actionLabel && row.trendPrediction && (
-                                    <span className="block truncate text-xs text-secondary-text">{row.trendPrediction}</span>
-                                  )}
-                                  {row.operationAdvice && (
-                                    <span className="block truncate text-xs text-secondary-text">{row.operationAdvice}</span>
-                                  )}
-                                </div>
-                              </Tooltip>
-                            ) : (
-                              '--'
-                            )}
+                            {forecast ? <>
+                              <Tooltip content={forecast} focusable><span className="block truncate">{forecast}</span></Tooltip>
+                              <span className="mt-1 block text-xs text-secondary-text">{text.predictionSourceUnrecorded}</span>
+                            </> : <span className="text-secondary-text">{text.predictionUnrecorded}</span>}
+                          </td>
+                          <td className="backtest-table-cell max-w-[220px] text-foreground">
+                            {advice ? <Tooltip content={advice} focusable><span className="block truncate">{advice}</span></Tooltip>
+                              : <span className="text-secondary-text">{text.adviceUnrecorded}</span>}
+                            {actionLabel && actionLabel !== advice ? (
+                              <span className="mt-1 flex flex-wrap gap-x-1 text-xs text-secondary-text">
+                                <span>{text.recordedAction}</span><span>{actionLabel}</span>
+                              </span>
+                            ) : null}
                           </td>
                           <td className="backtest-table-cell">
                             <div className="flex items-center gap-2">
@@ -796,7 +795,7 @@ const BacktestPage: React.FC = () => {
                             <span className="flex items-center gap-2">
                               {boolIcon(row.directionCorrect, text)}
                               <span className="text-muted-text">
-                                {row.directionExpected ? labelFromMap(row.directionExpected, BACKTEST_DIRECTION_EXPECTED_LABELS[language]) : ''}
+                                {ruleDirection}
                               </span>
                             </span>
                           </td>
