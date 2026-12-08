@@ -68,6 +68,7 @@ const STRATEGY_CATEGORY_LABELS: Record<string, ScreeningTextKey> = {
   momentum: 'momentum',
   quality: 'quality',
   reversal: 'reversal',
+  risk: 'risk',
   trend: 'trend',
   value: 'value',
 };
