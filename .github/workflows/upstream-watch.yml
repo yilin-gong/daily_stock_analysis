@@ -1,0 +1,153 @@
+name: 上游更新每日巡检
+
+on:
+  schedule:
+    # 每天 UTC 01:00（北京时间 09:00 / 美东 20:00 EST）检查上游新增提交与版本
+    - cron: '0 1 * * *'
+  workflow_dispatch:
+    inputs:
+      since_ref:
+        description: '可选：覆盖基准版本/提交（例如 v3.35.0 或 v3.36.0，留空则使用上次巡检游标）'
+        required: false
+        default: ''
+        type: string
+      update_state:
+        description: '发现更新后是否推进 upstream-watch/digest 分支上的游标状态'
+        required: false
+        default: true
+        type: boolean
+      max_file_lookups:
+        description: '单次最多拉取文件明细的提交数量'
+        required: false
+        default: '60'
+        type: string
+
+concurrency:
+  group: upstream-watch
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+  issues: write
+
+jobs:
+  check-upstream:
+    if: github.repository != 'ZhuLinsen/daily_stock_analysis'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: 检出当前分支代码
+        uses: actions/checkout@v5
+        with:
+          fetch-depth: 1
+
+      - name: 设置 Python 环境
+        uses: actions/setup-python@v6
+        with:
+          python-version: '3.11'
+
+      - name: 加载持久巡检游标与美股分支 Overlay 清单
+        id: prepare
+        shell: bash
+        run: |
+          mkdir -p /tmp/upstream-watch
+          STATE_FILE="/tmp/upstream-watch/state.json"
+          MANIFEST_FILE="railway/package_release.py"
+
+          # 优先从专属状态分支 upstream-watch/digest 读取最新游标，避免污染主代码分支
+          if git fetch --depth=1 origin upstream-watch/digest 2>/dev/null; then
+            if git show origin/upstream-watch/digest:railway/upstream_watch_state.json > "$STATE_FILE" 2>/dev/null; then
+              echo "Loaded persisted state from origin/upstream-watch/digest"
+            fi
+          fi
+          if [ ! -s "$STATE_FILE" ]; then
+            cp railway/upstream_watch_state.json "$STATE_FILE"
+            echo "Initialized state from branch railway/upstream_watch_state.json"
+          fi
+
+          # 当 schedule 在默认分支 main 上运行时，若远端存在 target_fork_branch（如 railway/v3.35.0），
+          # 优先读取目标美股分支上的 package_release.py 作为最新 overlay 清单。
+          TARGET_BRANCH="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("target_fork_branch",""))' "$STATE_FILE")"
+          if [ -n "$TARGET_BRANCH" ] && git fetch --depth=1 origin "$TARGET_BRANCH" 2>/dev/null; then
+            if git show "origin/$TARGET_BRANCH:railway/package_release.py" > /tmp/upstream-watch/package_release.py 2>/dev/null; then
+              MANIFEST_FILE="/tmp/upstream-watch/package_release.py"
+              echo "Loaded overlay manifest from origin/$TARGET_BRANCH"
+            fi
+          fi
+
+          echo "state_file=$STATE_FILE" >> "$GITHUB_OUTPUT"
+          echo "manifest_file=$MANIFEST_FILE" >> "$GITHUB_OUTPUT"
+
+      - name: 巡检上游更新并分级分诊
+        id: check
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          CUSTOM_WEBHOOK_URLS: ${{ secrets.CUSTOM_WEBHOOK_URLS }}
+        run: |
+          UPDATE_FLAG=""
+          if [ "${{ github.event_name }}" = "schedule" ] || [ "${{ inputs.update_state }}" = "true" ]; then
+            if [ -z "${{ inputs.since_ref }}" ]; then
+              UPDATE_FLAG="--update-state"
+            fi
+          fi
+
+          DIGEST_URL="https://github.com/${{ github.repository }}/blob/upstream-watch/digest/UPSTREAM_DIGEST.md"
+          python3 scripts/check_upstream_updates.py \
+            --state "${{ steps.prepare.outputs.state_file }}" \
+            --package-release "${{ steps.prepare.outputs.manifest_file }}" \
+            --since-ref "${{ inputs.since_ref }}" \
+            --max-file-lookups "${{ inputs.max_file_lookups || '60' }}" \
+            --output-md /tmp/upstream-watch/UPSTREAM_DIGEST.md \
+            --output-json /tmp/upstream-watch/report.json \
+            --github-output "$GITHUB_OUTPUT" \
+            --post-issue-repo "${{ github.repository }}" \
+            --notify \
+            --digest-url "$DIGEST_URL" \
+            $UPDATE_FLAG
+
+      - name: 写入 Actions Summary
+        run: cat /tmp/upstream-watch/UPSTREAM_DIGEST.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: 上传巡检报告产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: upstream-watch-digest
+          path: |
+            /tmp/upstream-watch/UPSTREAM_DIGEST.md
+            /tmp/upstream-watch/report.json
+          retention-days: 30
+
+      - name: 保存简报与游标到 upstream-watch/digest 分支
+        if: |
+          steps.check.outputs.has_updates == 'true' &&
+          inputs.since_ref == '' &&
+          (github.event_name == 'schedule' || inputs.update_state == true)
+        shell: bash
+        run: |
+          WORK_DIR="/tmp/upstream-watch-branch"
+          rm -rf "$WORK_DIR"
+          mkdir -p "$WORK_DIR"
+          git -C "$WORK_DIR" init -q
+          git -C "$WORK_DIR" config user.name "github-actions[bot]"
+          git -C "$WORK_DIR" config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git -C "$WORK_DIR" remote add origin "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git"
+
+          if git -C "$WORK_DIR" fetch --depth=1 origin upstream-watch/digest 2>/dev/null; then
+            git -C "$WORK_DIR" checkout -q -b upstream-watch/digest FETCH_HEAD
+          else
+            git -C "$WORK_DIR" checkout -q --orphan upstream-watch/digest
+          fi
+
+          mkdir -p "$WORK_DIR/railway"
+          cp /tmp/upstream-watch/UPSTREAM_DIGEST.md "$WORK_DIR/UPSTREAM_DIGEST.md"
+          cp /tmp/upstream-watch/report.json "$WORK_DIR/upstream_report.json"
+          cp "${{ steps.prepare.outputs.state_file }}" "$WORK_DIR/railway/upstream_watch_state.json"
+
+          git -C "$WORK_DIR" add UPSTREAM_DIGEST.md upstream_report.json railway/upstream_watch_state.json
+          if ! git -C "$WORK_DIR" diff --cached --quiet; then
+            git -C "$WORK_DIR" commit -q -m "chore(upstream-watch): update digest through ${{ steps.check.outputs.head_sha }}"
+            git -C "$WORK_DIR" push origin HEAD:refs/heads/upstream-watch/digest
+          fi
