@@ -161,7 +161,8 @@ def test_real_search_service_only_returns_opened_and_publisher_dated_articles(
         _FRESH, "Apple releases earnings", "Original Publisher", "Publisher description.", "2026-12-03",
     )
     assert article.retrieved_at and cached.results[0].retrieved_at == article.retrieved_at
-    assert [call.args[1] for call in transport.call_args_list] == [_STALE, _UNDATED, _FRESH]
+    assert {call.args[1] for call in transport.call_args_list} == {_STALE, _UNDATED, _FRESH}
+    assert len(transport.call_args_list) == 3
     generated.assert_called_once()
     prompt = json.loads(generated.call_args.args[0])
     assert prompt == {"query": "Apple earnings", "published_from": "2026-12-03",
@@ -343,3 +344,107 @@ def test_offline_publisher_and_expired_budget_do_not_produce_evidence(monkeypatc
     transport.assert_called_once()
     assert news_article_metadata.get_article_metadata(_FRESH, deadline=news_article_metadata.monotonic() - 1) is None
     transport.assert_called_once()
+
+
+def test_metadata_handles_large_ssr_head_tracking_params_and_extra_publication_tags(monkeypatch):
+    # Simulates CNBC-sized inline CSS/JS (>384KB) before JSON-LD and meta tags.
+    padding = "<!--" + ("x" * (520 * 1024)) + "-->"
+    large_cnbc = (
+        f'<html><head>{padding}<meta property="article:published_time" content="2026-12-04T15:00:00+0000">'
+        '<meta property="article:modified_time" content="2026-12-04T16:30:00+0000">'
+        '<meta property="og:site_name" content="CNBC"><title>Energy stocks rally on oil prices</title></head></html>'
+    ).encode()
+    yahoo_url = "https://finance.yahoo.com/markets/stocks/articles/sector-energy-123.html?.tsrc=rss"
+    yahoo_canonical = "https://finance.yahoo.com/markets/stocks/articles/sector-energy-123.html"
+    yahoo_ld = json.dumps({
+        "@type": "NewsArticle",
+        "mainEntityOfPage": {"@type": "WebPage", "@id": yahoo_canonical},
+        "headline": "Sector Update: Energy Stocks Rise Late Afternoon",
+        "datePublished": "2026-12-04T16:02:00+00:00",
+        "publisher": {"name": "Yahoo Finance"},
+        "description": "Energy stocks rose late afternoon.",
+    })
+    yahoo_page = f'<html><head><script type="application/ld+json">{yahoo_ld}</script></head></html>'.encode()
+    rfc_page = (
+        b'<html><head><title>Market wrap</title><meta name="parsely-pub-date" content="Fri, 04 Dec 2026 16:05:00 GMT">'
+        b'<meta property="og:site_name" content="Example"></head></html>'
+    )
+    _publisher_routes(monkeypatch, {
+        _FRESH: (200, {"Content-Type": "text/html; charset=utf-8"}, large_cnbc),
+        yahoo_url: (200, {"Content-Type": "text/html; charset=utf-8"}, yahoo_page),
+        _STALE: (200, {"Content-Type": "text/html; charset=utf-8"}, rfc_page),
+    })
+
+    cnbc_meta = news_article_metadata.get_article_metadata(_FRESH, deadline=news_article_metadata.monotonic() + 4)
+    assert cnbc_meta is not None
+    assert cnbc_meta["published_at"] == "2026-12-04T15:00:00+00:00"
+    assert cnbc_meta["updated_at"] == "2026-12-04T16:30:00+00:00"
+
+    yahoo_meta = news_article_metadata.get_article_metadata(yahoo_url, deadline=news_article_metadata.monotonic() + 4)
+    assert yahoo_meta is not None
+    assert yahoo_meta["published_at"] == "2026-12-04T16:02:00+00:00"
+    assert yahoo_meta["title"] == "Sector Update: Energy Stocks Rise Late Afternoon"
+
+    rfc_meta = news_article_metadata.get_article_metadata(_STALE, deadline=news_article_metadata.monotonic() + 4)
+    assert rfc_meta is not None and rfc_meta["published_at"] == "2026-12-04T16:05:00+00:00"
+
+
+def test_codex_search_continues_past_four_blocked_candidates_and_keeps_updated_at(monkeypatch, installed_codex):
+    blocked = [f"https://paywalled.example.com/article/{i}" for i in range(4)]
+    readable = _FRESH
+    routes = {url: (403, {"Content-Type": "text/html"}, b"blocked") for url in blocked}
+    routes[readable] = (200, {"Content-Type": "text/html"}, _article(
+        "2026-12-04T12:00:00Z", modified="2026-12-04T16:15:00Z", headline="Tech stocks surge on chip earnings",
+    ))
+    _publisher_routes(monkeypatch, routes)
+    all_urls = [*blocked, readable]
+    _install_generation(
+        monkeypatch,
+        rows=[_model_row(url) for url in all_urls],
+        events=_cli_events(*(("item.completed", "open_page", url) for url in all_urls)),
+    )
+    monkeypatch.setattr(codex_web_search, "persist_llm_usage", Mock())
+
+    response = installed_codex.search("US sector close", max_results=4, days=2)
+    assert response.success and len(response.results) == 1
+    assert response.results[0].url == readable
+    assert response.results[0].publisher_published_at == "2026-12-04T12:00:00+00:00"
+    assert response.results[0].publisher_updated_at == "2026-12-04T16:15:00+00:00"
+
+
+def test_codex_search_cross_corroborates_paywalled_urls_from_cached_rss(monkeypatch, installed_codex):
+    paywalled = "https://www.ft.com/content/sector-energy-rally"
+    opened_with_tracking = f"{paywalled}?syn-25a6b1a6=1"
+    rss_item = {
+        "url": paywalled,
+        "title": "Energy stocks surge on crude oil rally",
+        "publisher": "Financial Times",
+        "summary": "Energy shares climbed as crude prices jumped.",
+        "published_at": "2026-12-04T15:30:00+00:00",
+    }
+    from src.services.report_news_evidence import normalize_report_news_url
+
+    monkeypatch.setattr(
+        codex_web_search,
+        "_cached_rss_metadata_index",
+        lambda: {normalize_report_news_url(paywalled): rss_item},
+    )
+    transport = _publisher_routes(monkeypatch, {
+        opened_with_tracking: (403, {"Content-Type": "text/html"}, b"paywall"),
+    })
+    _install_generation(
+        monkeypatch,
+        rows=[_model_row(opened_with_tracking)],
+        events=_cli_events(("item.completed", "open_page", opened_with_tracking)),
+    )
+    monkeypatch.setattr(codex_web_search, "persist_llm_usage", Mock())
+
+    response = installed_codex.search("Energy sector rally", max_results=2, days=2)
+
+    assert response.success and len(response.results) == 1
+    assert response.results[0].title == "Energy stocks surge on crude oil rally"
+    assert response.results[0].source == "Financial Times"
+    assert response.results[0].publisher_published_at == "2026-12-04T15:30:00+00:00"
+    transport.assert_not_called()
+
+

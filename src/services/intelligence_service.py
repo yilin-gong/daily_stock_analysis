@@ -37,6 +37,21 @@ _UPSTREAM_FETCH_FAILURE_MESSAGE = "fetch failed: upstream request failed"
 _REDIRECT_STATUS_CODES = {301, 302, 303, 307, 308}
 _DISABLE_REQUEST_PROXIES = {"http": None, "https": None}
 _DNS_GUARD_LOCK = threading.Lock()
+_DNS_GUARD_TLS = threading.local()
+_dns_guard_active = 0
+_dns_guard_original = None
+
+
+def _guarded_socket_getaddrinfo(host: Any, port: Any, *args: Any, **inner_kwargs: Any) -> Any:
+    with _DNS_GUARD_LOCK:
+        original = _dns_guard_original
+    if original is None or original is _guarded_socket_getaddrinfo:
+        raise IntelligenceServiceError("DNS validation resolver unavailable")
+    addrinfos = original(host, port, *args, **inner_kwargs)
+    targets = getattr(_DNS_GUARD_TLS, "targets", None)
+    if targets and IntelligenceService._normalize_hostname(host) in targets:
+        IntelligenceService._validate_addrinfos(addrinfos)
+    return addrinfos
 _AUTO_FETCH_MIN_INTERVAL_SECONDS = 60 * 60
 _MONITOR_INTERVAL = timedelta(minutes=15)
 _MONITOR_TRANSIENT_INTERVAL = timedelta(minutes=2)
@@ -716,25 +731,35 @@ class IntelligenceService:
     def _get_with_validated_dns(
         cls, raw_url: str, *, session: Optional[requests.Session] = None, **kwargs: Any
     ) -> requests.Response:
+        global _dns_guard_active, _dns_guard_original
+
         parsed = urlparse(raw_url)
         target_hostname = cls._normalize_hostname(parsed.hostname)
-        original_getaddrinfo = socket.getaddrinfo
+        request_kwargs = dict(kwargs)
+        request_kwargs.setdefault("proxies", _DISABLE_REQUEST_PROXIES)
+        get = session.get if session is not None else requests.get
 
-        def guarded_getaddrinfo(host: Any, port: Any, *args: Any, **inner_kwargs: Any) -> Any:
-            addrinfos = original_getaddrinfo(host, port, *args, **inner_kwargs)
-            if cls._normalize_hostname(host) == target_hostname:
-                cls._validate_addrinfos(addrinfos)
-            return addrinfos
+        targets = getattr(_DNS_GUARD_TLS, "targets", None)
+        if targets is None:
+            targets = []
+            _DNS_GUARD_TLS.targets = targets
 
         with _DNS_GUARD_LOCK:
-            socket.getaddrinfo = guarded_getaddrinfo
-            try:
-                request_kwargs = dict(kwargs)
-                request_kwargs.setdefault("proxies", _DISABLE_REQUEST_PROXIES)
-                get = session.get if session is not None else requests.get
-                return get(raw_url, **request_kwargs)
-            finally:
-                socket.getaddrinfo = original_getaddrinfo
+            if _dns_guard_active == 0:
+                _dns_guard_original = socket.getaddrinfo
+                socket.getaddrinfo = _guarded_socket_getaddrinfo
+            _dns_guard_active += 1
+        targets.append(target_hostname)
+        try:
+            return get(raw_url, **request_kwargs)
+        finally:
+            targets.pop()
+            with _DNS_GUARD_LOCK:
+                _dns_guard_active -= 1
+                if _dns_guard_active == 0:
+                    if _dns_guard_original is not None:
+                        socket.getaddrinfo = _dns_guard_original
+                    _dns_guard_original = None
 
     @staticmethod
     def _normalize_hostname(hostname: Any) -> str:

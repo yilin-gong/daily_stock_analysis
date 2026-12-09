@@ -47,6 +47,14 @@ def _clean_text(value: object, limit: int) -> str:
     return " ".join(value.split())[:limit].strip() if isinstance(value, str) else ""
 
 
+def _related_matches(value: object, symbol: str) -> bool:
+    raw = _clean_text(value, 120)
+    if not raw:
+        return False
+    tickers = {_symbol(part) for part in raw.split(",") if part.strip()}
+    return 1 <= len(tickers) <= 5 and symbol in tickers
+
+
 def _get_articles(
     api_key: str,
     symbol: str,
@@ -81,7 +89,7 @@ def _get_articles(
 
     candidates: list[_Article] = []
     for row in payload:
-        if not isinstance(row, dict) or _symbol(_clean_text(row.get("related"), 32)) != symbol:
+        if not isinstance(row, dict) or not _related_matches(row.get("related"), symbol):
             continue
         timestamp = row.get("datetime")
         if type(timestamp) is not int:

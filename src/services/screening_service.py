@@ -376,7 +376,6 @@ def _build_hotspot_event_routes_from_search(topic: str) -> _HotspotSearchAugment
 
     if not bool(getattr(response, "success", False)):
         return _HotspotSearchAugmentation(routes=[], status="unavailable")
-    today = datetime.now().date().isoformat()
     routes: List[Dict[str, Any]] = []
     for result in list(getattr(response, "results", []) or []):
         title = _env_text(getattr(result, "title", ""))
@@ -395,13 +394,15 @@ def _build_hotspot_event_routes_from_search(topic: str) -> _HotspotSearchAugment
         )
         if not description:
             continue
-        date = _extract_date_text(published) or _extract_date_text(description) or today
+        date = _extract_date_text(published) or _extract_date_text(description) or ""
+        date_unknown = not date
         routes.append({
             "title": _truncate_text(title, 48) or "消息催化",
             "description": description,
             "source": source,
             "date": date,
             "published_at": published or date,
+            "date_unknown": date_unknown,
             "url": url,
             "search_result": True,
         })

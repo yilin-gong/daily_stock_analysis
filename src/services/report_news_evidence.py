@@ -17,7 +17,12 @@ _HEADER = re.compile(
     rf"## (?P<section>本地资讯证据池|{CODEX_NEWS_SECTION}|{FINNHUB_NEWS_SECTION}|{YAHOO_RSS_NEWS_SECTION}|{SEC_ISSUER_NEWS_SECTION})"
     rf"（.+/(?P<code>[^/]+)）"
 )
-_TRACKING_PARAMS = {"fbclid", "gclid", "mc_cid", "mc_eid"}
+_TRACKING_PARAMS = {
+    "fbclid", "gclid", "mc_cid", "mc_eid",
+    ".tsrc", "guccounter", "guce_referrer", "guce_referrer_sig",
+    "mod", "ref", "ref_src", "taid", "ncid", "ocid", "cmpid", "sr_share", "s_cid", "yptr",
+}
+_TRACKING_PREFIXES = ("utm_", "syn-")
 _ROW = re.compile(r"([1-9][0-9]*)\. (.+)")
 _PUBLISHED_DATE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}(?:[T ].+)?")
 _SUMMARY_PREFIX = "   摘要："
@@ -85,7 +90,7 @@ def normalize_report_news_url(url: str) -> tuple:
         pairs = parse_qsl(parsed.query, keep_blank_values=True, max_num_fields=64)
         identity_query = tuple(sorted(
             (key, value) for key, value in pairs
-            if not key.lower().startswith("utm_") and key.lower() not in _TRACKING_PARAMS
+            if not key.lower().startswith(_TRACKING_PREFIXES) and key.lower() not in _TRACKING_PARAMS
         ))
     except ValueError:
         identity_query = parsed.query

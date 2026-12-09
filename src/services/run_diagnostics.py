@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import logging
 import re
+import threading
 import uuid
 from collections import Counter
 from collections.abc import Mapping
@@ -341,26 +342,28 @@ class RunDiagnosticContext:
     llm_attempt_index_by_type: Dict[str, int] = field(default_factory=dict)
     llm_pending_attempt_index_by_key: Dict[str, List[int]] = field(default_factory=dict)
     llm_pending_attempt_index_by_call_type: Dict[str, List[int]] = field(default_factory=dict)
+    _lock: threading.RLock = field(default_factory=threading.RLock, init=False, repr=False, compare=False)
 
     def record_provider_run(self, provider_run: ProviderRun) -> None:
-        self.provider_runs.append(provider_run)
-        data_type_key = _safe_event_key(provider_run.data_type) or "provider"
-        pending_key = _provider_pending_key(
-            provider_run.data_type,
-            provider_run.provider,
-            provider_run.operation,
-        )
-        pending_indexes = self.provider_pending_attempt_index_by_key.get(pending_key) or []
-        if pending_indexes:
-            attempt_index = pending_indexes.pop(0)
+        with self._lock:
+            self.provider_runs.append(provider_run)
+            data_type_key = _safe_event_key(provider_run.data_type) or "provider"
+            pending_key = _provider_pending_key(
+                provider_run.data_type,
+                provider_run.provider,
+                provider_run.operation,
+            )
+            pending_indexes = self.provider_pending_attempt_index_by_key.get(pending_key) or []
             if pending_indexes:
-                self.provider_pending_attempt_index_by_key[pending_key] = pending_indexes
+                attempt_index = pending_indexes.pop(0)
+                if pending_indexes:
+                    self.provider_pending_attempt_index_by_key[pending_key] = pending_indexes
+                else:
+                    self.provider_pending_attempt_index_by_key.pop(pending_key, None)
             else:
-                self.provider_pending_attempt_index_by_key.pop(pending_key, None)
-        else:
-            attempt_index = self.provider_attempt_index_by_type.get(data_type_key, 0) + 1
-            self.provider_attempt_index_by_type[data_type_key] = attempt_index
-        self._emit_flow_event(_provider_flow_event(self, provider_run, attempt_index))
+                attempt_index = self.provider_attempt_index_by_type.get(data_type_key, 0) + 1
+                self.provider_attempt_index_by_type[data_type_key] = attempt_index
+            self._emit_flow_event(_provider_flow_event(self, provider_run, attempt_index))
 
     def record_provider_run_started(
         self,
@@ -369,48 +372,50 @@ class RunDiagnosticContext:
         provider: str,
         operation: str,
     ) -> None:
-        data_type_key = _safe_event_key(data_type) or "provider"
-        attempt_index = self.provider_attempt_index_by_type.get(data_type_key, 0) + 1
-        self.provider_attempt_index_by_type[data_type_key] = attempt_index
-        pending_key = _provider_pending_key(data_type, provider, operation)
-        pending_indexes = self.provider_pending_attempt_index_by_key.get(pending_key) or []
-        pending_indexes.append(attempt_index)
-        self.provider_pending_attempt_index_by_key[pending_key] = pending_indexes
-        self._emit_flow_event(
-            _provider_started_flow_event(
-                self,
-                data_type=data_type,
-                provider=provider,
-                operation=operation,
-                index=attempt_index,
+        with self._lock:
+            data_type_key = _safe_event_key(data_type) or "provider"
+            attempt_index = self.provider_attempt_index_by_type.get(data_type_key, 0) + 1
+            self.provider_attempt_index_by_type[data_type_key] = attempt_index
+            pending_key = _provider_pending_key(data_type, provider, operation)
+            pending_indexes = self.provider_pending_attempt_index_by_key.get(pending_key) or []
+            pending_indexes.append(attempt_index)
+            self.provider_pending_attempt_index_by_key[pending_key] = pending_indexes
+            self._emit_flow_event(
+                _provider_started_flow_event(
+                    self,
+                    data_type=data_type,
+                    provider=provider,
+                    operation=operation,
+                    index=attempt_index,
+                )
             )
-        )
 
     def record_llm_run(self, llm_run: LLMRun) -> None:
-        self.llm_runs.append(llm_run)
-        call_type_key = _safe_event_key(llm_run.call_type) or "analysis"
-        pending_key = _llm_pending_key(llm_run.call_type, llm_run.provider, llm_run.model)
-        pending_indexes = self.llm_pending_attempt_index_by_key.get(pending_key) or []
-        if pending_indexes:
-            attempt_index = pending_indexes.pop(0)
+        with self._lock:
+            self.llm_runs.append(llm_run)
+            call_type_key = _safe_event_key(llm_run.call_type) or "analysis"
+            pending_key = _llm_pending_key(llm_run.call_type, llm_run.provider, llm_run.model)
+            pending_indexes = self.llm_pending_attempt_index_by_key.get(pending_key) or []
             if pending_indexes:
-                self.llm_pending_attempt_index_by_key[pending_key] = pending_indexes
-            else:
-                self.llm_pending_attempt_index_by_key.pop(pending_key, None)
-            self._remove_llm_pending_call_type_index(call_type_key, attempt_index)
-        else:
-            call_type_pending_indexes = self.llm_pending_attempt_index_by_call_type.get(call_type_key) or []
-            if call_type_pending_indexes:
-                attempt_index = call_type_pending_indexes.pop(0)
-                if call_type_pending_indexes:
-                    self.llm_pending_attempt_index_by_call_type[call_type_key] = call_type_pending_indexes
+                attempt_index = pending_indexes.pop(0)
+                if pending_indexes:
+                    self.llm_pending_attempt_index_by_key[pending_key] = pending_indexes
                 else:
-                    self.llm_pending_attempt_index_by_call_type.pop(call_type_key, None)
-                self._remove_llm_pending_exact_index(attempt_index)
+                    self.llm_pending_attempt_index_by_key.pop(pending_key, None)
+                self._remove_llm_pending_call_type_index(call_type_key, attempt_index)
             else:
-                attempt_index = self.llm_attempt_index_by_type.get(call_type_key, 0) + 1
-                self.llm_attempt_index_by_type[call_type_key] = attempt_index
-        self._emit_flow_event(_llm_flow_event(self, llm_run, attempt_index))
+                call_type_pending_indexes = self.llm_pending_attempt_index_by_call_type.get(call_type_key) or []
+                if call_type_pending_indexes:
+                    attempt_index = call_type_pending_indexes.pop(0)
+                    if call_type_pending_indexes:
+                        self.llm_pending_attempt_index_by_call_type[call_type_key] = call_type_pending_indexes
+                    else:
+                        self.llm_pending_attempt_index_by_call_type.pop(call_type_key, None)
+                    self._remove_llm_pending_exact_index(attempt_index)
+                else:
+                    attempt_index = self.llm_attempt_index_by_type.get(call_type_key, 0) + 1
+                    self.llm_attempt_index_by_type[call_type_key] = attempt_index
+            self._emit_flow_event(_llm_flow_event(self, llm_run, attempt_index))
 
     def _remove_llm_pending_call_type_index(self, call_type_key: str, attempt_index: int) -> None:
         pending_indexes = self.llm_pending_attempt_index_by_call_type.get(call_type_key) or []
@@ -439,59 +444,64 @@ class RunDiagnosticContext:
         provider: Optional[str] = None,
         model: Optional[str] = None,
     ) -> None:
-        call_type_key = _safe_event_key(call_type) or "analysis"
-        attempt_index = self.llm_attempt_index_by_type.get(call_type_key, 0) + 1
-        self.llm_attempt_index_by_type[call_type_key] = attempt_index
-        pending_key = _llm_pending_key(call_type, provider, model)
-        pending_indexes = self.llm_pending_attempt_index_by_key.get(pending_key) or []
-        pending_indexes.append(attempt_index)
-        self.llm_pending_attempt_index_by_key[pending_key] = pending_indexes
-        call_type_pending_indexes = self.llm_pending_attempt_index_by_call_type.get(call_type_key) or []
-        call_type_pending_indexes.append(attempt_index)
-        self.llm_pending_attempt_index_by_call_type[call_type_key] = call_type_pending_indexes
-        self._emit_flow_event(
-            _llm_started_flow_event(
-                self,
-                call_type=call_type,
-                provider=provider,
-                model=model,
-                index=attempt_index,
+        with self._lock:
+            call_type_key = _safe_event_key(call_type) or "analysis"
+            attempt_index = self.llm_attempt_index_by_type.get(call_type_key, 0) + 1
+            self.llm_attempt_index_by_type[call_type_key] = attempt_index
+            pending_key = _llm_pending_key(call_type, provider, model)
+            pending_indexes = self.llm_pending_attempt_index_by_key.get(pending_key) or []
+            pending_indexes.append(attempt_index)
+            self.llm_pending_attempt_index_by_key[pending_key] = pending_indexes
+            call_type_pending_indexes = self.llm_pending_attempt_index_by_call_type.get(call_type_key) or []
+            call_type_pending_indexes.append(attempt_index)
+            self.llm_pending_attempt_index_by_call_type[call_type_key] = call_type_pending_indexes
+            self._emit_flow_event(
+                _llm_started_flow_event(
+                    self,
+                    call_type=call_type,
+                    provider=provider,
+                    model=model,
+                    index=attempt_index,
+                )
             )
-        )
 
     def record_notification_run(self, notification_run: NotificationRun) -> None:
-        self.notification_runs.append(notification_run)
-        self._emit_flow_event(_notification_flow_event(self, notification_run, len(self.notification_runs)))
+        with self._lock:
+            self.notification_runs.append(notification_run)
+            self._emit_flow_event(_notification_flow_event(self, notification_run, len(self.notification_runs)))
 
     def record_history_run(self, history_run: HistoryRun) -> None:
-        self.history_runs.append(history_run)
-        self._emit_flow_event(_history_flow_event(self, history_run, len(self.history_runs)))
+        with self._lock:
+            self.history_runs.append(history_run)
+            self._emit_flow_event(_history_flow_event(self, history_run, len(self.history_runs)))
 
     def _emit_flow_event(self, event: Dict[str, Any]) -> None:
-        if self.event_sink is None:
-            return
-        try:
-            self.flow_event_index += 1
-            event_payload = sanitize_diagnostic_metadata(event)
-            event_payload = dict(event_payload) if isinstance(event_payload, Mapping) else {}
-            event_payload["id"] = event_payload.get("id") or f"flow_{self.flow_event_index:04d}"
-            self.event_sink(event_payload)
-        except Exception as exc:  # pragma: no cover - defensive fail-open guard
-            logger.warning("run-flow event sink failed: %s", exc)
+        with self._lock:
+            if self.event_sink is None:
+                return
+            try:
+                self.flow_event_index += 1
+                event_payload = sanitize_diagnostic_metadata(event)
+                event_payload = dict(event_payload) if isinstance(event_payload, Mapping) else {}
+                event_payload["id"] = event_payload.get("id") or f"flow_{self.flow_event_index:04d}"
+                self.event_sink(event_payload)
+            except Exception as exc:  # pragma: no cover - defensive fail-open guard
+                logger.warning("run-flow event sink failed: %s", exc)
 
     def snapshot(self) -> Dict[str, Any]:
-        return {
-            "trace_id": self.trace_id,
-            "task_id": self.task_id,
-            "query_id": self.query_id,
-            "stock_code": self.stock_code,
-            "trigger_source": self.trigger_source,
-            "scope": self.scope,
-            "provider_runs": [run.to_dict() for run in self.provider_runs],
-            "llm_runs": [run.to_dict() for run in self.llm_runs],
-            "notification_runs": [run.to_dict() for run in self.notification_runs],
-            "history_runs": [run.to_dict() for run in self.history_runs],
-        }
+        with self._lock:
+            return {
+                "trace_id": self.trace_id,
+                "task_id": self.task_id,
+                "query_id": self.query_id,
+                "stock_code": self.stock_code,
+                "trigger_source": self.trigger_source,
+                "scope": self.scope,
+                "provider_runs": [run.to_dict() for run in self.provider_runs],
+                "llm_runs": [run.to_dict() for run in self.llm_runs],
+                "notification_runs": [run.to_dict() for run in self.notification_runs],
+                "history_runs": [run.to_dict() for run in self.history_runs],
+            }
 
 
 def get_current_diagnostic_context() -> Optional[RunDiagnosticContext]:

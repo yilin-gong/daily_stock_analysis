@@ -594,6 +594,38 @@ class IntelligenceServiceTestCase(unittest.TestCase):
         with DatabaseManager.get_instance().get_session() as session:
             self.assertEqual(session.query(IntelligenceItem).count(), 0)
 
+    def test_validated_dns_requests_run_concurrently_without_losing_ssrf_guard(self) -> None:
+        first_entered = threading.Event()
+        second_entered = threading.Event()
+
+        def overlapping_get(url, **_kwargs):
+            if "feed-a.example.com" in url:
+                first_entered.set()
+                self.assertTrue(
+                    second_entered.wait(timeout=2.0),
+                    "second validated-DNS request should not block behind the first",
+                )
+                socket.getaddrinfo("feed-a.example.com", 443)
+                return self._mock_response(source_url=url)
+            self.assertTrue(first_entered.wait(timeout=2.0))
+            second_entered.set()
+            socket.getaddrinfo("shared.example.com", 443)
+            return self._mock_response(source_url=url)
+
+        with patch("src.services.intelligence_service.requests.get", side_effect=overlapping_get):
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                ok_future = pool.submit(
+                    IntelligenceService._get_with_validated_dns,
+                    "https://feed-a.example.com/rss.xml",
+                )
+                bad_future = pool.submit(
+                    IntelligenceService._get_with_validated_dns,
+                    "https://shared.example.com/rss.xml",
+                )
+                self.assertEqual(ok_future.result(timeout=3.0).status_code, 200)
+                with self.assertRaises(IntelligenceServiceError):
+                    bad_future.result(timeout=3.0)
+
 
 if __name__ == "__main__":
     unittest.main()

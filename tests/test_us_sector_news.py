@@ -350,3 +350,161 @@ def test_native_failure_does_not_retry_the_same_session_or_hide_prices(monkeypat
     [row] = news.add_us_sector_news(snapshot)["sectors"]
     assert row["change_pct"] == -0.3
     assert row["news_status"] == "unavailable"
+
+
+def test_expanded_sector_attributions_cover_real_financial_phrasing_without_weakening_guardrails(monkeypatch):
+    close = _stamp("2026-11-27T13:00:00-05:00")
+    opened = _stamp("2026-11-27T09:30:00-05:00")
+    timed = "2026-11-27T12:15:00-05:00"
+    post_close = "2026-11-27T13:05:00-05:00"
+
+    positive_cases = [
+        ("energy", 1.5, "Energy stocks rose 1.5%, lifted by higher crude oil prices."),
+        ("utilities", -1.2, "Utilities slumped 1.2%, pressured by rising Treasury yields."),
+        ("financials", 0.9, "Financials climbed, boosted by stronger bank earnings."),
+        ("energy", 1.1, "Higher crude oil prices lifted energy stocks."),
+        ("information_technology", -1.6, "Weak chip guidance dragged down technology shares."),
+        ("real_estate", -0.8, "Rising Treasury yields weighed on real estate stocks."),
+    ]
+    for sector, change, headline in positive_cases:
+        item = _article(headline, "case", timed)
+        assert news._article_evidence(item, sector, change, close, open_at=opened) == ("reported_explanation", None)
+
+    negative_cases = [
+        ("energy", 1.1, "Higher crude oil prices may lift energy stocks."),
+        ("information_technology", 1.2, "It boosted technology stocks."),
+        ("energy", 1.1, "Sector Update: Energy Stocks Rise Pre-Bell Tuesday on oil prices"),
+        ("utilities", -1.0, "Utilities fell after a policy report"),
+    ]
+    for sector, change, headline in negative_cases:
+        item = _article(headline, "neg", timed)
+        evidence = news._article_evidence(item, sector, change, close, open_at=opened)
+        assert evidence is None or evidence[0] != "reported_explanation"
+
+    # Standalone sector words without a market move verb do not create noisy context matches.
+    assert news._article_evidence(_article("Public utilities commission held a hearing", "noise", timed), "utilities", -0.5, close, open_at=opened) is None
+
+    # Post-close Yahoo Finance sector updates with "Lower" / "Select Sector" phrasing are retained as context.
+    yahoo_post = news._Article(
+        "Sector Update: Healthcare Stocks Lower Late Afternoon",
+        "https://finance.yahoo.com/healthcare/articles/sector-healthcare-stocks-lower-afternoon-123.html",
+        "Yahoo Finance", _stamp(post_close),
+        "Healthcare stocks were softer late Friday afternoon, with the NYSE Healthcare Index falling 0.4%.",
+    )
+    assert news._article_evidence(yahoo_post, "health_care", -0.4, close, open_at=opened)[0] == "context"
+
+    staples = news._Article(
+        "Sector Update: Consumer Stocks Decline Late Afternoon",
+        "https://finance.yahoo.com/markets/stocks/articles/sector-consumer-stocks-decline-afternoon-123.html",
+        "Yahoo Finance", _stamp(timed),
+        "Consumer stocks were lower late Friday afternoon, with the State Street Consumer Staples Select Sector SPDR ETF down 0.5%.",
+    )
+    assert news._article_evidence(staples, "consumer_staples", -0.5, close, open_at=opened)[0] == "context"
+
+
+def test_failed_public_feed_refresh_retries_after_short_cooldown_and_native_keeps_updated_at(monkeypatch):
+    clock = [1000.0]
+    calls = []
+
+    def failing_feed(url, *_source):
+        calls.append(url)
+        raise ValueError("temporary outage")
+
+    monkeypatch.setattr(news, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(news, "_fetch_publisher_feed", failing_feed)
+    news.schedule_us_sector_news_refresh()
+    assert news._refresh_done.wait(timeout=2)
+    first_count = len(calls)
+    assert first_count == len(news._PUBLIC_FEEDS)
+    assert news._feeds_available is False
+
+    # Still within failure retry cooldown: no duplicate fetch.
+    clock[0] += news._FAILURE_RETRY_INTERVAL - 1
+    news.schedule_us_sector_news_refresh()
+    assert news._refresh_done.wait(timeout=2)
+    assert len(calls) == first_count
+
+    # After short failure cooldown (well before 30m cache interval): retries cleanly.
+    clock[0] += 2
+    news.schedule_us_sector_news_refresh()
+    assert news._refresh_done.wait(timeout=2)
+    assert len(calls) == 2 * first_count
+
+    # Live-updated native recap published pre-market and updated after open qualifies for reported_explanation.
+    snapshot = _snapshot(_row("energy", "XLE", 1.2))
+    monkeypatch.setattr(news, "_load_saved_news", lambda *args: ())
+    recap = SearchResult(
+        "Energy stocks climbed on surging crude oil prices", "Publisher recap",
+        "https://www.cnbc.com/2026/11/27/market-recap.html", "CNBC",
+        publisher_published_at="2026-11-27T07:00:00-05:00",
+        publisher_updated_at="2026-11-27T13:15:00-05:00",
+    )
+    monkeypatch.setattr(news, "_get_native_provider", lambda: SimpleNamespace(
+        is_available=True, search=lambda query, **_: SearchResponse(query, [recap], "codex_web"),
+    ))
+    news._refresh_native_coverage(snapshot, snapshot["as_of_date"])
+    [energy] = news.add_us_sector_news(snapshot)["sectors"]
+    assert energy["news_evidence"][0]["relationship"] == "reported_explanation"
+    assert energy["news_evidence"][0]["updated_at"] == "2026-11-27T13:15:00-05:00"
+
+
+def test_persisted_public_rss_survives_cold_start_and_feeds_corroboration(monkeypatch):
+    article = _article("Energy stocks climbed due to rising crude oil prices", "persisted-energy", "2026-11-27T12:40:00-05:00")
+    news._save_public_feed_articles((article,))
+    monkeypatch.setattr(news, "_feed_articles", ())
+    monkeypatch.setattr(news, "_feeds_available", False)
+    monkeypatch.setattr(news, "_load_saved_news", lambda *args: ())
+
+    sources = news.cached_public_feed_sources()
+    assert len(sources) == 1 and sources[0]["url"] == article.url
+
+    [energy] = news.add_us_sector_news(_snapshot(_row("energy", "XLE", 1.3)))["sectors"]
+    assert energy["news_status"] == "linked_context"
+    assert energy["news_evidence"][0]["relationship"] == "reported_explanation"
+
+
+def test_native_empty_or_failed_session_retries_once_after_cooldown_and_caps_at_two(monkeypatch):
+    from datetime import timedelta
+
+    snapshot = _snapshot(_row("information_technology", "XLK", -0.8))
+    monkeypatch.setattr(news, "_load_saved_news", lambda *args: ())
+    now = [_stamp("2026-11-27T13:16:00-05:00")]
+    monkeypatch.setattr(news, "_utc_now", lambda: now[0])
+    calls = []
+
+    def search(query, **kwargs):
+        calls.append(now[0])
+        if len(calls) == 1:
+            return SearchResponse(query, [], "codex_web")
+        recap = SearchResult(
+            "Tech stocks fell due to weak chip earnings", "Closing recap",
+            "https://www.cnbc.com/2026/11/27/tech-close.html", "CNBC",
+            publisher_published_at="2026-11-27T13:55:00-05:00",
+        )
+        return SearchResponse(query, [recap], "codex_web")
+
+    monkeypatch.setattr(news, "_get_native_provider", lambda: SimpleNamespace(is_available=True, search=search))
+    day = snapshot["as_of_date"]
+
+    # First attempt at 13:16 returns empty.
+    news._refresh_native_coverage(snapshot, day)
+    assert len(calls) == 1
+
+    # Immediate retry within cooldown is blocked.
+    now[0] = now[0] + timedelta(minutes=20)
+    news._refresh_native_coverage(snapshot, day)
+    assert len(calls) == 1
+
+    # After 45-minute cooldown, one bounded recovery attempt runs and succeeds.
+    now[0] = now[0] + timedelta(minutes=30)
+    news._refresh_native_coverage(snapshot, day)
+    assert len(calls) == 2
+    [tech] = news.add_us_sector_news(snapshot)["sectors"]
+    assert tech["news_evidence"][0]["relationship"] == "reported_explanation"
+
+    # Once populated (or at max attempts), later runs never search again.
+    now[0] = now[0] + timedelta(hours=2)
+    news._refresh_native_coverage(snapshot, day)
+    assert len(calls) == 2
+
+

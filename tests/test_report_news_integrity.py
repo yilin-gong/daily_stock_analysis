@@ -479,3 +479,37 @@ def test_railway_legacy_news_preserves_other_markets_and_indexes(code, market, i
         stock_code="" if is_index else code, stock_name="Name", max_searches=5,
     )
     search.search_report_tavily_fallback.assert_not_called()
+
+
+def test_sec_8k_captures_item_202_earnings_and_item_502_officer_change(monkeypatch):
+    from src.services import us_filing_source as sec
+
+    submissions = {"name": "Apple Inc.", "tickers": ["AAPL"], "filings": {"recent": {
+        "accessionNumber": ["0000320193-26-000101", "0000320193-26-000102"],
+        "filingDate": ["2026-12-07", "2026-12-07"], "form": ["8-K", "8-K"],
+        "acceptanceDateTime": ["2026-12-07T11:30:00Z", "2026-12-07T12:15:00Z"],
+        "primaryDocument": ["aapl-20261207-202.htm", "aapl-20261207-502.htm"],
+        "items": ["2.02,9.01", "5.02"],
+    }}}
+
+    def request(url, deadline, *, max_bytes, parser):
+        if "202.htm" in url:
+            body = (
+                b"<div>Item 2.02 Results of Operations and Financial Condition.</div>"
+                b"<div>On December 7, 2026, Apple Inc. issued a press release announcing fiscal fourth quarter revenue of $94.9 billion.</div>"
+                b"<div>The information shall not be deemed filed under Section 18 of the Securities Exchange Act of 1934.</div>"
+            )
+        else:
+            body = b"<div>Item 5.02 Departure of Directors or Certain Officers.</div><div>See Exhibit 99.1.</div>"
+        return sec._Observation(parser(body))
+
+    monkeypatch.setattr(sec, "_cache_path", lambda *_: None)
+    monkeypatch.setattr(sec, "_data_for_cik", lambda *args, **kwargs: sec._Observation(submissions))
+    monkeypatch.setattr(sec, "_request", request)
+
+    result = codex_news._sec_issuer_news("AAPL", "AAPL", _MOVE_WINDOW, db_manager=None)
+    assert result is not None
+    assert "Item 2.02" in result and "fiscal fourth quarter revenue" in result
+    assert "Item 5.02" in result and "Departure/Appointment of Directors or Officers" in result
+    assert "Section 18" not in result
+

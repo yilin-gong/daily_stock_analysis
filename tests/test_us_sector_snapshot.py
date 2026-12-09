@@ -211,3 +211,31 @@ def test_market_sector_static_api_contract_matches_runtime():
     assert saved["paths"]["/api/v1/market/sectors"] == runtime["paths"]["/api/v1/market/sectors"]
     for schema in ("MarketSectorSnapshot", "MarketSectorItem", "SectorNewsEvidence"):
         assert saved["components"]["schemas"][schema] == runtime["components"]["schemas"][schema]
+
+
+def test_yahoo_partial_batch_retries_dropped_symbols_to_reach_ready(monkeypatch, tmp_path):
+    monkeypatch.setattr(sectors, "_cache_path", lambda: tmp_path / "sectors.json")
+    monkeypatch.setattr(sectors, "_fetch_alpaca", lambda _window: {})
+    calls = []
+
+    def fake_download(symbols, start, end):
+        calls.append(tuple(symbols))
+        if len(calls) == 1:
+            return {
+                symbol: {start: 100.0, end: 101.0}
+                for symbol in symbols
+                if symbol not in {"XLV", "XLRE"}
+            }
+        return {symbol: {start: 100.0, end: 102.0} for symbol in symbols}
+
+    monkeypatch.setattr(sectors, "_download_us_close_history", fake_download)
+    result = sectors.get_us_sector_snapshot(eastern(27, 15))
+
+    assert result["status"] == "ready"
+    assert result["missing_symbols"] == []
+    assert len(calls) == 2
+    assert set(calls[1]) == {"XLV", "XLRE"}
+    rows = {row["symbol"]: row for row in result["sectors"]}
+    assert rows["XLV"]["change_pct"] == 2.0
+    assert rows["XLRE"]["change_pct"] == 2.0
+

@@ -492,6 +492,53 @@ class PersistedIntelligenceAnalysisIntegrationTestCase(unittest.TestCase):
         self.assertNotIn("Stale market item fetched today", titles)
         self.assertNotIn("Undated market item fetched today", titles)
 
+    def test_us_evening_utc_rollover_keeps_fresh_rss_and_rejects_future_items(self) -> None:
+        from zoneinfo import ZoneInfo
+
+        eastern_evening = datetime(2026, 12, 8, 22, 55, tzinfo=ZoneInfo("America/New_York"))  # 2026-12-09T03:55Z
+        repo = IntelligenceRepository()
+        repo.upsert_items([
+            {
+                "source_name": "us-rss",
+                "source_type": "rss",
+                "title": "Evening UTC market wrap",
+                "summary": "Published at 22:50 EST (03:50 UTC next calendar day).",
+                "url": "https://news.example.com/us-evening-rss",
+                "source": "MarketWatch",
+                "published_at": datetime(2026, 12, 9, 3, 50),
+                "fetched_at": datetime(2026, 12, 9, 3, 51),
+                "scope_type": "market",
+                "scope_value": None,
+                "market": "us",
+            },
+            {
+                "source_name": "us-rss",
+                "source_type": "rss",
+                "title": "Future RSS item",
+                "summary": "Should be excluded.",
+                "url": "https://news.example.com/us-future-rss",
+                "source": "MarketWatch",
+                "published_at": datetime(2026, 12, 9, 5, 30),
+                "fetched_at": datetime(2026, 12, 9, 3, 51),
+                "scope_type": "market",
+                "scope_value": None,
+                "market": "us",
+            },
+        ])
+        pipeline = StockAnalysisPipeline.__new__(StockAnalysisPipeline)
+        pipeline.config = replace(self.config, news_intel_auto_fetch_enabled=False)
+        with (
+            patch("src.core.pipeline.get_market_now", return_value=eastern_evening),
+            patch("src.repositories.intelligence_repo.datetime") as repo_dt,
+        ):
+            repo_dt.now.return_value = datetime(2026, 12, 9, 3, 55)
+            context = pipeline._load_persisted_intelligence_context(
+                code="AAPL", stock_name="Apple", market="us",
+            ) or ""
+        self.assertIn("Evening UTC market wrap", context)
+        self.assertNotIn("Future RSS item", context)
+
 
 if __name__ == "__main__":
     unittest.main()
+

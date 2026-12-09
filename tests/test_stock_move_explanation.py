@@ -180,3 +180,24 @@ def test_same_clock_logic_can_use_a_verified_other_market_snapshot():
         "available", "hk", "2026-12-04T16:00:00+08:00",
     )
     assert move["comparisons"] == []
+
+
+def test_present_tense_and_explicit_causal_headlines_attribute_moves_without_accepting_amid():
+    phase = _phase(stamp="2026-12-04T12:00:00-05:00", effective="2026-12-03", phase="intraday")
+    up_move = _run(phase, {"realtime_quote_raw": _quote(), "report_language": "en"}, [
+        _article("NVIDIA shares climb on strong chip demand", url="https://publisher.example/climb"),
+    ])
+    assert up_move["explanation"]["kind"] == "publisher_attribution"
+    assert up_move["catalysts"][0]["reported_factor"] == "strong chip demand"
+
+    down_move = _run(phase, {"realtime_quote_raw": _quote(price=95, change_pct=-5), "report_language": "en"}, [
+        _article("NVIDIA stock slides, weighed down by export curbs", url="https://publisher.example/slide"),
+    ])
+    assert down_move["explanation"]["kind"] == "publisher_attribution"
+    assert down_move["catalysts"][0]["reported_factor"] == "export curbs"
+
+    non_causal = _run(phase, {"realtime_quote_raw": _quote(price=95, change_pct=-5), "report_language": "en"}, [
+        _article("NVIDIA stock falls amid broader policy debate", url="https://publisher.example/amid"),
+    ])
+    assert non_causal["explanation"]["kind"] != "publisher_attribution"
+

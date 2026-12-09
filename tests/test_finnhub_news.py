@@ -250,3 +250,21 @@ def test_history_merges_finnhub_codex_and_rss_without_repeating_snapshot_links()
     assert rows[0]["snippet"] == "Finnhub · Reuters · 2026-12-04 12:15 EST"
     record.news_content = None
     assert get_results() == rows
+
+
+def test_finnhub_accepts_bounded_multi_ticker_related_and_rejects_broad_lists(monkeypatch, provider_runs):
+    published = _NOW - timedelta(hours=1)
+    payload = [
+        _article("Apple and peers rally", "https://publisher.example.com/multi", published, related="MSFT, AAPL, NVDA"),
+        _article("Too many tickers", "https://publisher.example.com/spam", published, related="AAPL,MSFT,NVDA,AMZN,META,GOOGL"),
+        _article("Unrelated pair", "https://publisher.example.com/other", published, related="MSFT,NVDA"),
+    ]
+    get = Mock(return_value=_response(payload))
+    monkeypatch.setattr(finnhub_news.requests, "get", get)
+
+    result = finnhub_news.get_finnhub_company_news_context(_config("multi-ticker-key"), code="AAPL", market="us")
+    assert result is not None
+    assert "Apple and peers rally" in result
+    assert "Too many tickers" not in result
+    assert "Unrelated pair" not in result
+

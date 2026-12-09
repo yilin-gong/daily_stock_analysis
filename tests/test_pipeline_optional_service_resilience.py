@@ -99,3 +99,72 @@ def test_emit_progress_logs_context_when_callback_fails(caplog):
     assert record.progress == 55
     assert record.progress_message == "fetching news"
     assert record.query_id == "query-123"
+
+
+def test_analyze_stock_runs_fundamental_and_news_in_parallel_with_contextvars():
+    import threading
+    from src.enums import ReportType
+    from src.services.run_diagnostics import (
+        activate_run_diagnostic_context,
+        current_diagnostic_snapshot,
+        record_provider_run,
+        reset_run_diagnostic_context,
+    )
+
+    config = _make_config()
+    config.enable_realtime_quote = False
+    config.enable_chip_distribution = False
+    config.agent_mode = False
+    config.agent_skills = []
+    config.report_language = "zh"
+    config.fundamental_stage_timeout_seconds = 5.0
+
+    with patch("src.core.pipeline.SearchService", return_value=SimpleNamespace(is_available=False)), \
+         patch("src.core.pipeline.SocialSentimentService", return_value=SimpleNamespace(is_available=False)):
+        pipeline = _build_pipeline(config)
+
+    pipeline.query_source = "web"
+    pipeline.analysis_skills = []
+    pipeline.fetcher_manager.get_stock_name.return_value = "Apple"
+    pipeline.fetcher_manager.get_chip_distribution.return_value = None
+    pipeline.db.get_data_range.return_value = []
+    pipeline.db.get_analysis_context.return_value = None
+    pipeline._load_daily_market_context = MagicMock(return_value=None)
+    pipeline._attach_belong_boards_to_fundamental_context = lambda _code, ctx: ctx
+    pipeline._build_market_structure_context = MagicMock(return_value=None)
+    pipeline._get_analysis_context_with_market_fallback = MagicMock(return_value={
+        "code": "AAPL", "date": "2026-12-07", "today": {"close": 220.0},
+    })
+    pipeline._attach_stock_move_peers = MagicMock(return_value=None)
+    pipeline.analyzer.analyze.return_value = None
+
+    fundamental_started = threading.Event()
+    news_started = threading.Event()
+
+    def fake_fundamental(*_args, **_kwargs):
+        fundamental_started.set()
+        assert news_started.wait(timeout=2.0), "news search should overlap with fundamental fetch"
+        record_provider_run(data_type="fundamental", provider="yfinance", operation="fundamental", success=True, record_count=1)
+        return {"market": "us", "capital_flow": {"status": "not_supported", "data": {}}, "source_chain": [], "coverage": {}}
+
+    def fake_news(**_kwargs):
+        news_started.set()
+        assert fundamental_started.wait(timeout=2.0), "fundamental fetch should overlap with news search"
+        record_provider_run(data_type="news_search", provider="codex_web", operation="search_stock_news", success=True, record_count=1)
+        return None, None, []
+
+    pipeline.fetcher_manager.get_fundamental_context.side_effect = fake_fundamental
+    pipeline._search_legacy_report_news = fake_news
+
+    token = activate_run_diagnostic_context(trace_id="parallel-trace", stock_code="AAPL")
+    try:
+        pipeline.analyze_stock("AAPL", ReportType.SIMPLE, query_id="q-parallel")
+        snapshot = current_diagnostic_snapshot()
+    finally:
+        reset_run_diagnostic_context(token)
+
+    assert fundamental_started.is_set() and news_started.is_set()
+    recorded = {(item["data_type"], item["provider"]) for item in snapshot["provider_runs"]}
+    assert ("fundamental", "yfinance") in recorded
+    assert ("news_search", "codex_web") in recorded
+

@@ -37,18 +37,42 @@ _ANNOUNCEMENT = re.compile(
 )
 _SPECULATION = re.compile(r"\b(?:may|might|could|rumou?rs?|speculation|expected to)\b|传闻|可能|或将|预计", re.IGNORECASE)
 _OTHER_TIME = re.compile(r"\b(?:yesterday|last week|last session|prior session)\b|昨日|昨天|前一日|上周", re.IGNORECASE)
+_ATTRIBUTION_EN_CATALYST_KEYWORDS = (
+    r"earnings|results|guidance|outlook|revenue|sales|profit|profits|margins?|forecast|estimates?|"
+    r"buyback|dividend|merger|acquisition|deal|contract|backlog|orders?|shipments?|upgrade|downgrade|"
+    r"rating|target|approval|trial|lawsuit|settlement|investigation|fine|recall|filing|tariff|tariffs|"
+    r"rates?|yields?|demand|supply|prices?"
+)
+_ATTRIBUTION_EN_PASSIVE = (
+    r"driven by|lifted by|boosted by|bolstered by|buoyed by|fueled by|supported by|"
+    r"weighed down by|pressured by|dragged (?:down |lower )?by|pulled (?:down |lower )?by|"
+    r"hurt by|hit by|sparked by|spurred by"
+)
 _ATTRIBUTION_EN = re.compile(
     r"^(?P<issuer>[^,;:!?]{1,85}?)\s+(?:stock|shares?|share price)\s+"
-    r"(?P<direction>rose|rallied|climbed|jumped|gained|advanced|surged|fell|slid|dropped|declined|plunged|tumbled)\b"
-    r"(?:\s+(?:by\s+)?[+-]?\d+(?:\.\d+)?%)?(?:\s+(?:today|in early trading))?"
-    r"\s+(?:because of|due to|driven by|in response to|as investors reacted to)\s+"
+    r"(?P<direction>rise|rises|rose|rally|rallies|rallied|climb|climbs|climbed|jump|jumps|jumped|"
+    r"gain|gains|gained|advance|advances|advanced|surge|surges|surged|rebound|rebounds|rebounded|"
+    r"soar|soars|soared|fall|falls|fell|slide|slides|slid|drop|drops|dropped|slip|slips|slipped|"
+    r"sink|sinks|sank|decline|declines|declined|plunge|plunges|plunged|tumble|tumbles|tumbled|"
+    r"slump|slumps|slumped|retreat|retreats|retreated)\b"
+    r"(?:\s+(?:by\s+)?[+-]?\d+(?:\.\d+)?%)?"
+    r"(?:\s+(?:today|in early trading|in afternoon trading|Monday|Tuesday|Wednesday|Thursday|Friday))?"
+    rf"(?:,\s+(?:{_ATTRIBUTION_EN_PASSIVE})|\s+(?:because of|due to|{_ATTRIBUTION_EN_PASSIVE}|in response to|"
+    r"as investors reacted to|"
+    r"on(?!\s+(?:\d|(?:Monday|Tuesday|Wednesday|Thursday|Friday|Wall Street)\b))"
+    rf"(?=[^;]*\b(?:{_ATTRIBUTION_EN_CATALYST_KEYWORDS})\b)))\s+"
     r"(?P<factor>[^;]{5,180})$", re.IGNORECASE,
 )
 _ATTRIBUTION_ZH = re.compile(
     r"^(?P<issuer>[^，。！？；]{1,40}?)(?:股价|股份)(?:因|受)(?P<factor>[^，。！？；]{3,100}?)"
-    r"(?:推动|影响|拖累)?(?:而)?(?P<direction>上涨|下跌|暴涨|暴跌|下滑|攀升)[。！]?$"
+    r"(?:推动|提振|影响|拖累|打压)?(?:而)?(?P<direction>上涨|大涨|走高|拉升|飙升|反弹|攀升|暴涨|下跌|大跌|走低|下挫|重挫|回落|暴跌|下滑)[。！]?$"
 )
-_UP_WORDS = {"rose", "rallied", "climbed", "jumped", "gained", "advanced", "surged", "上涨", "暴涨", "攀升"}
+_UP_WORDS = {
+    "rise", "rises", "rose", "rally", "rallies", "rallied", "climb", "climbs", "climbed",
+    "jump", "jumps", "jumped", "gain", "gains", "gained", "advance", "advances", "advanced",
+    "surge", "surges", "surged", "rebound", "rebounds", "rebounded", "soar", "soars", "soared",
+    "上涨", "大涨", "走高", "拉升", "飙升", "反弹", "攀升", "暴涨",
+}
 _TOPICS = (
     (re.compile(r"\b(?:earnings|guidance)\b|财报|业绩", re.IGNORECASE),
      {"zh": "财报或业绩指引", "en": "its earnings or guidance", "ko": "실적 또는 실적 전망"}),

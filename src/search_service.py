@@ -309,6 +309,7 @@ class SearchResult:
     relevance_reasons: Optional[List[str]] = None
     retrieved_at: Optional[str] = None  # 首次实际检索完成时间（UTC）；缓存读取不刷新
     publisher_published_at: Optional[str] = None  # Verified publisher timestamp, before date normalization.
+    publisher_updated_at: Optional[str] = None  # Verified publisher modification timestamp, if supplied.
     
     def to_text(self) -> str:
         """转换为文本格式"""

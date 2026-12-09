@@ -26,7 +26,7 @@ _ET = ZoneInfo("America/New_York")
 _PUBLICATION_DELAY = timedelta(minutes=16)
 _RETRY_DELAY = timedelta(minutes=5)
 _ALPACA_SECONDS = 4.0
-_YAHOO_SECONDS = 4.0
+_YAHOO_SECONDS = 8.0
 _ALPACA_URL = "https://data.alpaca.markets/v2/stocks/bars"
 _ALPACA_REFERENCE = "https://docs.alpaca.markets/reference/stockbars"
 _SSGA_URL = "https://www.ssga.com/us/en/intermediary/etfs/state-street-{}-select-sector-spdr-etf-{}"
@@ -205,13 +205,36 @@ def _fetch_alpaca(window: _CloseWindow) -> dict[str, dict[date, float]]:
         return {}
 
 
+def _download_yahoo_sector_closes(
+    symbols: tuple[str, ...], window: _CloseWindow,
+) -> dict[str, dict[date, float]]:
+    history = dict(_download_us_close_history(symbols, window.previous, window.latest))
+    # Yahoo batch downloads occasionally drop 1-3 ETFs under concurrent threads.
+    # Retry only the missing subset once so a single transient drop does not degrade
+    # the entire snapshot into partial_close and abort the US market review.
+    missing = tuple(
+        symbol for symbol in symbols
+        if _close_price(history.get(symbol, {}).get(window.previous)) is None
+        or _close_price(history.get(symbol, {}).get(window.latest)) is None
+    )
+    if history and 0 < len(missing) <= 4 and len(missing) < len(symbols):
+        try:
+            recovered = _download_us_close_history(missing, window.previous, window.latest)
+            for symbol, prices in recovered.items():
+                if _close_price(prices.get(window.previous)) is not None and _close_price(prices.get(window.latest)) is not None:
+                    history[symbol] = prices
+        except Exception as exc:
+            logger.info("Yahoo U.S. sector missing-symbol retry unavailable (%s)", type(exc).__name__)
+    return history
+
+
 def _fetch_yahoo(symbols: tuple[str, ...], window: _CloseWindow) -> dict[str, dict[date, float]]:
     global _yahoo_pending
     if not symbols or (_yahoo_pending is not None and not _yahoo_pending.done()):
         return {}
     # Yahoo's historical Close is split-adjusted. Adj Close also includes
     # distributions, which would change the price-return definition here.
-    _yahoo_pending = _YAHOO_POOL.submit(_download_us_close_history, symbols, window.previous, window.latest)
+    _yahoo_pending = _YAHOO_POOL.submit(_download_yahoo_sector_closes, symbols, window)
     try:
         return _yahoo_pending.result(timeout=_YAHOO_SECONDS)
     except Exception as exc:

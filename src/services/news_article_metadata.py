@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import re
 from datetime import date, datetime
+from email.utils import parsedate_to_datetime
 from time import monotonic
 from urllib.parse import urljoin, urlsplit
 
@@ -15,7 +16,19 @@ from src.services.intelligence_service import IntelligenceService, IntelligenceS
 from src.services.report_news_evidence import normalize_report_news_url, public_report_news_url
 
 
-_MAX_ARTICLE_BYTES = 384 * 1024
+_MAX_ARTICLE_BYTES = 1024 * 1024
+_PUBLISHED_META_KEYS = (
+    "article:published_time",
+    "og:article:published_time",
+    "datepublished",
+    "parsely-pub-date",
+    "sailthru.date",
+    "cxenseparse:recs:publishtime",
+    "dc.date.issued",
+    "pubdate",
+    "publish-date",
+    "datecreated",
+)
 
 
 def _clean(value: object, limit: int) -> str:
@@ -34,17 +47,31 @@ def _schema_articles(value):
             yield item
 
 
-def _page_article(items: list, url: str) -> dict:
-    identity = normalize_report_news_url(url)
-    for item in items:
-        # mainEntityOfPage is frequently a schema.org WebPage reference.
-        reference = item.get("mainEntityOfPage") or item.get("url") or item.get("@id")
+def _canonical_identity(url: str) -> tuple:
+    host, path, query = normalize_report_news_url(url)
+    return host.removeprefix("www."), path, query
+
+
+def _article_references(item: dict) -> list[str]:
+    refs = []
+    for field in ("mainEntityOfPage", "url", "@id"):
+        reference = item.get(field)
         if isinstance(reference, dict):
             reference = reference.get("@id") or reference.get("url")
-        if isinstance(reference, str):
-            target = public_report_news_url(urljoin(url, reference))
-            if target and normalize_report_news_url(target) == identity:
-                return item
+        if isinstance(reference, str) and reference.strip():
+            refs.append(reference.strip())
+    return refs
+
+
+def _page_article(items: list, url: str) -> dict:
+    identity = _canonical_identity(url)
+    for item in items:
+        references = _article_references(item)
+        if references:
+            for reference in references:
+                target = public_report_news_url(urljoin(url, reference))
+                if target and _canonical_identity(target) == identity:
+                    return item
         elif len(items) == 1:
             return item
     return {}
@@ -57,6 +84,8 @@ def _is_article(item):
 
 
 def _publisher_date(value: str) -> str | None:
+    if not value:
+        return None
     try:
         if re.fullmatch(r"\d{4}-\d{2}-\d{2}(?:Z|[+-]\d{2}:\d{2})?", value):
             # Some publishers use an XML Schema date with an explicit zone.
@@ -64,7 +93,11 @@ def _publisher_date(value: str) -> str | None:
         stamp = datetime.fromisoformat(value.replace("Z", "+00:00"))
         return stamp.isoformat() if stamp.tzinfo is not None else stamp.date().isoformat()
     except ValueError:
-        return None
+        try:
+            stamp = parsedate_to_datetime(value)
+        except (TypeError, ValueError, OverflowError):
+            return None
+        return stamp.isoformat() if stamp.utcoffset() is not None else None
 
 
 def _parse_metadata(content: bytes, url: str, encoding: str | None) -> dict | None:
@@ -80,13 +113,14 @@ def _parse_metadata(content: bytes, url: str, encoding: str | None) -> dict | No
         if value := tag.get("content"):
             meta.setdefault(key.lower(), value)
     articles = []
-    for script in root.xpath('//script[@type="application/ld+json"]')[:12]:
+    for script in root.xpath('//script[@type="application/ld+json"]')[:20]:
         try:
             articles.extend(_schema_articles(json.loads(script.text or "")))
         except (ValueError, RecursionError):
             continue
     article = _page_article(articles, url)
-    date_value = _clean(article.get("datePublished") or meta.get("article:published_time") or meta.get("datepublished"), 64)
+    meta_date = next((meta[key] for key in _PUBLISHED_META_KEYS if key in meta), "")
+    date_value = _clean(article.get("datePublished") or meta_date, 64)
     if not date_value and (article or not articles):
         times = root.xpath('//time[@itemprop="datePublished"]/@datetime')
         if len(set(times)) == 1:
@@ -101,7 +135,7 @@ def _parse_metadata(content: bytes, url: str, encoding: str | None) -> dict | No
     return {
         "title": title,
         "publisher": _clean(name or meta.get("og:site_name") or urlsplit(url).hostname, 100),
-        "summary": _clean(article.get("description") or meta.get("og:description") or meta.get("description"), 300),
+        "summary": _clean(article.get("description") or meta.get("og:description") or meta.get("description"), 500),
         "published_at": published,
         **({"updated_at": _publisher_date(modified) or modified} if modified else {}),
         "url": url,

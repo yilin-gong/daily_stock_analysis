@@ -4,6 +4,7 @@ import json
 import logging
 import os
 import re
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta
 from hashlib import sha256
@@ -37,7 +38,8 @@ from src.storage import persist_llm_usage
 logger = logging.getLogger(__name__)
 _SCHEMA_NAME = "news-output-schema.json"
 _MAX_SEARCH_SECONDS = 60
-_MAX_METADATA_SECONDS = 4
+_MAX_METADATA_SECONDS = 8
+_METADATA_WORKERS = 4
 _MAX_ARTICLES = 4
 _MAX_CANDIDATES = 12
 _US_MARKET_TZ = ZoneInfo("America/New_York")
@@ -46,6 +48,20 @@ _SEC_LABEL = "SEC EDGAR"
 _SEC_EVENT_CLAUSE = re.compile(
     r"\b(?:has|have) (?:terminated|ended|suspended) (?:its |their )?(?:discussions|negotiations|talks) "
     r"(?:regarding|about|with respect to|relating to) [^,.;]{5,150}(?=[,.;]|$)", re.I,
+)
+_SEC_8K_ITEM_LABELS = {
+    "2.02": "Results of Operations and Financial Condition",
+    "1.01": "Entry into a Material Definitive Agreement",
+    "1.02": "Termination of a Material Definitive Agreement",
+    "5.02": "Departure/Appointment of Directors or Officers",
+    "7.01": "Regulation FD Disclosure",
+    "8.01": "Other Events",
+}
+_SEC_8K_PRIORITY = ("2.02", "1.01", "1.02", "5.02", "7.01", "8.01")
+_SEC_BOILERPLATE = re.compile(
+    r"\b(?:shall not be deemed|incorporated by reference|section 18 of the|securities exchange act of 1934|"
+    r"forward-looking statements|safe harbor|check the appropriate box)\b",
+    re.I,
 )
 _NEWS_FLAGS = (
     "--ignore-user-config",
@@ -291,14 +307,46 @@ def get_report_news_context(
         )
         deadline = min(started_at + budget, monotonic() + _MAX_METADATA_SECONDS)
         publisher_sources = []
-        for article in articles:
-            if monotonic() >= deadline:
-                break
-            if article.verification != LINK_ONLY:
-                continue
-            source = get_article_metadata(article.url, deadline=deadline)
-            if source and _public_article_url(source["url"]) == article.url:
-                publisher_sources.append(source)
+        rss_index: dict[str, dict] = {}
+        link_only = [article for article in articles if article.verification == LINK_ONLY]
+        if link_only:
+            try:
+                from src.services.us_sector_news import cached_public_feed_sources
+
+                rss_index = {
+                    normalize_report_news_url(item["url"]): item
+                    for item in cached_public_feed_sources()
+                    if isinstance(item, dict) and item.get("url") and item.get("published_at")
+                }
+            except Exception:
+                rss_index = {}
+        to_fetch = []
+        for article in link_only:
+            cached = rss_index.get(normalize_report_news_url(article.url))
+            if cached is not None:
+                publisher_sources.append({**cached, "url": article.url})
+            else:
+                to_fetch.append(article)
+        if to_fetch and monotonic() < deadline:
+            if len(to_fetch) == 1:
+                article = to_fetch[0]
+                source = get_article_metadata(article.url, deadline=deadline)
+                if source and _public_article_url(source["url"]) == article.url:
+                    publisher_sources.append(source)
+            else:
+                with ThreadPoolExecutor(max_workers=min(_METADATA_WORKERS, len(to_fetch))) as pool:
+                    futures = [
+                        (article, pool.submit(get_article_metadata, article.url, deadline=deadline))
+                        for article in to_fetch
+                    ]
+                    for article, future in futures:
+                        remaining = deadline - monotonic()
+                        try:
+                            source = future.result(timeout=max(0.05, remaining))
+                        except Exception:
+                            source = None
+                        if source and _public_article_url(source["url"]) == article.url:
+                            publisher_sources.append(source)
         if publisher_sources:
             articles = _verified_articles(
                 rows, observed_urls, since, today, symbol=symbol, stock_name=stock_name,
@@ -335,6 +383,21 @@ def get_report_news_context(
     return "\n".join(lines)
 
 
+_SEC_SENTENCE_END = re.compile(
+    r"(?<!\bInc)(?<!\bCorp)(?<!\bLtd)(?<!\bCo)(?<!\bNo)(?<!\bDr)(?<!\bMr)(?<!\bMs)(?<!\bU\.S)[.!?](?=\s|$)"
+)
+
+
+def _sec_first_sentence(text: str) -> str:
+    cleaned = " ".join(text.split())
+    if len(cleaned) < 25 or _SEC_BOILERPLATE.search(cleaned):
+        return ""
+    for match in _SEC_SENTENCE_END.finditer(cleaned):
+        if match.end() >= 25:
+            return _trim_text(cleaned[:match.end()], 180)
+    return _trim_text(cleaned[:180], 180)
+
+
 def _sec_item_801(content: bytes) -> dict | None:
     from lxml import html
 
@@ -350,12 +413,46 @@ def _sec_item_801(content: bytes) -> dict | None:
                 break
             match = _SEC_EVENT_CLAUSE.search(text[:1500])
             if match:
-                return {"event": match.group(0)}
+                return {"item": "8.01", "event": match.group(0)}
+    return None
+
+
+def _sec_8k_disclosure(content: bytes, items: tuple[str, ...]) -> dict | None:
+    from lxml import html
+
+    if "8.01" in items:
+        matched_801 = _sec_item_801(content)
+        if matched_801:
+            return matched_801
+    root = html.fromstring(content, parser=html.HTMLParser(no_network=True))
+    candidates = root.xpath("//div|//p")
+    for item_code in _SEC_8K_PRIORITY:
+        if item_code not in items:
+            continue
+        heading_re = re.compile(rf"^Item\s+{re.escape(item_code)}\b", re.I)
+        for heading in candidates:
+            heading_text = " ".join(heading.text_content().split())
+            if not heading_text or len(heading_text) > 160 or not heading_re.match(heading_text):
+                continue
+            for paragraph in list(heading.itersiblings())[:8]:
+                if paragraph.tag not in ("div", "p"):
+                    continue
+                text = " ".join(paragraph.text_content().split())
+                if not text:
+                    continue
+                if re.match(r"(?:Item \d|SIGNATURE)", text, re.I):
+                    break
+                sentence = _sec_first_sentence(text[:1500])
+                if sentence:
+                    return {"item": item_code, "summary": sentence}
+    for item_code in _SEC_8K_PRIORITY:
+        if item_code in items and item_code != "8.01":
+            return {"item": item_code, "summary": _SEC_8K_ITEM_LABELS[item_code]}
     return None
 
 
 def _sec_issuer_news(code: str, symbol: str, window: tuple[datetime, datetime], db_manager) -> str | None:
-    """Use only issuer-matched SEC submissions and a verifiable Item 8.01 statement."""
+    """Use only issuer-matched SEC 8-K submissions with verifiable high-signal disclosures."""
     from src.services import us_filing_source as sec
 
     cik = sec._bundled_ticker_map().get(symbol)
@@ -374,27 +471,49 @@ def _sec_issuer_news(code: str, symbol: str, window: tuple[datetime, datetime], 
         return None
     issuer = _trim_text(issuer, 130).replace("（", "(").replace("）", ")")
     filings = sec._filings(filings_meta.get("recent"), cik)
-    typed = [filing for filing in filings if filing["form"] == "8-K" and _in_window(filing["accepted_at"], window)
-             and "8.01" in re.findall(r"\b\d\.\d{2}\b", filing["items"] or "")]
+    typed = []
+    for filing in filings:
+        if filing["form"] != "8-K" or not _in_window(filing["accepted_at"], window):
+            continue
+        item_codes = tuple(code_item for code_item in re.findall(r"\b\d\.\d{2}\b", filing["items"] or "")
+                           if code_item in _SEC_8K_ITEM_LABELS)
+        if item_codes:
+            typed.append((filing, item_codes))
     rows = []
-    for filing in sorted(typed, key=lambda item: item["accepted_at"], reverse=True)[:2]:
+    count = 0
+    for filing, item_codes in sorted(typed, key=lambda pair: pair[0]["accepted_at"], reverse=True)[:2]:
         if monotonic() >= deadline:
             break
-        doc = sec._cached(path, f"report-news-item801:{filing['accession']}", 7 * 86400, lambda: sec._request(
-            filing["url"], deadline, max_bytes=384 * 1024, parser=_sec_item_801,
+        doc = sec._cached(path, f"report-news-8k-v2:{filing['accession']}", 7 * 86400, lambda: sec._request(
+            filing["url"], deadline, max_bytes=384 * 1024,
+            parser=lambda content, target_items=item_codes: _sec_8k_disclosure(content, target_items),
         )).data
-        if doc and isinstance(event := doc.get("event"), str) and _SEC_EVENT_CLAUSE.fullmatch(event):
+        if not isinstance(doc, dict):
+            continue
+        if isinstance(event := doc.get("event"), str) and _SEC_EVENT_CLAUSE.fullmatch(event):
             action = event.split(" ", 1)[1]
             title = f"{issuer} SEC 8-K: {action[0].upper()}{action[1:]}"
+            count += 1
             rows.extend((
-                f"{len(rows) // 3 + 1}. {title}（{_SEC_LABEL} / {filing['accepted_at']}）",
+                f"{count}. {title}（{_SEC_LABEL} / {filing['accepted_at']}）",
                 f"   来源：{filing['url']}",
                 f"   核验：{SOURCE_METADATA}",
             ))
+            continue
+        item_code = doc.get("item")
+        summary = _trim_text(doc.get("summary"), 180) if isinstance(doc.get("summary"), str) else ""
+        if item_code in _SEC_8K_ITEM_LABELS and summary:
+            item_label = _SEC_8K_ITEM_LABELS[item_code]
+            title = f"{issuer} SEC 8-K (Item {item_code}): {item_label}"
+            count += 1
+            rows.append(f"{count}. {title}（{_SEC_LABEL} / {filing['accepted_at']}）")
+            if summary != item_label:
+                rows.append(f"   摘要：{summary}")
+            rows.extend((f"   来源：{filing['url']}", f"   核验：{SOURCE_METADATA}"))
     if not rows:
         return None
     record_provider_run(data_type="news_search", provider="sec_edgar", operation="search_stock_news",
-                        success=True, record_count=len(rows) // 3, latency_ms=int((monotonic() - started) * 1000))
+                        success=True, record_count=count, latency_ms=int((monotonic() - started) * 1000))
     return "\n".join([f"## {SEC_ISSUER_NEWS_SECTION}（{symbol}/{code.strip().upper()}）", *rows])
 
 

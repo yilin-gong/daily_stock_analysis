@@ -1276,6 +1276,7 @@ Focus on index trend, liquidity, and sector rotation to shape the next-session t
             return {
                 "title": item.title, "snippet": item.snippet, "url": item.url, "source": item.source,
                 "published_date": item.publisher_published_at, "source_metadata_verified": True,
+                **({"updated_at": item.publisher_updated_at} if item.publisher_updated_at else {}),
             }
         return {"url": cls._get_news_field(item, "url")}
 

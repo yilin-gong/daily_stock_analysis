@@ -35,15 +35,20 @@ logger = logging.getLogger(__name__)
 _EASTERN = ZoneInfo("America/New_York")
 _PUBLIC_FEEDS = {
     "https://www.ft.com/us-equities?format=rss": ("Financial Times", "ft.com"),
+    "https://www.ft.com/markets?format=rss": ("Financial Times", "ft.com"),
     "https://www.investors.com/feed/": ("Investor's Business Daily", "investors.com"),
     "https://www.benzinga.com/feed": ("Benzinga", "benzinga.com"),
+    "https://feeds.content.dowjones.io/public/rss/mw_topstories": ("MarketWatch", "marketwatch.com"),
+    "https://search.cnbc.com/rs/search/combinedcms/view.xml?partnerId=wrss01&id=20910258": ("CNBC", "cnbc.com"),
+    "https://search.cnbc.com/rs/search/combinedcms/view.xml?partnerId=wrss01&id=15839069": ("CNBC", "cnbc.com"),
+    "https://feeds.finance.yahoo.com/rss/2.0/headline?s=XLK,XLC,XLY,XLP&region=US&lang=en-US": ("Yahoo Finance", "finance.yahoo.com"),
+    "https://feeds.finance.yahoo.com/rss/2.0/headline?s=XLF,XLV,XLI,XLE&region=US&lang=en-US": ("Yahoo Finance", "finance.yahoo.com"),
+    "https://feeds.finance.yahoo.com/rss/2.0/headline?s=XLB,XLRE,XLU,SPY&region=US&lang=en-US": ("Yahoo Finance", "finance.yahoo.com"),
 }
 _AP_HUB = "https://apnews.com/hub/financial-markets"
 _AP_MARKET_ARTICLE = re.compile(r"^/article/(?:stocks?-markets?|wall-street)[\w-]*-[0-9a-f]{32}$")
 _SAVED_FEEDS = {
     **_PUBLIC_FEEDS,
-    "https://feeds.content.dowjones.io/public/rss/mw_topstories": ("MarketWatch", "marketwatch.com"),
-    "https://www.ft.com/markets?format=rss": ("Financial Times", "ft.com"),
     "https://feeds.a.dj.com/rss/RSSMarketsMain.xml": ("The Wall Street Journal", "wsj.com"),
 }
 _VERIFIED_PUBLISHERS = {
@@ -52,61 +57,191 @@ _VERIFIED_PUBLISHERS = {
     "barrons.com": "Barron's", "bloomberg.com": "Bloomberg", "investors.com": "Investor's Business Daily",
     "benzinga.com": "Benzinga", "finance.yahoo.com": "Yahoo Finance",
 }
+_GROUP_NOUN = r"(?:stocks|shares|equities|names|sector(?: index)?|index|group|select sector(?: spdr(?: etf| fund)?)?|select)"
+# (direct_terms, subject_only_terms, related_subgroup_terms)
 _SECTOR_TERMS = {
-    "communication_services": ("XLC|communication services (?:stocks|shares|sector)", "telecom(?:s|munications)? (?:stocks|shares|sector)"),
-    "consumer_discretionary": ("XLY|consumer discretionary (?:stocks|shares|sector)", "retail(?:er)?s? (?:stocks|shares|sector)|automaker stocks"),
-    "consumer_staples": ("XLP|consumer staples (?:stocks|shares|sector)", "(?:food|beverage|household products) stocks"),
-    "energy": ("XLE|energy (?:stocks|shares|sector)", "oil(?: and gas)? (?:stocks|shares|producers)|crude oil (?:price|prices|futures)"),
-    "financials": ("XLF|financial (?:stocks|shares|sector)", "(?:bank|banking|insurance) (?:stocks|shares|sector)"),
-    "health_care": ("XLV|health ?care (?:stocks|shares|sector)", "(?:biotech|pharma|drugmaker) (?:stocks|shares|sector)"),
-    "industrials": ("XLI|industrial(?:s)? (?:stocks|shares|sector)", "(?:defense|aerospace|transportation) (?:stocks|shares|sector)"),
-    "information_technology": ("XLK|(?:information technology|technology|tech) (?:stocks|shares|sector)",
-                               "Big Tech|(?:chip|chipmaker|semiconductor|software|AI|artificial intelligence) (?:stocks|shares|sector)"
-                               "|tech sell[- ]off|stocks tied to the artificial intelligence industry|AI[- ]focused technology companies"),
-    "materials": ("XLB|materials (?:stocks|shares|sector)", "(?:metal|mining|steel|chemical) (?:stocks|shares|sector)"),
-    "real_estate": ("XLRE|real estate (?:stocks|shares|sector)", "REITs|(?:property|real estate investment trust) (?:stocks|shares|sector)"),
-    "utilities": ("XLU|utilit(?:y|ies) (?:stocks|shares|sector)", "(?:electric|power|water) utilit(?:y|ies)"),
+    "communication_services": (
+        rf"XLC|communication services(?: {_GROUP_NOUN})?",
+        "",
+        "telecom(?:s|munications)? (?:stocks|shares|sector)",
+    ),
+    "consumer_discretionary": (
+        rf"XLY|consumer discretionary(?: {_GROUP_NOUN})?",
+        "",
+        "retail(?:er)?s? (?:stocks|shares|sector)|automaker stocks",
+    ),
+    "consumer_staples": (
+        rf"XLP|consumer staples(?: {_GROUP_NOUN})?",
+        "",
+        "(?:food|beverage|household products) stocks",
+    ),
+    "energy": (
+        rf"XLE|(?:NYSE )?energy {_GROUP_NOUN}",
+        r"(?:S&P 500(?:'s|’s)\s+)energy",
+        "oil(?: and gas)? (?:stocks|shares|producers)|crude oil (?:price|prices|futures)",
+    ),
+    "financials": (
+        rf"XLF|(?:NYSE )?financials? {_GROUP_NOUN}",
+        "financials",
+        "(?:bank|banking|insurance) (?:stocks|shares|sector)",
+    ),
+    "health_care": (
+        rf"XLV|(?:NYSE )?health ?care {_GROUP_NOUN}",
+        "health ?care",
+        "(?:biotech|pharma|drugmaker) (?:stocks|shares|sector)",
+    ),
+    "industrials": (
+        rf"XLI|industrials? {_GROUP_NOUN}",
+        "industrials",
+        "(?:defense|aerospace|transportation) (?:stocks|shares|sector)",
+    ),
+    "information_technology": (
+        rf"XLK|information technology(?: {_GROUP_NOUN})?|(?:technology|tech) {_GROUP_NOUN}",
+        "technology|techs",
+        "Big Tech|(?:chip|chipmaker|semiconductor|software|AI|artificial intelligence) (?:stocks|shares|sector)"
+        "|tech sell[- ]off|stocks tied to the artificial intelligence industry|AI[- ]focused technology companies",
+    ),
+    "materials": (
+        rf"XLB|materials {_GROUP_NOUN}",
+        r"(?:S&P 500(?:'s|’s)\s+)materials",
+        "(?:metal|mining|steel|chemical) (?:stocks|shares|sector)",
+    ),
+    "real_estate": (
+        rf"XLRE|real estate {_GROUP_NOUN}",
+        "real estate",
+        "REITs|(?:property|real estate investment trust) (?:stocks|shares|sector)",
+    ),
+    "utilities": (
+        rf"XLU|utilit(?:y|ies) {_GROUP_NOUN}",
+        "utilities",
+        "(?:electric|power|water) utilit(?:y|ies)",
+    ),
 }
+
+
+def _subject_pattern(terms: str, subject_only: str) -> str:
+    return f"{terms}|{subject_only}" if subject_only else terms
+
+
 _SECTOR_CONTEXT = {
     sector: re.compile(rf"\b(?:{terms}|{related})\b", re.IGNORECASE)
-    for sector, (terms, related) in _SECTOR_TERMS.items()
+    for sector, (terms, _, related) in _SECTOR_TERMS.items()
 }
-_UP = (r"(?:rise|rises|rose|gain|gains|gained|rally|rallies|rallied|climb|climbs|climbed|jump|jumps|jumped|"
-       r"surge|surges|surged|advance|advances|advanced|led (?:the )?(?:gains|advance|rally))")
-_DOWN = (r"(?:fall|falls|fell|drop|drops|dropped|slip|slips|slipped|slide|slides|slid|sink|sinks|sank|"
-         r"decline|declines|declined|plunge|plunges|plunged|led (?:the )?(?:declines|losses|sell[- ]off))")
+_SECTOR_DIRECT = {
+    sector: re.compile(rf"\b(?:{_subject_pattern(terms, subject_only)})\b", re.IGNORECASE)
+    for sector, (terms, subject_only, _) in _SECTOR_TERMS.items()
+}
+_UP = (
+    r"(?:rise|rises|rose|gain|gains|gained|rally|rallies|rallied|climb|climbs|climbed|jump|jumps|jumped|"
+    r"surge|surges|surged|advance|advances|advanced|rebound|rebounds|rebounded|recover|recovers|recovered|"
+    r"outperform|outperforms|outperformed|soar|soars|soared|spike|spikes|spiked|"
+    r"edge(?:s|d)? (?:up|higher)|tick(?:s|ed)? (?:up|higher)|mov(?:e|es|ed) higher|trad(?:e|es|ed) higher|"
+    r"(?:were|was|finished|closed|ended) (?:up|higher|in the green)|"
+    r"led (?:the )?(?:S&P 500(?:'s|’s)? |market |sector )?(?:gains|advance|rally|rebound|higher))"
+)
+_DOWN = (
+    r"(?:fall|falls|fell|drop|drops|dropped|slip|slips|slipped|slide|slides|slid|sink|sinks|sank|"
+    r"decline|declines|declined|plunge|plunges|plunged|tumble|tumbles|tumbled|slump|slumps|slumped|"
+    r"retreat|retreats|retreated|pull(?:s|ed)? back|sell(?:s)? off|sold off|"
+    r"underperform|underperforms|underperformed|lag|lags|lagged|weaken|weakens|weakened|"
+    r"edge(?:s|d)? (?:down|lower)|dip(?:s|ped)?|shed(?:s)?|los(?:e|es|t) ground|"
+    r"(?:were|was|finished|closed|ended) (?:down|lower|softer|in the red)|"
+    r"led (?:the )?(?:S&P 500(?:'s|’s)? |market |sector )?(?:declines|losses|sell[- ]off|drop))"
+)
+_HEADLINE_UP = rf"(?:{_UP}|higher)"
+_HEADLINE_DOWN = rf"(?:{_DOWN}|lower|softer)"
+_PASSIVE_CAUSE = (
+    r"(?:driven by |buoyed by |lifted by |boosted by |bolstered by |supported by |helped by "
+    r"|fueled by |powered by |spurred by |sparked by |triggered by "
+    r"|weighed (?:down |on )?by |pressured by |dragged (?:down |lower )?by |pulled (?:down |lower )?by "
+    r"|hurt by |hit by |dented by |undercut by |rattled by )"
+)
+_CATALYST_KEYWORDS = (
+    r"earnings|results|guidance|rates?|yields?|inflation|data|reports?|demand|supply|tariffs?|policy|"
+    r"forecast|prices?|oil|crude|gas|commodit(?:y|ies)|gold|copper|metals?|chips?|semiconductors?|AI|"
+    r"Fed|Federal Reserve|jobs|payrolls?|CPI|PPI|GDP|sales|revenue|outlook|profits?|margins?|"
+    r"deals?|mergers?|acquisitions?|buybacks?|dividends?|sanctions?|regulations?|approvals?|trials?|"
+    r"orders?|shipments?|inventories|stockpiles"
+)
 _CATALYST = (
-    r"(?:because (?:of )?|due to |driven by |buoyed by |lifted by |weighed down by |as a result of "
-    r"|in (?:direct )?response to |as (?:investors|traders) react(?:ed)? to "
+    rf"(?:because (?:of )?|due to |{_PASSIVE_CAUSE}|as a result of "
+    r"|in (?:direct )?response to |as (?:investors|traders|markets) react(?:ed)? to "
     r"|on (?!\d|(?:Monday|Tuesday|Wednesday|Thursday|Friday|Wall Street)\b)"
-    r"(?=[^.!?]*\b(?:earnings|results|guidance|rates|yields|inflation|data|reports?|demand|supply|tariffs?|policy|forecast|prices)\b))"
+    rf"(?=[^.!?]*\b(?:{_CATALYST_KEYWORDS})\b))"
+)
+_SESSION_QUALIFIER = (
+    r"(?:\s+(?:today|(?:late\s+)?(?:Monday|Tuesday|Wednesday|Thursday|Friday)(?:\s+(?:morning|afternoon))?"
+    r"|in\s+(?:early|midday|afternoon|late)\s+trading|at\s+the\s+close))?"
 )
 _MARKET_SUBJECT_PREFIX = r"(?:(?:U\.?S\.?|the)\s+)*(?:S&P 500(?:'s|’s)\s+)?"
-_SUBJECT_BOUNDARY = r"(?:^|[,;:]\s+(?:(?:and|but|while)\s+)?)"
+_SUBJECT_BOUNDARY = r"(?:^|[,;:—]\s+(?:(?:and|but|while)\s+)?)"
 _ATTRIBUTION = {
     sector: {
         direction: re.compile(
-            rf"{_SUBJECT_BOUNDARY}{_MARKET_SUBJECT_PREFIX}(?:{terms})(?:\s+ETF)?\s+{move}\b"
-            rf"(?:\s+(?:by\s+)?\d+(?:\.\d+)?(?:%|\s+percent))?\s+{_CATALYST}\S",
+            rf"{_SUBJECT_BOUNDARY}{_MARKET_SUBJECT_PREFIX}(?:{_subject_pattern(terms, subject_only)})(?:\s+ETF)?\s+{move}\b"
+            rf"(?:\s+(?:by\s+)?\d+(?:\.\d+)?(?:%|\s+percent))?{_SESSION_QUALIFIER}"
+            rf"(?:,\s+{_PASSIVE_CAUSE}|\s+{_CATALYST})\S",
             re.IGNORECASE,
         )
-        for direction, move in ((1, _UP), (-1, _DOWN))
+        for direction, move in ((1, _HEADLINE_UP), (-1, _HEADLINE_DOWN))
     }
-    for sector, (terms, _) in _SECTOR_TERMS.items()
+    for sector, (terms, subject_only, _) in _SECTOR_TERMS.items()
 }
+_CAUSE_UP = (
+    r"(?:lift(?:s|ed)?|boost(?:s|ed)?|buoy(?:s|ed)?|bolster(?:s|ed)?|fuel(?:s|ed)?|power(?:s|ed)?|"
+    r"propel(?:s|led)?|support(?:s|ed)?|help(?:s|ed)?|spur(?:s|red)?)"
+)
+_CAUSE_DOWN = (
+    r"(?:weigh(?:s|ed)? (?:down|on)|drag(?:s|ged)?(?: down| lower)?|pull(?:s|ed)? (?:down|lower)|"
+    r"pressure(?:s|d)?|hurt(?:s)?|hit(?:s)?|dent(?:s|ed)?|undercut(?:s)?|rattle(?:s|d)?|sink(?:s)?|sank)"
+)
+_CAUSE_PUSH = r"(?:push(?:es|ed)?|send(?:s)?|sent|dr(?:ive|ives|ove))"
+_CAUSE_FIRST_ATTRIBUTION = {
+    sector: {
+        1: re.compile(
+            rf"{_SUBJECT_BOUNDARY}(?P<cause>[^,;:!?.—]{{3,90}}?)\s+"
+            rf"(?:{_CAUSE_UP}\s+{_MARKET_SUBJECT_PREFIX}(?:{_subject_pattern(terms, subject_only)})(?:\s+ETF)?\b"
+            rf"|{_CAUSE_PUSH}\s+{_MARKET_SUBJECT_PREFIX}(?:{_subject_pattern(terms, subject_only)})(?:\s+ETF)?\s+(?:higher|up)\b)",
+            re.IGNORECASE,
+        ),
+        -1: re.compile(
+            rf"{_SUBJECT_BOUNDARY}(?P<cause>[^,;:!?.—]{{3,90}}?)\s+"
+            rf"(?:{_CAUSE_DOWN}\s+{_MARKET_SUBJECT_PREFIX}(?:{_subject_pattern(terms, subject_only)})(?:\s+ETF)?\b"
+            rf"|{_CAUSE_PUSH}\s+{_MARKET_SUBJECT_PREFIX}(?:{_subject_pattern(terms, subject_only)})(?:\s+ETF)?\s+(?:lower|down)\b)",
+            re.IGNORECASE,
+        ),
+    }
+    for sector, (terms, subject_only, _) in _SECTOR_TERMS.items()
+}
+_CAUSE_EXCLUDED_SUBJECT = re.compile(
+    r"^(?:(?:it|they|this|that|these|those|which|who|what)\b"
+    r"|(?:(?:U\.?S\.?|the)\s+)?(?:stocks?|shares?|equities|wall street|the market|indexes?|indices|s&p 500|nasdaq|dow)\b)",
+    re.IGNORECASE,
+)
+_SPECULATION = re.compile(r"\b(?:may|might|could|would|rumou?rs?|speculation|expected to|likely to|projected to)\b", re.IGNORECASE)
 _SESSION_MOVEMENT = {
-    sector: re.compile(rf"{_SUBJECT_BOUNDARY}{_MARKET_SUBJECT_PREFIX}(?:{terms})(?:\s+ETF)?\s+(?:{_UP}|{_DOWN})\b", re.IGNORECASE)
-    for sector, (terms, _) in _SECTOR_TERMS.items()
+    sector: re.compile(
+        rf"{_SUBJECT_BOUNDARY}{_MARKET_SUBJECT_PREFIX}(?:{_subject_pattern(terms, subject_only)})(?:\s+ETF)?\s+"
+        rf"(?:{_HEADLINE_UP}|{_HEADLINE_DOWN})\b",
+        re.IGNORECASE,
+    )
+    for sector, (terms, subject_only, _) in _SECTOR_TERMS.items()
 }
-_EXTENDED_SESSION = re.compile(r"\b(?:after[- ]hours|extended trading|pre[- ]?market|stock futures|next session|tomorrow)\b", re.IGNORECASE)
+_EXTENDED_SESSION = re.compile(
+    r"\b(?:after[- ]hours|extended trading|pre[- ]?market|pre[- ]bell|stock futures|equity futures|next session|tomorrow)\b",
+    re.IGNORECASE,
+)
 _OTHER_SESSION = re.compile(r"\b(?:yesterday|last (?:week|session)|prior session)\b", re.IGNORECASE)
 _RELATED_MOVE = re.compile(rf"\b(?:{_UP}|{_DOWN}|drops?|losses|sell[- ]off)\b", re.IGNORECASE)
 
 _CACHE_INTERVAL = 30 * 60
-_FEED_TIMEOUT = 2.5
+_FAILURE_RETRY_INTERVAL = 120
+_FEED_TIMEOUT = 4.0
 _FEED_MAX_BYTES = 600 * 1024
 _AP_RECAP_LIMIT = 2
 _NATIVE_PENDING_SECONDS = 70
+_NATIVE_RETRY_COOLDOWN = 45 * 60
+_MAX_NATIVE_ATTEMPTS = 2
 _CODEX_LIMIT = 4
 _cache_lock = Lock()
 _native_complete = Condition(_cache_lock)
@@ -241,10 +376,90 @@ def _fetch_ap_market_recaps() -> tuple[_Article, ...]:
         return tuple(article for article in pool.map(read, _ap_market_article_links(hub)) if article)
 
 
+def _save_public_feed_articles(articles: tuple[_Article, ...]) -> None:
+    try:
+        path = _native_cache_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        rows = [
+            (
+                json.dumps(normalize_report_news_url(a.url)), a.url, a.title, a.publisher,
+                a.published_at.isoformat(), a.summary,
+                a.updated_at.isoformat() if a.updated_at else None,
+            )
+            for a in articles[:200]
+        ]
+        with closing(sqlite3.connect(path, timeout=1.0)) as db, db:
+            db.execute(
+                "CREATE TABLE IF NOT EXISTS public_feed_articles ("
+                "url_key TEXT PRIMARY KEY, url TEXT NOT NULL, title TEXT NOT NULL, "
+                "publisher TEXT NOT NULL, published_at TEXT NOT NULL, summary TEXT NOT NULL, "
+                "updated_at TEXT)"
+            )
+            db.execute("DELETE FROM public_feed_articles")
+            if rows:
+                db.executemany(
+                    "INSERT OR REPLACE INTO public_feed_articles "
+                    "(url_key, url, title, publisher, published_at, summary, updated_at) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    rows,
+                )
+    except (OSError, ValueError, sqlite3.Error) as exc:
+        logger.debug("U.S. sector public feed cache write unavailable (%s)", type(exc).__name__)
+
+
+def _load_persisted_public_feeds() -> tuple[_Article, ...]:
+    try:
+        path = _native_cache_path().resolve()
+        if not path.is_file():
+            return ()
+        with closing(sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True, timeout=0.05)) as db:
+            rows = db.execute(
+                "SELECT url, title, publisher, published_at, summary, updated_at "
+                "FROM public_feed_articles ORDER BY published_at DESC LIMIT 200"
+            ).fetchall()
+    except (OSError, ValueError, sqlite3.Error):
+        return ()
+    cutoff = _utc_now() - timedelta(days=8)
+    loaded = []
+    for url, title, publisher, published_raw, summary, updated_raw in rows:
+        try:
+            published_at = datetime.fromisoformat(published_raw)
+            updated_at = datetime.fromisoformat(updated_raw) if updated_raw else None
+        except (TypeError, ValueError):
+            continue
+        if published_at.utcoffset() is None or published_at < cutoff:
+            continue
+        if updated_at is not None and (updated_at.utcoffset() is None or updated_at < published_at):
+            updated_at = None
+        if public_report_news_url(url) and title and publisher:
+            loaded.append(_Article(title, url, publisher, published_at, summary or "", updated_at))
+    return tuple(loaded)
+
+
+def cached_public_feed_sources() -> list[dict]:
+    """Return verified publisher RSS metadata for cross-corroborating search URLs."""
+    with _cache_lock:
+        in_memory = _feed_articles
+    persisted = _load_persisted_public_feeds() if not in_memory else ()
+    articles = in_memory or persisted
+    return [
+        {
+            "url": article.url,
+            "title": article.title,
+            "publisher": article.publisher,
+            "summary": article.summary,
+            "published_at": article.published_at.isoformat(),
+            **({"updated_at": article.updated_at.isoformat()} if article.updated_at else {}),
+        }
+        for article in articles
+    ]
+
+
 def _refresh_public_feeds() -> None:
     global _feed_articles, _feeds_available
     articles = []
     succeeded = False
+    to_persist: tuple[_Article, ...] = ()
     try:
         with ThreadPoolExecutor(max_workers=len(_PUBLIC_FEEDS) + 1) as pool:
             jobs = [(publisher, pool.submit(_fetch_publisher_feed, url, publisher, domain))
@@ -265,8 +480,11 @@ def _refresh_public_feeds() -> None:
                 unique = {normalize_report_news_url(article.url): article for article in (*_feed_articles, *articles)
                           if article.published_at >= cutoff}
                 _feed_articles = tuple(sorted(unique.values(), key=lambda item: item.published_at, reverse=True)[:200])
+                to_persist = _feed_articles
             _feeds_available = succeeded
             _refresh_done.set()
+        if to_persist:
+            _save_public_feed_articles(to_persist)
 
 
 def schedule_us_sector_news_refresh(snapshot: dict | None = None) -> None:
@@ -276,7 +494,8 @@ def schedule_us_sector_news_refresh(snapshot: dict | None = None) -> None:
     eligible = day and isinstance(day, str) and _native_sector_query(snapshot, day)
     with _cache_lock:
         started = monotonic()
-        if _refresh_done.is_set() and (_last_started is None or started - _last_started >= _CACHE_INTERVAL):
+        feed_interval = _CACHE_INTERVAL if _feeds_available else _FAILURE_RETRY_INTERVAL
+        if _refresh_done.is_set() and (_last_started is None or started - _last_started >= feed_interval):
             _last_started = started
             _refresh_done.clear()
             try:
@@ -338,27 +557,47 @@ def _load_saved_news(db_manager: DatabaseManager | None, since: datetime, throug
     return tuple(articles)
 
 
+def _cause_first_match(text: str, sector: str, direction: int) -> re.Match | None:
+    if _SPECULATION.search(text):
+        return None
+    for match in _CAUSE_FIRST_ATTRIBUTION[sector][direction].finditer(text):
+        cause = match.group("cause").strip()
+        if not cause or _CAUSE_EXCLUDED_SUBJECT.search(cause):
+            continue
+        if any(other_pat.search(cause) for other_sec, other_pat in _SECTOR_DIRECT.items() if other_sec != sector):
+            continue
+        return match
+    return None
+
+
 def _article_evidence(
     article: _Article, sector: str, change: float, close: datetime, *, open_at: datetime | None = None,
 ) -> tuple[str, str | None] | None:
     matches = _SECTOR_CONTEXT.get(sector)
-    if matches is None:
+    direct = _SECTOR_DIRECT.get(sector)
+    if matches is None or direct is None:
         return None
     context = None
     passages = [article.title, *re.split(r"(?<=[.!?])\s+(?=[A-Z0-9])", article.summary)]
     edition = article.updated_at or article.published_at
     for index, text in enumerate(passages):
-        if not matches.search(text) or (index and re.match(r"^The post .+ appeared first on\b", text, re.IGNORECASE)):
+        has_context = bool(matches.search(text))
+        has_direct = bool(direct.search(text))
+        if not (has_context or has_direct) or (index and re.match(r"^The post .+ appeared first on\b", text, re.IGNORECASE)):
             continue
         excerpt = text[:260] if index else None
         extended_session = _EXTENDED_SESSION.search(article.title) or _EXTENDED_SESSION.search(text)
-        if change and not extended_session and not _OTHER_SESSION.search(text) and (open_at is None or edition >= open_at):
-            if attributed := _ATTRIBUTION[sector][1 if change > 0 else -1].search(text):
-                return "reported_explanation", text[attributed.start():].lstrip(" ,;:")[:260] if index else None
+        if change and has_direct and not extended_session and not _OTHER_SESSION.search(text) and (open_at is None or edition >= open_at):
+            direction = 1 if change > 0 else -1
+            attributed = _ATTRIBUTION[sector][direction].search(text) or _cause_first_match(text, sector, direction)
+            if attributed:
+                return "reported_explanation", text[attributed.start():].lstrip(" ,;:—")[:260] if index else None
         # Only closing recaps that describe a sector move can follow the close.
         same_session_move = _SESSION_MOVEMENT[sector].search(text) or (
-            article.publisher == "Associated Press" and article.updated_at and _RELATED_MOVE.search(text)
+            article.publisher == "Associated Press" and article.updated_at and has_context and _RELATED_MOVE.search(text)
         )
+        if not (has_context or same_session_move):
+            continue
         if (context is None or (context[1] is None and excerpt)) and (
             edition <= close or (not extended_session and same_session_move)
         ):
@@ -405,33 +644,84 @@ def _native_cache_path() -> Path:
     return db_path.with_name(f"{db_path.name}.us-sector-news.sqlite3")
 
 
-def _read_native_day(day: str) -> tuple[str | None, list[dict]]:
+def _ensure_sector_search_schema(db: sqlite3.Connection) -> None:
+    db.execute(
+        "CREATE TABLE IF NOT EXISTS sector_search (session_date TEXT PRIMARY KEY, "
+        "status TEXT NOT NULL, started_at REAL NOT NULL, articles TEXT NOT NULL, "
+        "attempts INTEGER NOT NULL DEFAULT 1)"
+    )
+    try:
+        db.execute("ALTER TABLE sector_search ADD COLUMN attempts INTEGER NOT NULL DEFAULT 1")
+    except sqlite3.OperationalError:
+        pass
+
+
+def _read_native_day_row(day: str) -> tuple[str | None, float | None, list[dict], int]:
     try:
         path = _native_cache_path().resolve()
         if not path.is_file():
-            return None, []
+            return None, None, [], 0
         with closing(sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True, timeout=0.05)) as db:
-            row = db.execute("SELECT status, started_at, articles FROM sector_search WHERE session_date = ?", (day,)).fetchone()
+            try:
+                row = db.execute(
+                    "SELECT status, started_at, articles, attempts FROM sector_search WHERE session_date = ?",
+                    (day,),
+                ).fetchone()
+            except sqlite3.OperationalError:
+                legacy = db.execute(
+                    "SELECT status, started_at, articles FROM sector_search WHERE session_date = ?",
+                    (day,),
+                ).fetchone()
+                row = (*legacy, 1) if legacy is not None else None
         if row is not None:
-            status, started, body = row
+            status, started, body, attempts = row
             if status == "pending" and _utc_now().timestamp() - started > _NATIVE_PENDING_SECONDS:
                 status = "failed"
             articles = json.loads(body)
-            return status, articles if isinstance(articles, list) else []
+            return status, float(started), articles if isinstance(articles, list) else [], int(attempts or 1)
     except (OSError, ValueError, sqlite3.Error) as exc:
         logger.debug("U.S. sector native cache read unavailable (%s)", type(exc).__name__)
-    return None, []
+    return None, None, [], 0
+
+
+def _read_native_day(day: str) -> tuple[str | None, list[dict]]:
+    status, _started, articles, _attempts = _read_native_day_row(day)
+    return status, articles
+
+
+def _native_day_retryable(day: str) -> bool:
+    status, started, articles, attempts = _read_native_day_row(day)
+    if status is None or started is None or attempts >= _MAX_NATIVE_ATTEMPTS:
+        return False
+    if status != "failed" and not (status == "complete" and not articles):
+        return False
+    return _utc_now().timestamp() - started >= _NATIVE_RETRY_COOLDOWN
 
 
 def _claim_native_day(day: str) -> bool:
-    """Commit a single claim before calling the model, including on a later crash."""
+    """Commit a single claim before calling the model, allowing one cooldown retry if empty/failed."""
     path = _native_cache_path()
     path.parent.mkdir(parents=True, exist_ok=True)
+    now_ts = _utc_now().timestamp()
+    retry_cutoff = now_ts - _NATIVE_RETRY_COOLDOWN
+    stale_pending_cutoff = now_ts - max(_NATIVE_PENDING_SECONDS, _NATIVE_RETRY_COOLDOWN)
     with closing(sqlite3.connect(path, timeout=1.0)) as db, db:
-        db.execute("CREATE TABLE IF NOT EXISTS sector_search (session_date TEXT PRIMARY KEY, "
-                   "status TEXT NOT NULL, started_at REAL NOT NULL, articles TEXT NOT NULL)")
-        return db.execute("INSERT OR IGNORE INTO sector_search VALUES (?, 'pending', ?, '[]')",
-                          (day, _utc_now().timestamp())).rowcount == 1
+        _ensure_sector_search_schema(db)
+        inserted = db.execute(
+            "INSERT OR IGNORE INTO sector_search (session_date, status, started_at, articles, attempts) "
+            "VALUES (?, 'pending', ?, '[]', 1)",
+            (day, now_ts),
+        ).rowcount == 1
+        if inserted:
+            return True
+        return db.execute(
+            "UPDATE sector_search SET status = 'pending', started_at = ?, attempts = attempts + 1 "
+            "WHERE session_date = ? AND attempts < ? AND ("
+            "  ((status = 'failed' OR (status = 'complete' AND articles = '[]')) AND started_at <= ?) "
+            "  OR (status = 'pending' AND started_at <= ?)"
+            ")",
+            (now_ts, day, _MAX_NATIVE_ATTEMPTS, retry_cutoff, stale_pending_cutoff),
+        ).rowcount == 1
 
 
 def _store_native_day(day: str, status: str, articles: list[dict]) -> None:
@@ -454,7 +744,7 @@ def _native_sector_query(snapshot: dict, day: str) -> str:
         return ""
     return (f"U.S. stock market regular cash session on the Eastern trading date {day}. Find original dated closing "
             f"market recaps and publisher reports explaining sector or related industry moves for: {sectors}. "
-            "Favor Reuters, AP, CNBC, Yahoo Finance original reporting, FT, WSJ, Bloomberg, or MarketWatch. "
+            "Favor CNBC, Yahoo Finance original reporting, Investor's Business Daily, Reuters, AP, FT, WSJ, Bloomberg, or MarketWatch. "
             "Prefer articles with an explicit sector or industry group, direction, and reported catalyst in the "
             "publisher headline or description. Prefer multi-sector recaps and cover as many queried sectors as the evidence allows. "
             "Open the originals. Skip predictions, futures, individual stock "
@@ -465,7 +755,12 @@ def _refresh_native_coverage(snapshot: dict, day: str) -> None:
     try:
         close = get_trading_session_close("us", date.fromisoformat(day))
         now = _utc_now()
-        if close is None or not timedelta(0) < now - close < timedelta(days=4) or _read_native_day(day)[0] is not None:
+        native_status, _cached = _read_native_day(day)
+        if (
+            close is None
+            or not timedelta(0) < now - close < timedelta(days=4)
+            or (native_status is not None and not _native_day_retryable(day))
+        ):
             return
         provider = _get_native_provider()
         if not provider.is_available:
@@ -488,8 +783,12 @@ def _refresh_native_coverage(snapshot: dict, day: str) -> None:
             if response.success and response.provider == "codex_web":
                 for item in response.results[:_CODEX_LIMIT]:
                     if item.publisher_published_at:
-                        articles.append({"title": item.title, "url": item.url, "published_date": item.publisher_published_at,
-                                         "snippet": item.snippet, "source_metadata_verified": True})
+                        updated = getattr(item, "publisher_updated_at", None)
+                        articles.append({
+                            "title": item.title, "url": item.url, "published_date": item.publisher_published_at,
+                            **({"updated_at": updated} if updated else {}),
+                            "snippet": item.snippet, "source_metadata_verified": True,
+                        })
                 state = "complete"
         finally:
             _store_native_day(day, state, articles)
@@ -533,9 +832,13 @@ def add_us_sector_news(snapshot: dict, *, db_manager: DatabaseManager | None = N
     report_links = {normalize_report_news_url(url) for item in (report_news or [])[:12]
                     if isinstance(item, dict) and (url := public_report_news_url(item.get("url")))}
     with _cache_lock:
-        available = _feeds_available or bool(saved) or bool(native) or native_state == "complete"
+        in_memory_feeds = _feed_articles
+        feeds_ready = _feeds_available
         pending = not _refresh_done.is_set() or day.isoformat() in _native_active or native_state == "pending"
-        articles = (*native, *saved, *_feed_articles)
+    persisted_feeds = _load_persisted_public_feeds() if not in_memory_feeds else ()
+    public_feeds = in_memory_feeds or persisted_feeds
+    available = feeds_ready or bool(persisted_feeds) or bool(saved) or bool(native) or native_state == "complete"
+    articles = (*native, *saved, *public_feeds)
     eligible = [article for article in articles
                 if since < article.published_at <= (article.updated_at or article.published_at) <= through]
 

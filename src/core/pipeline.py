@@ -20,6 +20,7 @@ from pathlib import Path
 import uuid
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from contextvars import copy_context
 from datetime import date, datetime, timedelta, timezone
 from math import isfinite
 from types import SimpleNamespace
@@ -571,12 +572,68 @@ class StockAnalysisPipeline:
             else:
                 stock_name = self.fetcher_manager.get_stock_name(code, allow_realtime=False)
 
-            # Step 1: 获取实时行情（量比、换手率等）- 使用统一入口，自动故障切换
+            # Step 1 & 2: 并发获取互不依赖的实时行情、筹码分布与美股成交量分布
+            need_realtime = bool(self.config.enable_realtime_quote)
+            need_chip = not (is_index and "chip_distribution" in INDEX_SKIP_MODULES)
+            use_volume_profile = bool(getattr(self.config, "enable_chip_distribution", True))
+            need_volume_profile = bool(
+                market == "us" and (use_volume_profile or getattr(self, "save_context_snapshot", False))
+            )
+
+            def _fetch_realtime_task():
+                try:
+                    return self.fetcher_manager.get_realtime_quote(code, log_final_failure=False), None
+                except Exception as exc:
+                    return None, exc
+
+            def _fetch_chip_task():
+                try:
+                    return self.fetcher_manager.get_chip_distribution(code), None
+                except Exception as exc:
+                    return None, exc
+
+            def _fetch_volume_profile_task():
+                return self._collect_us_volume_profile(code, market_phase_context_dict)
+
             realtime_quote = None
-            try:
-                if self.config.enable_realtime_quote:
-                    realtime_quote = self.fetcher_manager.get_realtime_quote(code, log_final_failure=False)
-                    if realtime_quote:
+            realtime_error: Optional[Exception] = None
+            chip_data = None
+            chip_error: Optional[Exception] = None
+            us_volume_profile = None
+
+            batch1_tasks: Dict[str, Callable[[], Any]] = {}
+            if need_realtime:
+                batch1_tasks["realtime"] = _fetch_realtime_task
+            if need_chip:
+                batch1_tasks["chip"] = _fetch_chip_task
+            if need_volume_profile:
+                batch1_tasks["volume_profile"] = _fetch_volume_profile_task
+
+            if len(batch1_tasks) > 1:
+                with ThreadPoolExecutor(max_workers=len(batch1_tasks)) as stage_pool:
+                    batch1_futures = {
+                        name: stage_pool.submit(copy_context().run, task)
+                        for name, task in batch1_tasks.items()
+                    }
+                    if "realtime" in batch1_futures:
+                        realtime_quote, realtime_error = batch1_futures["realtime"].result()
+                    if "chip" in batch1_futures:
+                        chip_data, chip_error = batch1_futures["chip"].result()
+                    if "volume_profile" in batch1_futures:
+                        us_volume_profile = batch1_futures["volume_profile"].result()
+            else:
+                if "realtime" in batch1_tasks:
+                    realtime_quote, realtime_error = batch1_tasks["realtime"]()
+                if "chip" in batch1_tasks:
+                    chip_data, chip_error = batch1_tasks["chip"]()
+                if "volume_profile" in batch1_tasks:
+                    us_volume_profile = batch1_tasks["volume_profile"]()
+
+            if need_realtime:
+                if realtime_error is not None:
+                    logger.warning(f"{stock_name}({code}) 实时行情链路异常，已降级为历史收盘价继续分析: {realtime_error}")
+                elif realtime_quote:
+                    try:
                         # 股票使用实时行情名称；指数保持注册表中文名为权威显示名。
                         if realtime_quote.name and not is_index:
                             stock_name = realtime_quote.name
@@ -586,37 +643,30 @@ class StockAnalysisPipeline:
                         logger.info(f"{stock_name}({code}) 实时行情: 价格={realtime_quote.price}, "
                                   f"量比={volume_ratio}, 换手率={turnover_rate}% "
                                   f"(来源: {realtime_quote.source.value if hasattr(realtime_quote, 'source') else 'unknown'})")
-                    else:
-                        logger.warning(f"{stock_name}({code}) 所有实时行情数据源均不可用，已降级为历史收盘价继续分析")
+                    except Exception as e:
+                        logger.warning(f"{stock_name}({code}) 实时行情链路异常，已降级为历史收盘价继续分析: {e}")
                 else:
-                    logger.info(f"{stock_name}({code}) 实时行情已禁用，使用历史收盘价继续分析")
-            except Exception as e:
-                logger.warning(f"{stock_name}({code}) 实时行情链路异常，已降级为历史收盘价继续分析: {e}")
+                    logger.warning(f"{stock_name}({code}) 所有实时行情数据源均不可用，已降级为历史收盘价继续分析")
+            else:
+                logger.info(f"{stock_name}({code}) 实时行情已禁用，使用历史收盘价继续分析")
 
             # 如果还是没有名称，使用代码作为名称
             if not stock_name:
                 stock_name = f'股票{code}'
 
-            # Step 2: 获取筹码分布 - 使用统一入口，带熔断保护
-            # 指数目标跳过筹码分布（INDEX_SKIP_MODULES 能力矩阵）
-            chip_data = None
-            if is_index and "chip_distribution" in INDEX_SKIP_MODULES:
+            if not need_chip:
                 logger.debug(f"{stock_name}({code}) 指数目标跳过筹码分布")
-            else:
+            elif chip_error is not None:
+                logger.warning(f"{stock_name}({code}) 获取筹码分布失败: {chip_error}")
+            elif chip_data:
                 try:
-                    chip_data = self.fetcher_manager.get_chip_distribution(code)
-                    if chip_data:
-                        logger.info(f"{stock_name}({code}) 筹码分布: 获利比例={chip_data.profit_ratio:.1%}, "
-                                  f"90%集中度={chip_data.concentration_90:.2%}")
-                    else:
-                        logger.debug(f"{stock_name}({code}) 筹码分布获取失败或已禁用")
+                    logger.info(f"{stock_name}({code}) 筹码分布: 获利比例={chip_data.profit_ratio:.1%}, "
+                              f"90%集中度={chip_data.concentration_90:.2%}")
                 except Exception as e:
                     logger.warning(f"{stock_name}({code}) 获取筹码分布失败: {e}")
+            else:
+                logger.debug(f"{stock_name}({code}) 筹码分布获取失败或已禁用")
 
-            use_volume_profile = bool(getattr(self.config, "enable_chip_distribution", True))
-            us_volume_profile = None
-            if market == "us" and (use_volume_profile or getattr(self, "save_context_snapshot", False)):
-                us_volume_profile = self._collect_us_volume_profile(code, market_phase_context_dict)
             model_volume_profile = us_volume_profile if use_volume_profile else None
 
             # If agent mode is explicitly enabled, or specific agent skills are configured, use the Agent analysis pipeline.
@@ -650,72 +700,7 @@ class StockAnalysisPipeline:
 
             self._emit_progress(32, f"{stock_name}：正在聚合基本面与趋势数据")
 
-            # Step 2.5: 基本面能力聚合（统一入口，异常降级）
-            # - 失败时返回 partial/failed，不影响既有技术面/新闻链路
-            # - 关闭开关时仍返回 not_supported 结构
-            # - 指数目标跳过基本面/板块/资金流/龙虎榜/公司事件（INDEX_SKIP_MODULES）
-            fundamental_context = None
-            fundamental_modules = {
-                "fundamental",
-                "belong_boards",
-                "capital_flow",
-                "lhb",
-                "corporate_events",
-            }
-            if is_index and INDEX_SKIP_MODULES.intersection(fundamental_modules):
-                logger.debug(f"{stock_name}({code}) 指数目标跳过基本面聚合")
-                fundamental_context = self.fetcher_manager.build_not_supported_fundamental_context(
-                    code,
-                    "index target: fundamental modules skipped",
-                )
-            else:
-                try:
-                    fundamental_context = self.fetcher_manager.get_fundamental_context(
-                        code,
-                        realtime_quote=realtime_quote,
-                        budget_seconds=getattr(
-                            self.config,
-                            'fundamental_stage_timeout_seconds',
-                            FUNDAMENTAL_STAGE_TIMEOUT_SECONDS_DEFAULT,
-                        ),
-                    )
-                except Exception as e:
-                    logger.warning(f"{stock_name}({code}) 基本面聚合失败: {e}")
-                    fundamental_context = self.fetcher_manager.build_failed_fundamental_context(code, str(e))
-
-            if is_index and "belong_boards" in INDEX_SKIP_MODULES:
-                logger.debug(f"{stock_name}({code}) 指数目标跳过板块归属")
-                if isinstance(fundamental_context, dict):
-                    fundamental_context = dict(fundamental_context)
-                    fundamental_context["belong_boards"] = []
-            else:
-                fundamental_context = self._attach_belong_boards_to_fundamental_context(
-                    code,
-                    fundamental_context,
-                )
-            market_structure_context = self._build_market_structure_context(
-                code=code,
-                stock_name=stock_name,
-                market=market,
-                fundamental_context=fundamental_context,
-                trade_date=daily_market_target_date,
-                market_phase_summary=market_phase_summary,
-            )
-
-            # P0: write-only snapshot, fail-open, no read dependency on this table.
-            if not is_index:
-                try:
-                    self.db.save_fundamental_snapshot(
-                        query_id=query_id,
-                        code=code,
-                        payload=fundamental_context,
-                        source_chain=fundamental_context.get("source_chain", []),
-                        coverage=fundamental_context.get("coverage", {}),
-                    )
-                except Exception as e:
-                    logger.debug(f"{stock_name}({code}) 基本面快照写入失败: {e}")
-
-            # Step 3: 趋势分析（基于交易理念）— 在 Agent 分支之前执行，供两条路径共用
+            # Step 3: 趋势分析（本地日线 + 实时行情，纯本地计算，供两条路径及异动新闻窗口共用）
             trend_result: Optional[TrendAnalysisResult] = None
             technical_daily_sources: Optional[List[str]] = None
             technical_overlay_source: Optional[str] = None
@@ -750,7 +735,75 @@ class StockAnalysisPipeline:
             except Exception as e:
                 logger.warning(f"{stock_name}({code}) 趋势分析失败: {e}", exc_info=True)
 
+            # Step 2.5: 基本面能力聚合（统一入口，异常降级）
+            # - 失败时返回 partial/failed，不影响既有技术面/新闻链路
+            # - 关闭开关时仍返回 not_supported 结构
+            # - 指数目标跳过基本面/板块/资金流/龙虎榜/公司事件（INDEX_SKIP_MODULES）
+            fundamental_modules = {
+                "fundamental",
+                "belong_boards",
+                "capital_flow",
+                "lhb",
+                "corporate_events",
+            }
+
+            def _fetch_fundamental_and_structure():
+                if is_index and INDEX_SKIP_MODULES.intersection(fundamental_modules):
+                    logger.debug(f"{stock_name}({code}) 指数目标跳过基本面聚合")
+                    f_ctx = self.fetcher_manager.build_not_supported_fundamental_context(
+                        code,
+                        "index target: fundamental modules skipped",
+                    )
+                else:
+                    try:
+                        f_ctx = self.fetcher_manager.get_fundamental_context(
+                            code,
+                            realtime_quote=realtime_quote,
+                            budget_seconds=getattr(
+                                self.config,
+                                'fundamental_stage_timeout_seconds',
+                                FUNDAMENTAL_STAGE_TIMEOUT_SECONDS_DEFAULT,
+                            ),
+                        )
+                    except Exception as exc:
+                        logger.warning(f"{stock_name}({code}) 基本面聚合失败: {exc}")
+                        f_ctx = self.fetcher_manager.build_failed_fundamental_context(code, str(exc))
+
+                if is_index and "belong_boards" in INDEX_SKIP_MODULES:
+                    logger.debug(f"{stock_name}({code}) 指数目标跳过板块归属")
+                    if isinstance(f_ctx, dict):
+                        f_ctx = dict(f_ctx)
+                        f_ctx["belong_boards"] = []
+                else:
+                    f_ctx = self._attach_belong_boards_to_fundamental_context(
+                        code,
+                        f_ctx,
+                    )
+                ms_ctx = self._build_market_structure_context(
+                    code=code,
+                    stock_name=stock_name,
+                    market=market,
+                    fundamental_context=f_ctx,
+                    trade_date=daily_market_target_date,
+                    market_phase_summary=market_phase_summary,
+                )
+                return f_ctx, ms_ctx
+
             if use_agent:
+                fundamental_context, market_structure_context = _fetch_fundamental_and_structure()
+                # P0: write-only snapshot, fail-open, no read dependency on this table.
+                if not is_index:
+                    try:
+                        self.db.save_fundamental_snapshot(
+                            query_id=query_id,
+                            code=code,
+                            payload=fundamental_context,
+                            source_chain=fundamental_context.get("source_chain", []),
+                            coverage=fundamental_context.get("coverage", {}),
+                        )
+                    except Exception as e:
+                        logger.debug(f"{stock_name}({code}) 基本面快照写入失败: {e}")
+
                 logger.info(f"{stock_name}({code}) 启用 Agent 模式进行分析")
                 self._emit_progress(58, f"{stock_name}：正在切换 Agent 分析链路")
                 return self._analyze_with_agent(
@@ -775,10 +828,10 @@ class StockAnalysisPipeline:
                     move_daily_context=move_daily_context,
                 )
 
-            # Step 4: 多维度情报搜索（最新消息+风险排查+业绩预期）
+            # Step 2.5 + Step 4 + Step 4.5 (Legacy): 基本面/市场结构、多维度新闻与美股社交舆情互不依赖，并发执行
             news_context = None
             news_result_count: Optional[int] = None
-            self._emit_progress(46, f"{stock_name}：正在检索新闻与舆情")
+            self._emit_progress(46, f"{stock_name}：正在并行获取基本面、新闻与舆情")
             search_available = bool(self.search_service is not None and self.search_service.is_available)
             stock_move_context = {
                 **move_daily_context, "realtime_quote_raw": self._safe_to_dict(realtime_quote),
@@ -787,10 +840,55 @@ class StockAnalysisPipeline:
             news_window = None if is_index else report_move_news_window(
                 code=code, name=stock_name, phase=market_phase_summary, context=stock_move_context,
             )
-            intel_results, persisted_intelligence_context, news_sources = self._search_legacy_report_news(
-                code=code, stock_name=stock_name, market=market or "cn", is_index=is_index,
-                search_available=search_available, news_window=news_window,
+            need_social = bool(
+                self.social_sentiment_service is not None
+                and self.social_sentiment_service.is_available
+                and is_us_stock_code(code)
             )
+
+            def _fetch_social_task():
+                try:
+                    return self.social_sentiment_service.get_social_context(code), None
+                except Exception as exc:
+                    return None, exc
+
+            social_context_raw = None
+            social_error: Optional[Exception] = None
+            with ThreadPoolExecutor(max_workers=3 if need_social else 2) as stage_pool:
+                fundamental_future = stage_pool.submit(copy_context().run, _fetch_fundamental_and_structure)
+                news_future = stage_pool.submit(
+                    copy_context().run,
+                    self._search_legacy_report_news,
+                    code=code,
+                    stock_name=stock_name,
+                    market=market or "cn",
+                    is_index=is_index,
+                    search_available=search_available,
+                    news_window=news_window,
+                )
+                social_future = (
+                    stage_pool.submit(copy_context().run, _fetch_social_task)
+                    if need_social
+                    else None
+                )
+                fundamental_context, market_structure_context = fundamental_future.result()
+                intel_results, persisted_intelligence_context, news_sources = news_future.result()
+                if social_future is not None:
+                    social_context_raw, social_error = social_future.result()
+
+            # P0: write-only snapshot on main thread after concurrent fetches finish.
+            if not is_index:
+                try:
+                    self.db.save_fundamental_snapshot(
+                        query_id=query_id,
+                        code=code,
+                        payload=fundamental_context,
+                        source_chain=fundamental_context.get("source_chain", []),
+                        coverage=fundamental_context.get("coverage", {}),
+                    )
+                except Exception as e:
+                    logger.debug(f"{stock_name}({code}) 基本面快照写入失败: {e}")
+
             if intel_results is not None:
                 # 检索已发起：此后即使一条都没拿到，也是「执行了但零命中」而非
                 # 「未执行检索」。若停留在 None，搜索源全线失败这一最该提示的场景
@@ -824,19 +922,17 @@ class StockAnalysisPipeline:
 
             # Step 4.5: Social sentiment intelligence (US stocks only)
             social_evidence_context: Optional[str] = None
-            if self.social_sentiment_service is not None and self.social_sentiment_service.is_available and is_us_stock_code(code):
-                try:
-                    social_context = self.social_sentiment_service.get_social_context(code)
-                    if news_evidence_present(social_context):
-                        logger.info(f"{stock_name}({code}) Social sentiment data retrieved")
-                        social_evidence_context = social_context
-                        news_sources.append("Social sentiment")
-                        if news_context:
-                            news_context = news_context + "\n\n" + social_context
-                        else:
-                            news_context = social_context
-                except Exception as e:
-                    logger.warning(f"{stock_name}({code}) Social sentiment fetch failed: {e}")
+            if need_social:
+                if social_error is not None:
+                    logger.warning(f"{stock_name}({code}) Social sentiment fetch failed: {social_error}")
+                elif news_evidence_present(social_context_raw):
+                    logger.info(f"{stock_name}({code}) Social sentiment data retrieved")
+                    social_evidence_context = social_context_raw
+                    news_sources.append("Social sentiment")
+                    if news_context:
+                        news_context = news_context + "\n\n" + social_context_raw
+                    else:
+                        news_context = social_context_raw
 
             analysis_news_context = report_news_context_for_analysis(persisted_intelligence_context)
             news_for_report = "\n\n".join(
@@ -3533,12 +3629,31 @@ class StockAnalysisPipeline:
                         continue
                     if item.get("source_type") in {"wallstreetcn", "unusual_whales"}:
                         continue  # Monitored sources enter only through company matching above.
-                    published_at = report_news_published_at(item.get("published_at"))
+                    raw_published = item.get("published_at")
+                    published_at = report_news_published_at(raw_published)
                     if published_at:
-                        if len(published_at) == 10 and published_at > market_now.date().isoformat():
-                            continue
-                        if len(published_at) > 10 and datetime.fromisoformat(published_at) > market_now.astimezone(timezone.utc):
-                            continue
+                        market_utc = market_now.astimezone(timezone.utc)
+                        if len(published_at) > 10:
+                            if datetime.fromisoformat(published_at) > market_utc:
+                                continue
+                        else:
+                            # Persisted RSS/Atom/NewsNow timestamps are stored as naive UTC
+                            # (or naive local time in legacy fixtures), which rolls to the next
+                            # UTC calendar date during US evening hours.
+                            naive_cutoff = max(market_now.replace(tzinfo=None), market_utc.replace(tzinfo=None))
+                            parsed_naive = None
+                            if isinstance(raw_published, str) and len(raw_published) > 10:
+                                try:
+                                    candidate = datetime.fromisoformat(raw_published)
+                                    if candidate.utcoffset() is None:
+                                        parsed_naive = candidate
+                                except ValueError:
+                                    parsed_naive = None
+                            if parsed_naive is not None:
+                                if parsed_naive > naive_cutoff:
+                                    continue
+                            elif published_at > naive_cutoff.date().isoformat():
+                                continue
                     url = str(item.get("url") or "")
                     if url in seen_urls:
                         continue

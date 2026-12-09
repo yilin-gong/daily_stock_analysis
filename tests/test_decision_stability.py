@@ -340,3 +340,79 @@ def test_refines_hold_pullback_near_support_as_shakeout_watch() -> None:
     assert result.decision_type == "hold"
     assert result.operation_advice == "洗盘观察"
     assert "更适合按洗盘观察处理" in result.risk_warning
+
+
+def test_preserves_us_buy_decision_when_capital_flow_is_not_supported() -> None:
+    result = AnalysisResult(
+        code="AAPL",
+        name="Apple",
+        sentiment_score=76,
+        trend_prediction="看多",
+        operation_advice="买入",
+        decision_type="buy",
+        confidence_level="高",
+        report_language="zh",
+        current_price=220.0,
+        change_pct=1.4,
+        dashboard={
+            "core_conclusion": {"one_sentence": "趋势向上", "signal_type": "🟢买入信号"},
+            "data_perspective": {
+                "price_position": {
+                    "current_price": 220.0,
+                    "support_level": 210.0,
+                    "resistance_level": 230.0,
+                }
+            },
+        },
+    )
+
+    stabilize_decision_with_structure(
+        result,
+        SimpleNamespace(support_levels=[210.0], resistance_levels=[230.0]),
+        {"market": "us", "capital_flow": {"status": "not_supported", "data": {}}},
+    )
+
+    assert result.decision_type == "buy"
+    assert result.operation_advice == "买入"
+    assert result.sentiment_score == 76
+    assert result.confidence_level == "高"
+    assert result.dashboard["decision_stability"]["applied"] is False
+    assert "reason" not in result.dashboard["decision_stability"]
+    assert "暂不支持" in result.dashboard["decision_stability"]["capital_flow_status"]
+
+
+def test_downgrades_us_buy_decision_when_capital_flow_failed() -> None:
+    result = AnalysisResult(
+        code="AAPL",
+        name="Apple",
+        sentiment_score=74,
+        trend_prediction="看多",
+        operation_advice="买入",
+        decision_type="buy",
+        confidence_level="高",
+        report_language="zh",
+        current_price=220.0,
+        change_pct=1.4,
+        dashboard={
+            "core_conclusion": {"one_sentence": "趋势向上", "signal_type": "🟢买入信号"},
+            "data_perspective": {
+                "price_position": {
+                    "current_price": 220.0,
+                    "support_level": 210.0,
+                    "resistance_level": 230.0,
+                }
+            },
+        },
+    )
+
+    stabilize_decision_with_structure(
+        result,
+        SimpleNamespace(support_levels=[210.0], resistance_levels=[230.0]),
+        {"market": "us", "capital_flow": {"status": "failed", "data": {}}},
+    )
+
+    assert result.decision_type == "hold"
+    assert result.operation_advice == "持有观察"
+    assert result.sentiment_score <= 59
+    assert result.dashboard["decision_stability"]["applied"] is True
+
