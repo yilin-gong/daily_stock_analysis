@@ -177,4 +177,29 @@ describe('Shell', () => {
     fireEvent.click(screen.getByRole('button', { name: '确认退出' }));
     expect(mockLogout).toHaveBeenCalled();
   });
+
+  it('toggles desktop sidebar collapse state and persists it', () => {
+    window.localStorage.removeItem('dsa.sidebar.collapsed');
+    render(
+      <MemoryRouter initialEntries={['/']}>
+        <ThemeProvider>
+          <Shell>
+            <div>page content</div>
+          </Shell>
+        </ThemeProvider>
+      </MemoryRouter>,
+    );
+
+    const collapseBtn = screen.getByRole('button', { name: '折叠侧边栏' });
+    expect(collapseBtn).toHaveAttribute('aria-pressed', 'false');
+    fireEvent.click(collapseBtn);
+
+    const expandBtn = screen.getByRole('button', { name: '展开侧边栏' });
+    expect(expandBtn).toHaveAttribute('aria-pressed', 'true');
+    expect(window.localStorage.getItem('dsa.sidebar.collapsed')).toBe('true');
+
+    fireEvent.click(expandBtn);
+    expect(screen.getByRole('button', { name: '折叠侧边栏' })).toHaveAttribute('aria-pressed', 'false');
+    expect(window.localStorage.getItem('dsa.sidebar.collapsed')).toBe('false');
+  });
 });

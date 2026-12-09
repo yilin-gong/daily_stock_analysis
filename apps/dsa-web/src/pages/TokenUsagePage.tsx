@@ -190,9 +190,9 @@ const TokenUsagePage: React.FC = () => {
                       setPeriod(option);
                     }}
                     className={cn(
-                      'min-h-11 min-w-11 rounded-lg px-3 py-1.5 text-sm transition-colors focus-visible:outline-2 focus-visible:outline-primary',
+                      'min-h-10 min-w-10 cursor-pointer rounded-lg px-3 py-1.5 text-sm font-medium transition-colors focus-visible:outline-2 focus-visible:outline-primary',
                       period === option
-                        ? 'bg-cyan text-background shadow-soft-card'
+                        ? 'bg-primary text-primary-foreground shadow-xs'
                         : 'text-secondary-text hover:bg-hover hover:text-foreground'
                     )}
                   >

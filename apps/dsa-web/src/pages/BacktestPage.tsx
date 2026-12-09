@@ -233,7 +233,7 @@ const PerformanceCard: React.FC<{ metrics: PerformanceMetrics; title: string; la
         </span>
       </div>
       {phaseText ? (
-        <div className="mt-3 border-t border-white/10 pt-2 text-xs text-muted-text">
+        <div className="mt-3 border-t border-border/70 pt-2 text-xs text-muted-text">
           {formatUiText(text.phaseDistribution, { text: phaseText })}
         </div>
       ) : null}
@@ -477,10 +477,10 @@ const BacktestPage: React.FC = () => {
   };
 
   return (
-    <div className="min-h-full flex flex-col rounded-[1.5rem] bg-transparent">
+    <div className="mx-auto flex min-h-full max-w-[1440px] flex-col px-2 py-2 sm:px-4">
       {/* Header */}
-      <header className="flex-shrink-0 border-b border-white/5 px-3 py-3 sm:px-4">
-        <h1 className="mb-3 text-xl font-semibold text-foreground">{t('layout.route.backtest.title')}</h1>
+      <header className="flex-shrink-0 border-b border-border/75 px-3 py-3 sm:px-4">
+        <h1 className="mb-3 text-xl font-semibold tracking-tight text-foreground">{t('layout.route.backtest.title')}</h1>
         <form
           className="grid max-w-5xl grid-cols-2 gap-2 sm:flex sm:flex-wrap sm:items-end"
           noValidate

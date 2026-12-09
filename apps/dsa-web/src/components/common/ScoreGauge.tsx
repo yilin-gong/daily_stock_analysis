@@ -95,26 +95,25 @@ export const ScoreGauge: React.FC<ScoreGaugeProps> = ({
   const arcLength = circumference * 0.75;
   const progress = (animatedScore / 100) * arcLength;
 
-  // Sentiment colors - dynamically computed based on score thresholds.
-  // Light theme uses a restrained glow; dark theme keeps the stronger terminal-style glow.
+  // Sentiment colors - restrained financial research palette (emerald / amber / crimson).
   const sentimentConfig = {
     greed: {
-      color: '#00d4ff',       // Cyan
-      glowFilter: 'rgba(0, 212, 255, 0.66)',
-      lightColor: '#22d3ee',  // Lighter cyan
-      lightEndColor: '#0891b2', // Darker cyan
+      color: '#6ed9be',
+      glowFilter: 'rgba(110, 217, 190, 0.28)',
+      lightColor: '#109c82',
+      lightEndColor: '#097c69',
     },
     neutral: {
-      color: '#a855f7',       // Purple
-      glowFilter: 'rgba(168, 85, 247, 0.66)',
-      lightColor: '#c084fc',  // Lighter purple
-      lightEndColor: '#9333ea', // Darker purple
+      color: '#f0b44c',
+      glowFilter: 'rgba(240, 180, 76, 0.24)',
+      lightColor: '#d98a12',
+      lightEndColor: '#b86e06',
     },
     fear: {
-      color: '#ff4466',       // Red
-      glowFilter: 'rgba(255, 68, 102, 0.66)',
-      lightColor: '#fb7185',  // Lighter rose
-      lightEndColor: '#e11d48', // Darker rose
+      color: '#f06b76',
+      glowFilter: 'rgba(240, 107, 118, 0.28)',
+      lightColor: '#df4857',
+      lightEndColor: '#bd2b3a',
     },
   };
 
@@ -130,18 +129,16 @@ export const ScoreGauge: React.FC<ScoreGaugeProps> = ({
   const uniqueId = `${sentimentKey}-${score}-${animatedScore.toFixed(0)}`;
   const gaugeTheme: GaugeVisualStyle = isDark
     ? {
-        svgFilter: `drop-shadow(0 0 12px ${colors.glowFilter})`,
-        glowBlur: 4,
-        glowOpacity: 0.3,
-        glowStrokeExtra: gap,
-        valueTextShadow: `0 0 30px ${colors.glowFilter}`,
+        svgFilter: `drop-shadow(0 0 6px ${colors.glowFilter})`,
+        glowBlur: 2.5,
+        glowOpacity: 0.16,
+        glowStrokeExtra: Math.max(2, gap * 0.4),
       }
     : {
-        svgFilter: `drop-shadow(0 0 8px ${colors.glowFilter.replace('0.66', '0.28')})`,
-        glowBlur: 3.4,
-        glowOpacity: 0.26,
-        glowStrokeExtra: Math.max(3, gap * 0.55),
-        valueTextShadow: `0 0 16px ${colors.glowFilter.replace('0.66', '0.22')}`,
+        svgFilter: undefined,
+        glowBlur: 2,
+        glowOpacity: 0.1,
+        glowStrokeExtra: Math.max(2, gap * 0.35),
       };
 
   return (
@@ -160,16 +157,15 @@ export const ScoreGauge: React.FC<ScoreGaugeProps> = ({
           style={gaugeTheme.svgFilter ? { filter: gaugeTheme.svgFilter } : {}}
         >
           <defs>
-            {/* Gradient definition - dark: glow gradient; light: clean gradient */}
             <linearGradient id={`gauge-gradient-${uniqueId}`} x1="0%" y1="0%" x2="100%" y2="100%">
               {isDark ? (
                 <>
-                  <stop offset="0%" stopColor={colors.color} stopOpacity="0.6" />
+                  <stop offset="0%" stopColor={colors.color} stopOpacity="0.78" />
                   <stop offset="100%" stopColor={colors.color} stopOpacity="1" />
                 </>
               ) : (
                 <>
-                  <stop offset="0%" stopColor={colors.lightColor} stopOpacity="0.9" />
+                  <stop offset="0%" stopColor={colors.lightColor} stopOpacity="0.92" />
                   <stop offset="100%" stopColor={colors.lightEndColor} stopOpacity="1" />
                 </>
               )}
@@ -190,7 +186,7 @@ export const ScoreGauge: React.FC<ScoreGaugeProps> = ({
             cy={width / 2}
             r={radius}
             fill="none"
-            stroke="rgba(255, 255, 255, 0.05)"
+            stroke="hsl(var(--border) / 0.85)"
             strokeWidth={stroke}
             strokeLinecap="round"
             strokeDasharray={`${arcLength} ${circumference}`}
@@ -228,14 +224,14 @@ export const ScoreGauge: React.FC<ScoreGaugeProps> = ({
         {/* Center value */}
         <div className="absolute inset-0 flex flex-col items-center justify-center">
           <span
-            className={cn('font-bold', fontSize, isDark ? 'text-white' : 'text-foreground')}
+            className={cn('font-bold tracking-tight tabular-nums text-foreground', fontSize)}
             style={gaugeTheme.valueTextShadow ? { textShadow: gaugeTheme.valueTextShadow } : {}}
           >
             {displayScore}
           </span>
           {showLabel && (
             <span
-              className={`${labelSize} font-semibold mt-1`}
+              className={`${labelSize} mt-1 font-semibold tracking-wide`}
               style={{ color: isDark ? colors.color : colors.lightEndColor }}
             >
               {label.toUpperCase()}

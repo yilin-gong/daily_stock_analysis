@@ -832,9 +832,9 @@ const ChatPage: React.FC = () => {
 
   const renderSidebar = (mobile: boolean) => (
     <>
-      <div className="flex items-center justify-between border-b border-white/5 bg-white/2 p-3.5">
-        <h2 className="text-sm font-semibold text-cyan uppercase tracking-[0.2em] flex items-center gap-2">
-          <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+      <div className="flex items-center justify-between border-b border-border/75 bg-elevated/60 px-3.5 py-3">
+        <h2 className="flex items-center gap-2 text-xs font-semibold uppercase tracking-[0.12em] text-primary">
+          <svg className="h-4.5 w-4.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z" />
           </svg>
           {t('chat.historyTitle')}
@@ -842,7 +842,7 @@ const ChatPage: React.FC = () => {
         <div className="flex shrink-0 items-center gap-1">
           <button
             onClick={handleStartNewChat}
-            className="inline-flex h-11 w-11 items-center justify-center rounded-lg text-muted-text transition-all hover:bg-white/10 hover:text-foreground"
+            className="inline-flex h-9 w-9 cursor-pointer items-center justify-center rounded-lg text-muted-text transition-colors hover:bg-hover hover:text-foreground"
             aria-label={t('chat.newConversation')}
           >
           <svg
@@ -954,10 +954,10 @@ const ChatPage: React.FC = () => {
   return (
     <div
       data-testid="chat-workspace"
-      className="flex h-[calc(100vh-5rem)] w-full min-w-0 gap-4 overflow-hidden sm:h-[calc(100vh-5.5rem)] lg:h-[calc(100vh-2rem)]"
+      className="mx-auto flex h-[calc(100vh-3.5rem)] w-full max-w-[1520px] min-w-0 gap-4 overflow-hidden p-3 sm:p-4 lg:p-5"
     >
       {/* Desktop sidebar */}
-      <div className="hidden h-full w-64 flex-shrink-0 flex-col overflow-hidden rounded-[1.25rem] border border-white/8 bg-card/82 shadow-soft-card md:flex">
+      <div className="hidden h-full w-64 flex-shrink-0 flex-col overflow-hidden rounded-2xl border border-border bg-card shadow-soft-card md:flex">
         {renderSidebar(false)}
       </div>
 
@@ -974,7 +974,7 @@ const ChatPage: React.FC = () => {
             aria-modal="true"
             aria-label={t('chat.historyTitle')}
             tabIndex={-1}
-            className="absolute left-0 top-0 bottom-0 w-72 flex flex-col glass-card overflow-hidden border-r border-white/10 bg-card/90 shadow-2xl"
+            className="glass-card absolute bottom-0 left-0 top-0 flex w-72 flex-col overflow-hidden rounded-none border-r border-border bg-card shadow-soft-card-strong"
             onClick={(e) => e.stopPropagation()}
           >
             {renderSidebar(true)}
@@ -1158,7 +1158,7 @@ const ChatPage: React.FC = () => {
           ) : null}
         </header>
 
-        <div className="relative z-10 flex min-h-0 flex-1 flex-col overflow-hidden border border-white/6 bg-card/78 glass-card">
+        <div className="relative z-10 flex min-h-0 flex-1 flex-col overflow-hidden border border-border/75 bg-card/78 glass-card">
           {/* Messages */}
           <ScrollArea
             className="relative z-10 flex-1"
@@ -1168,11 +1168,11 @@ const ChatPage: React.FC = () => {
             testId="chat-message-scroll"
           >
             {messages.length === 0 && !loading ? (
-              <div className="flex h-full items-center justify-center">
+              <div className="flex min-h-full items-center justify-center py-2">
                 <EmptyState
                   title={t('chat.emptyTitle')}
                   description={t(emptyDescription)}
-                  className="max-w-2xl border-dashed bg-card/55"
+                  className="my-auto w-full max-w-2xl border-dashed bg-card/60 py-6"
                   icon={(
                     <svg
                       className="h-8 w-8"
@@ -1333,7 +1333,7 @@ const ChatPage: React.FC = () => {
                 <div aria-hidden="true" className="w-8 h-8 rounded-full bg-elevated text-foreground flex items-center justify-center flex-shrink-0 text-xs font-bold">
                   AI
                 </div>
-                <div className="min-w-[200px] max-w-[min(100%,48rem)] overflow-hidden rounded-2xl rounded-tl-sm border border-white/6 bg-card/72 px-5 py-4">
+                <div className="min-w-[200px] max-w-[min(100%,48rem)] overflow-hidden rounded-2xl rounded-tl-sm border border-border/75 bg-card/72 px-5 py-4">
                   <div className="flex items-center gap-2.5 text-sm text-secondary-text">
                     <div aria-hidden="true" className="relative w-4 h-4 flex-shrink-0">
                       <div className="absolute inset-0 rounded-full border-2 border-cyan/20" />
@@ -1380,7 +1380,7 @@ const ChatPage: React.FC = () => {
           )}
 
           {/* Input area */}
-          <div className="border-t border-white/6 bg-card/88 p-4 md:p-6 relative z-20">
+          <div className="border-t border-border/75 bg-card/88 p-4 md:p-6 relative z-20">
             <div className="space-y-3">
               {chatError ? <ApiErrorAlert error={chatError.code === 'backend_removed'
                 ? { ...chatError, title: t('settings.agentBackendRemovedLabel'), message: t('settings.agentBackendRemoved') }
@@ -1441,7 +1441,7 @@ const ChatPage: React.FC = () => {
                   className="rounded-xl px-3 py-2 text-xs shadow-none"
                 />
               ) : null}
-              <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-white/6 bg-surface/25 px-3 py-2">
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border/75 bg-surface/25 px-3 py-2">
                 <label
                   className={cn(
                     'inline-flex items-center gap-2 text-sm',
@@ -1504,7 +1504,7 @@ const ChatPage: React.FC = () => {
                     data-testid="chat-skill-picker-panel"
                     className={cn(
                       mobileSkillPickerOpen ? 'flex' : 'hidden',
-                      'max-h-40 flex-wrap items-start gap-x-5 gap-y-2 overflow-y-auto rounded-xl border border-white/6 bg-surface/25 px-3 py-2 md:flex md:max-h-none md:overflow-visible md:border-0 md:bg-transparent md:p-0',
+                      'max-h-40 flex-wrap items-start gap-x-5 gap-y-2 overflow-y-auto rounded-xl border border-border/75 bg-surface/25 px-3 py-2 md:flex md:max-h-none md:overflow-visible md:border-0 md:bg-transparent md:p-0',
                     )}
                   >
                     <span className="text-xs text-muted-text font-medium uppercase tracking-wider flex-shrink-0 mt-1">

@@ -26,10 +26,10 @@ const PageButton: React.FC<PageButtonProps> = ({ page, isActive, disabled, label
       aria-label={label}
       aria-current={isActive ? 'page' : undefined}
       className={cn(
-        'inline-flex h-11 min-w-[2.75rem] items-center justify-center rounded-xl border px-3 text-sm font-medium transition-all duration-200 focus-visible:outline-2 focus-visible:outline-cyan',
+        'inline-flex h-10 min-w-[2.5rem] items-center justify-center rounded-xl border px-3 text-sm font-medium tabular-nums transition-colors duration-150 focus-visible:outline-2 focus-visible:outline-primary',
         isActive
-          ? 'border-cyan/30 bg-cyan text-slate-950 shadow-lg shadow-cyan/20'
-          : 'border-border/60 bg-elevated text-secondary-text hover:bg-hover hover:text-foreground',
+          ? 'border-primary bg-primary text-primary-foreground shadow-xs'
+          : 'border-border bg-card text-secondary-text hover:border-primary/40 hover:bg-hover hover:text-foreground',
         disabled ? 'cursor-not-allowed opacity-50' : 'cursor-pointer',
       )}
     >

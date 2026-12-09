@@ -219,4 +219,20 @@ describe('HomeUsSectors', () => {
       vi.useRealTimers();
     }
   });
+
+  it('offers an in-place news retry when all priced sectors report unavailable coverage', async () => {
+    vi.mocked(usMarketSectorsApi.getSnapshot)
+      .mockResolvedValueOnce({ ...sample, sectors: [{ ...tech, newsStatus: 'unavailable', newsEvidence: [] }] })
+      .mockResolvedValueOnce({ ...sample, sectors: [tech] });
+
+    render(<HomeUsSectors active />);
+    expect(await screen.findByText('+1.90%')).toBeVisible();
+    expect(screen.getByText('板块报道暂不可用')).toBeVisible();
+
+    fireEvent.click(screen.getByRole('button', { name: '重试板块报道' }));
+    expect(screen.getByText('+1.90%')).toBeVisible();
+    await act(async () => {});
+    expect(usMarketSectorsApi.getSnapshot).toHaveBeenCalledTimes(2);
+    expect(screen.queryByText('板块报道暂不可用')).not.toBeInTheDocument();
+  });
 });

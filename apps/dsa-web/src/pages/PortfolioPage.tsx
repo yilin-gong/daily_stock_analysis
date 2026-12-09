@@ -715,19 +715,19 @@ const PortfolioRiskFlagCard: React.FC<{
   flag: PortfolioRiskFlag;
   text: RiskDashboardText;
 }> = ({ flag, text }) => (
-  <div className="rounded-xl border border-border/70 bg-surface/55 px-3 py-2.5">
-    <div className="flex min-w-0 items-center justify-between gap-2">
+  <div className="flex h-full flex-col rounded-xl border border-border/80 bg-card px-3.5 py-3 shadow-xs">
+    <div className="flex min-w-0 flex-wrap items-start justify-between gap-1.5">
       <div className="flex min-w-0 items-center gap-2">
-        <StatusDot tone={flag.tone} className="h-2 w-2" />
-        <span className="truncate text-sm font-semibold text-foreground">{flag.label}</span>
+        <StatusDot tone={flag.tone} className="h-2 w-2 shrink-0" />
+        <span className="text-sm font-semibold leading-snug text-foreground">{flag.label}</span>
       </div>
-      <Badge variant={riskFlagBadgeVariant(flag.tone)}>
+      <Badge variant={riskFlagBadgeVariant(flag.tone)} className="shrink-0">
         {flag.tone === 'neutral' ? text.unavailable : flag.partiallyAvailable ? text.partialAvailable : flag.partiallyEvaluated ? text.partialAssessment : flag.estimated ? text.estimated : flag.tone === 'success' ? text.stable : text.active}
       </Badge>
     </div>
-    <div className="mt-2 text-lg font-semibold text-foreground">{flag.value}</div>
-    <div className="mt-1 break-words text-xs text-secondary">{flag.detail}</div>
-    {flag.metricScope ? <div className="mt-1 text-xs text-secondary">{flag.metricScope}</div> : null}
+    <div className="mt-auto pt-2.5 text-lg font-semibold tabular-nums text-foreground">{flag.value}</div>
+    <div className="mt-1 break-words text-xs leading-5 text-secondary">{flag.detail}</div>
+    {flag.metricScope ? <div className="mt-1 text-xs text-muted-text">{flag.metricScope}</div> : null}
   </div>
 );
 
@@ -1739,17 +1739,17 @@ const PortfolioPage: React.FC = () => {
     : null;
 
   return (
-    <div className="portfolio-page min-h-screen space-y-4 p-4 md:p-6">
+    <div className="portfolio-page mx-auto min-h-screen max-w-[1440px] space-y-5 p-4 md:p-6">
       <section className="space-y-3">
-        <div className="space-y-2">
-          <h1 className="text-xl md:text-2xl font-semibold text-foreground">{text.title}</h1>
-          <p className="text-xs md:text-sm text-secondary">
+        <div className="space-y-1.5">
+          <h1 className="text-xl font-semibold tracking-tight text-foreground md:text-2xl">{text.title}</h1>
+          <p className="text-xs leading-5 text-secondary md:text-sm">
             {text.description}
           </p>
         </div>
         {hasAccounts ? (
-          <div className="rounded-xl border border-white/10 bg-white/[0.02] p-3">
-            <div className="grid grid-cols-1 xl:grid-cols-[minmax(0,1fr)_220px_280px] gap-2 items-end">
+          <div className="rounded-2xl border border-border bg-card p-3.5 shadow-soft-card">
+            <div className="grid grid-cols-1 items-end gap-2.5 xl:grid-cols-[minmax(0,1fr)_220px_280px]">
               <div>
                 <label htmlFor="portfolio-account" className="mb-1 block text-xs text-secondary">{text.accountView}</label>
                 <select id="portfolio-account"
@@ -1779,7 +1779,7 @@ const PortfolioPage: React.FC = () => {
               <div className="flex flex-wrap gap-2">
                 <button
                   type="button"
-                  className="btn-secondary text-sm flex-1"
+                  className="btn-secondary flex-1 text-sm"
                   onClick={() => {
                     setShowCreateAccount((prev) => !prev);
                     setAccountCreateError(null);
@@ -1792,7 +1792,7 @@ const PortfolioPage: React.FC = () => {
                   type="button"
                   onClick={() => void handleRefresh()}
                   disabled={isLoading || fxRefreshing}
-                  className="btn-secondary text-sm flex-1"
+                  className="btn-secondary flex-1 text-sm"
                 >
                   {isLoading ? text.refreshing : text.refreshData}
                 </button>
@@ -1800,7 +1800,7 @@ const PortfolioPage: React.FC = () => {
                   type="button"
                   onClick={openAccountDeleteDialog}
                   disabled={!canDeleteSelectedAccount}
-                  className="btn-secondary text-sm flex-1 border-red-400/40 text-red-100 hover:bg-red-500/15 disabled:border-white/10 disabled:text-secondary"
+                  className="btn-secondary flex-1 border-danger/40 text-sm text-danger hover:border-danger/60 hover:bg-danger/10 hover:text-danger disabled:border-border disabled:text-secondary"
                 >
                   {accountDeleteLoading ? text.deletingAccount : text.deleteAccount}
                 </button>
@@ -2074,13 +2074,13 @@ const PortfolioPage: React.FC = () => {
           ) : (
             <div className="overflow-x-auto rounded-lg focus-visible:outline-2 focus-visible:outline-cyan" tabIndex={0} role="region" aria-label={text.positionsTitle}>
               <table id="portfolio-positions-table" className={`w-full text-sm ${showPositionDetails ? 'min-w-[860px]' : 'md:min-w-[860px]'}`}>
-                <thead className="text-xs text-secondary border-b border-white/10">
+                <thead className="border-b border-border text-xs text-secondary">
                   <tr>
                     <th scope="col" className={`text-left py-2 pr-2 ${financialColumn}`}>{text.account}</th>
                     <th className="text-left py-2 pr-2">{text.code}</th>
                     <th scope="col" className={`text-right py-2 pr-2 ${financialColumn}`}>{text.quantity}</th>
                     <th scope="col" className={`text-right py-2 pr-2 ${financialColumn}`}>{text.avgCost}</th>
-                    <th className="text-right py-2 pr-2">{text.lastPrice}</th>
+                    <th scope="col" className="text-right py-2 pr-2">{text.lastPrice}</th>
                     <th scope="col" className={`text-right py-2 pr-2 ${financialColumn}`}>{text.marketValue}</th>
                     <th scope="col" className={`text-right py-2 pr-3 ${financialColumn}`}>{text.unrealizedPnl}</th>
                     <th scope="col" className={`text-right py-2 pr-3 ${financialColumn}`}>{text.returnPct}</th>
@@ -2103,7 +2103,7 @@ const PortfolioPage: React.FC = () => {
                     const sourceReportId = item?.sourceType === 'analysis' || item?.sourceType === 'agent'
                       ? item.sourceReportId ?? undefined : undefined;
                     return (
-                    <tr key={rowKey} className="border-b border-white/5">
+                    <tr key={rowKey} className="border-b border-border/60 transition-colors hover:bg-hover/40">
                       <td className={`py-2 pr-2 text-secondary ${financialColumn}`}>{row.accountName}</td>
                       <th scope="row" className="py-2 pr-2 text-left font-mono font-normal text-foreground">
                         {row.symbol}
@@ -2536,14 +2536,14 @@ const PortfolioPage: React.FC = () => {
               {writeBlocked ? '删除修正仅在单账户视图可用。请先选择具体账户后再删除错误流水。' : '如有错误流水，可直接删除后重新录入。'}
             </div>
             <div tabIndex={0} role="region" aria-label={language === 'en' ? 'Event records' : '事件记录'} aria-busy={eventLoading}
-              className="max-h-64 overflow-auto rounded-lg border border-white/10 p-2 focus-visible:outline-2 focus-visible:outline-cyan">
+              className="max-h-64 overflow-auto rounded-xl border border-border p-2.5 focus-visible:outline-2 focus-visible:outline-primary">
               {eventLoading ? <p role="status" className="p-2 text-sm text-secondary">{text.refreshing}</p> : null}
               {activeEventView?.status === 'error' ? (
                 <ApiErrorAlert error={activeEventView.error} actionLabel={t('common.retry')} onAction={() => void loadEvents()} />
               ) : null}
               {eventReady && eventType === 'trade' && tradeEvents.map((item) => (
-                <div key={`t-${item.id}`} className="flex items-start justify-between gap-3 border-b border-white/5 py-2 text-xs text-secondary">
-                  <div className="min-w-0">
+                <div key={`t-${item.id}`} className="flex items-start justify-between gap-3 border-b border-border/60 py-2 text-xs text-secondary last:border-b-0">
+                  <div className="min-w-0 tabular-nums">
                     {item.tradeDate} {formatSideLabel(item.side)} {item.symbol} 数量={item.quantity} 价格={item.price}
                   </div>
                   {item.accountId === writableAccountId ? (
@@ -2563,8 +2563,8 @@ const PortfolioPage: React.FC = () => {
                 </div>
               ))}
               {eventReady && eventType === 'cash' && cashEvents.map((item) => (
-                <div key={`c-${item.id}`} className="flex items-start justify-between gap-3 border-b border-white/5 py-2 text-xs text-secondary">
-                  <div className="min-w-0">
+                <div key={`c-${item.id}`} className="flex items-start justify-between gap-3 border-b border-border/60 py-2 text-xs text-secondary last:border-b-0">
+                  <div className="min-w-0 tabular-nums">
                     {item.eventDate} {formatCashDirectionLabel(item.direction)} {item.amount} {item.currency}
                   </div>
                   {item.accountId === writableAccountId ? (
@@ -2584,7 +2584,7 @@ const PortfolioPage: React.FC = () => {
                 </div>
               ))}
               {eventReady && eventType === 'corporate' && corporateEvents.map((item) => (
-                <div key={`ca-${item.id}`} className="flex items-start justify-between gap-3 border-b border-white/5 py-2 text-xs text-secondary">
+                <div key={`ca-${item.id}`} className="flex items-start justify-between gap-3 border-b border-border/60 py-2 text-xs text-secondary last:border-b-0">
                   <div className="min-w-0">
                     {item.effectiveDate} {formatCorporateActionLabel(item.actionType)} {item.symbol}
                   </div>

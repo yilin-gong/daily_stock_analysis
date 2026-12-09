@@ -1306,12 +1306,12 @@ const SettingsPage: React.FC = () => {
   );
 
   return (
-    <div className="settings-page min-h-full px-4 pb-6 pt-4 md:px-6">
-      <div className="mb-4 rounded-lg border settings-border bg-card/90 px-4 py-4 shadow-soft-card backdrop-blur-sm">
+    <div className="settings-page mx-auto min-h-full max-w-[1440px] px-4 pb-8 pt-5 md:px-6">
+      <div className="mb-5 rounded-2xl border settings-border bg-card px-5 py-4 shadow-soft-card">
         <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
           <div className="min-w-0">
             <h1 className="text-xl font-semibold tracking-tight text-foreground">{t('settings.pageTitle')}</h1>
-            <p className="max-w-3xl text-xs leading-5 text-muted-text sm:text-sm sm:leading-6">
+            <p className="mt-0.5 max-w-3xl text-xs leading-5 text-muted-text sm:text-sm sm:leading-6">
               {t('settings.pageDescription')}
             </p>
           </div>
@@ -1321,7 +1321,7 @@ const SettingsPage: React.FC = () => {
               type="button"
               variant="settings-secondary"
               size="sm"
-              className="px-2.5"
+              className="px-3"
               onClick={resetAllDrafts}
               disabled={!hasUnsavedEdits || isLoading || hasPendingSave}
             >
@@ -1332,7 +1332,7 @@ const SettingsPage: React.FC = () => {
               type="button"
               variant="settings-primary"
               size="sm"
-              className="px-2.5"
+              className="px-3"
               onClick={() => void handleSaveConfig()}
               disabled={!effectiveHasDirty || isSaving || isLoading || isImportingEnv}
               isLoading={isSaving}
@@ -1370,8 +1370,8 @@ const SettingsPage: React.FC = () => {
       {isLoading ? (
         <SettingsLoading />
       ) : (
-        <div className="grid grid-cols-1 gap-4 lg:grid-cols-[260px_minmax(0,1fr)]">
-          <aside className="lg:sticky lg:top-4 lg:self-start">
+        <div className="grid grid-cols-1 gap-5 lg:grid-cols-[260px_minmax(0,1fr)]">
+          <aside className="lg:sticky lg:top-[4.5rem] lg:self-start">
             <SettingsCategoryNav
               categories={categories}
               itemsByCategory={itemsByCategory}

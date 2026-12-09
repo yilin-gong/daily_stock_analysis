@@ -203,6 +203,8 @@ export function HomeUsSectors({ active, headingAs: Heading = 'h2' }: { active: b
           : available.length === 0 ? text.unavailable : null;
   const canRetryMissingPrices = state.status === 'error' || Boolean(stateMessage && snapshot && available.length < SECTOR_COUNT);
   const canRetryPendingNews = newsRetryAvailable && snapshot?.sectors.some(({ newsStatus }) => newsStatus === 'pending');
+  const hasUnavailableNews = available.length > 0 && available.every(({ sector }) => sector.newsStatus === 'unavailable');
+  const canRetryNews = canRetryPendingNews || hasUnavailableNews;
 
   const onRetry = (newsOnly: boolean) => {
     if (!active) return;
@@ -258,10 +260,10 @@ export function HomeUsSectors({ active, headingAs: Heading = 'h2' }: { active: b
           ))}
         </dl>
       )}
-      {(stateMessage || canRetryPendingNews) && (
+      {(stateMessage || canRetryNews) && (
         <div className={styles.status}>
-          <p role="status">{stateMessage ?? text.newsStillPending}</p>
-          {(canRetryMissingPrices || canRetryPendingNews) && (
+          <p role="status">{stateMessage ?? (canRetryPendingNews ? text.newsStillPending : text.newsUnavailable)}</p>
+          {(canRetryMissingPrices || canRetryNews) && (
             <button type="button" aria-label={canRetryMissingPrices ? undefined : text.retryNews} onClick={() => onRetry(!canRetryMissingPrices)}>
               {t('common.retry')}
             </button>

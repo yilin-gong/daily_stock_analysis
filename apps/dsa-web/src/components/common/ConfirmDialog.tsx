@@ -47,7 +47,7 @@ export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({
 
   const dialog = (
     <div
-      className="fixed inset-0 z-[150] flex items-center justify-center bg-black/60 backdrop-blur-sm transition-all"
+      className="fixed inset-0 z-[150] flex items-center justify-center bg-[var(--page-drawer-overlay-bg)] backdrop-blur-xs transition-all"
       onClick={handleCancel}
     >
       <div
@@ -57,20 +57,20 @@ export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({
         aria-labelledby={titleId}
         aria-describedby={messageId}
         tabIndex={-1}
-        className="mx-4 w-full max-w-sm rounded-xl border border-border/70 bg-elevated p-6 shadow-2xl motion-safe:animate-in motion-safe:fade-in motion-safe:zoom-in duration-200"
+        className="mx-4 w-full max-w-sm rounded-2xl border border-border bg-card p-6 shadow-soft-card-strong motion-safe:animate-in motion-safe:fade-in motion-safe:zoom-in duration-200"
         onClick={(e) => e.stopPropagation()}
       >
-        <h2 id={titleId} className="mb-2 text-lg font-medium text-foreground">{title}</h2>
-        <p id={messageId} className="text-sm text-secondary-text mb-6 leading-relaxed">
+        <h2 id={titleId} className="mb-2 text-base font-semibold tracking-tight text-foreground">{title}</h2>
+        <p id={messageId} className="mb-6 text-sm leading-relaxed text-secondary-text">
           {message}
         </p>
-        <div className="flex justify-end gap-3">
+        <div className="flex justify-end gap-2.5">
           <button
             ref={cancelRef}
             type="button"
             onClick={onCancel}
             disabled={cancelDisabled}
-            className="min-h-11 rounded-lg border border-border/70 px-4 py-2 text-sm font-medium text-secondary-text transition-colors hover:bg-hover hover:text-foreground disabled:cursor-not-allowed disabled:opacity-60"
+            className="min-h-10 cursor-pointer rounded-xl border border-border bg-card px-4 py-2 text-sm font-medium text-secondary-text transition-colors hover:bg-hover hover:text-foreground disabled:cursor-not-allowed disabled:opacity-55"
           >
             {cancelText ?? t('common.cancel')}
           </button>
@@ -78,11 +78,11 @@ export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({
             type="button"
             onClick={onConfirm}
             disabled={confirmDisabled}
-            className={`min-h-11 rounded-lg px-4 py-2 text-sm font-medium text-foreground transition-colors ${
+            className={`min-h-10 cursor-pointer rounded-xl px-4 py-2 text-sm font-medium transition-colors ${
               isDanger
-                ? 'bg-red-500/80 hover:bg-red-500 shadow-lg shadow-red-500/20'
-                : 'bg-cyan/80 hover:bg-cyan shadow-lg shadow-cyan/20'
-            } disabled:cursor-not-allowed disabled:opacity-60`}
+                ? 'bg-danger text-destructive-foreground hover:brightness-105'
+                : 'bg-primary text-primary-foreground hover:brightness-105'
+            } disabled:cursor-not-allowed disabled:opacity-55`}
           >
             {confirmText ?? t('common.confirm')}
           </button>

@@ -1,8 +1,9 @@
 .panel {
   min-width: 0;
-  border: 1px solid var(--border-subtle);
-  border-radius: .8rem;
+  border: 1px solid hsl(var(--border));
+  border-radius: .875rem;
   background: hsl(var(--card));
+  box-shadow: var(--shadow-soft-card);
   color: hsl(var(--secondary-text));
   --sector-up: #137451;
   --sector-down: #af3840;

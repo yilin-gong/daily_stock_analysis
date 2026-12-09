@@ -1,16 +1,17 @@
 .workspace {
   overflow: clip;
   border: 1px solid hsl(var(--border));
-  border-radius: 12px;
+  border-radius: 0.875rem;
   background: hsl(var(--card));
+  box-shadow: var(--shadow-soft-card);
 }
 
 .toolbar {
   display: grid;
-  gap: 5px;
+  gap: 6px;
   min-width: 0;
-  padding: 10px 12px;
-  border-bottom: 1px solid hsl(var(--border));
+  padding: 12px 14px;
+  border-bottom: 1px solid hsl(var(--border) / 0.85);
 }
 
 .marketSummary {

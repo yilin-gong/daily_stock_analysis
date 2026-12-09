@@ -104,20 +104,20 @@ export default {
         'subtle-active': 'hsl(var(--bg-subtle-raw) / 0.15)',
       },
       backgroundImage: {
-        'gradient-purple-cyan': 'linear-gradient(135deg, hsla(var(--accent), 0.2) 0%, hsla(var(--primary), 0.1) 100%)',
-        'gradient-card-border': 'linear-gradient(180deg, hsla(var(--accent), 0.4) 0%, hsla(var(--accent), 0.1) 50%, hsla(var(--primary), 0.2) 100%)',
-        'gradient-cyan': 'linear-gradient(135deg, hsl(var(--primary)) 0%, hsl(var(--primary) / 0.8) 100%)',
-        'primary-gradient': 'linear-gradient(135deg, #00d4ff 0%, #00a8cc 100%)',
+        'gradient-purple-cyan': 'linear-gradient(135deg, hsl(var(--primary) / 0.14) 0%, hsl(var(--primary) / 0.04) 100%)',
+        'gradient-card-border': 'linear-gradient(180deg, hsl(var(--border) / 0.9) 0%, hsl(var(--border) / 0.45) 100%)',
+        'gradient-cyan': 'linear-gradient(135deg, hsl(var(--primary)) 0%, hsl(var(--primary) / 0.88) 100%)',
+        'primary-gradient': 'var(--gradient-primary)',
       },
       boxShadow: {
         'soft-card': 'var(--shadow-soft-card)',
         'soft-card-strong': 'var(--shadow-soft-card-strong)',
-        'glow-cyan': '0 0 20px rgba(0, 212, 255, 0.4)',
-        'glow-purple': '0 0 20px rgba(168, 85, 247, 0.3)',
-        'glow-success': '0 0 20px rgba(0, 255, 136, 0.3)',
-        'glow-danger': '0 0 20px rgba(255, 68, 102, 0.3)',
-        'cyan/20': '0 12px 28px rgba(0, 212, 255, 0.2)',
-        'cyan/22': '0 18px 34px rgba(0, 212, 255, 0.22)',
+        'glow-cyan': '0 0 0 1px hsl(var(--primary) / 0.24), 0 6px 18px hsl(var(--primary) / 0.14)',
+        'glow-purple': '0 0 0 1px hsl(var(--color-purple) / 0.22), 0 6px 16px hsl(var(--color-purple) / 0.12)',
+        'glow-success': '0 0 0 1px hsl(var(--success) / 0.24), 0 6px 16px hsl(var(--success) / 0.12)',
+        'glow-danger': '0 0 0 1px hsl(var(--destructive) / 0.24), 0 6px 16px hsl(var(--destructive) / 0.12)',
+        'cyan/20': '0 4px 12px hsl(var(--primary) / 0.14)',
+        'cyan/22': '0 8px 20px hsl(var(--primary) / 0.18)',
       },
       borderRadius: {
         lg: 'var(--radius)',
@@ -126,6 +126,10 @@ export default {
         xl: '12px',
         '2xl': '16px',
         '3xl': '20px',
+      },
+      fontFamily: {
+        sans: ['var(--font-sans)'],
+        mono: ['var(--font-mono)'],
       },
       fontSize: {
         xxs: '10px',
@@ -136,12 +140,12 @@ export default {
         22: '5.5rem',
       },
       animation: {
-        'fade-in': 'fadeIn 0.3s ease-out',
-        'slide-up': 'slideUp 0.4s ease-out',
-        'slide-in-right': 'slideInRight 0.3s ease-out',
-        'pulse-glow': 'pulseGlow 2s ease-in-out infinite',
+        'fade-in': 'fadeIn 0.25s ease-out',
+        'slide-up': 'slideUp 0.32s ease-out',
+        'slide-in-right': 'slideInRight 0.28s ease-out',
+        'pulse-glow': 'pulseGlow 2.4s ease-in-out infinite',
         'spin-slow': 'spin 2s linear infinite',
-        'float-in': 'floatIn 0.45s ease-out',
+        'float-in': 'floatIn 0.36s ease-out',
       },
       keyframes: {
         fadeIn: {
@@ -149,7 +153,7 @@ export default {
           to: { opacity: '1' },
         },
         slideUp: {
-          from: { opacity: '0', transform: 'translateY(10px)' },
+          from: { opacity: '0', transform: 'translateY(8px)' },
           to: { opacity: '1', transform: 'translateY(0)' },
         },
         slideInRight: {
@@ -157,12 +161,12 @@ export default {
           to: { opacity: '1', transform: 'translateX(0)' },
         },
         floatIn: {
-          from: { opacity: '0', transform: 'translateY(16px)' },
+          from: { opacity: '0', transform: 'translateY(12px)' },
           to: { opacity: '1', transform: 'translateY(0)' },
         },
         pulseGlow: {
-          '0%, 100%': { boxShadow: '0 0 20px rgba(0, 212, 255, 0.4)' },
-          '50%': { boxShadow: '0 0 40px rgba(0, 212, 255, 0.6)' },
+          '0%, 100%': { boxShadow: '0 0 0 2px hsl(var(--primary) / 0.16)' },
+          '50%': { boxShadow: '0 0 0 5px hsl(var(--primary) / 0.26)' },
         },
       },
     },

@@ -1,4 +1,4 @@
-.module { min-width: 0; border: 1px solid var(--border-subtle); border-radius: .78rem; background: hsl(var(--card)); }
+.module { min-width: 0; border: 1px solid hsl(var(--border)); border-radius: .875rem; background: hsl(var(--card)); box-shadow: var(--shadow-soft-card); }
 .module[data-focus-card] { border-block-start: 2px solid var(--research-accent); }
 .module[data-focus-card] .header h2 { font-size: 1rem; }
 .module[data-focus-card] .section { padding-block: .75rem; }
@@ -43,9 +43,10 @@
   container: home-key-dates / inline-size;
   min-width: 0;
   padding: .75rem .85rem;
-  border: 1px solid var(--border-subtle);
-  border-radius: .78rem;
+  border: 1px solid hsl(var(--border));
+  border-radius: .875rem;
   background: hsl(var(--card));
+  box-shadow: var(--shadow-soft-card);
 }
 .keyDateLists { display: grid; grid-template-columns: minmax(0, 1fr); gap: .65rem; margin-top: .45rem; }
 .keyDateRange { min-width: 0; }

@@ -1,6 +1,6 @@
 import type React from 'react';
 import { useEffect, useRef, useState } from 'react';
-import { Menu, Search } from 'lucide-react';
+import { Menu, PanelLeftClose, PanelLeftOpen, Search } from 'lucide-react';
 import { Outlet, useLocation, useMatch, useNavigate } from 'react-router-dom';
 import { Drawer } from '../common/Drawer';
 import { SidebarNav } from './SidebarNav';
@@ -10,20 +10,58 @@ import { cn } from '../../utils/cn';
 import { ThemeToggle } from '../theme/ThemeToggle';
 import { UiLanguageToggle } from '../i18n/UiLanguageToggle';
 import { useUiLanguage } from '../../contexts/UiLanguageContext';
+import type { UiTextKey } from '../../i18n/uiText';
 
 type ShellProps = {
   children?: React.ReactNode;
 };
 
+const SIDEBAR_STORAGE_KEY = 'dsa.sidebar.collapsed';
+
+const ROUTE_TITLES: Record<string, { title: UiTextKey; description: UiTextKey }> = {
+  '/': { title: 'layout.route.home.title', description: 'layout.route.home.description' },
+  '/chat': { title: 'layout.route.chat.title', description: 'layout.route.chat.description' },
+  '/screening': { title: 'layout.route.screening.title', description: 'layout.route.screening.description' },
+  '/portfolio': { title: 'layout.route.portfolio.title', description: 'layout.route.portfolio.description' },
+  '/decision-signals': { title: 'layout.route.decisionSignals.title', description: 'layout.route.decisionSignals.description' },
+  '/backtest': { title: 'layout.route.backtest.title', description: 'layout.route.backtest.description' },
+  '/alerts': { title: 'layout.route.alerts.title', description: 'layout.route.alerts.description' },
+  '/data': { title: 'layout.route.dataCenter.title', description: 'layout.route.dataCenter.description' },
+  '/usage': { title: 'layout.route.usage.title', description: 'layout.route.usage.description' },
+  '/settings': { title: 'layout.route.settings.title', description: 'layout.route.settings.description' },
+};
+
+function readInitialCollapsed(): boolean {
+  try {
+    return typeof window !== 'undefined' && window.localStorage.getItem(SIDEBAR_STORAGE_KEY) === 'true';
+  } catch {
+    return false;
+  }
+}
+
 export const Shell: React.FC<ShellProps> = ({ children }) => {
   const [mobileOpen, setMobileOpen] = useState(false);
   const [lookupOpen, setLookupOpen] = useState(false);
+  const [collapsed, setCollapsed] = useState<boolean>(readInitialCollapsed);
   const mainContent = useRef<HTMLElement>(null);
-  const collapsed = false;
   const { t } = useUiLanguage();
   const onHomePage = Boolean(useMatch('/'));
   const location = useLocation();
   const navigate = useNavigate();
+  const normalizedPath = location.pathname !== '/' ? location.pathname.replace(/\/+$/, '') : '/';
+  const currentRoute = ROUTE_TITLES[normalizedPath];
+
+  function toggleCollapsed() {
+    setCollapsed((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage.setItem(SIDEBAR_STORAGE_KEY, String(next));
+      } catch {
+        // Ignore storage errors in restricted contexts.
+      }
+      return next;
+    });
+  }
 
   useEffect(() => {
     function openLookup(event: KeyboardEvent) {
@@ -68,59 +106,111 @@ export const Shell: React.FC<ShellProps> = ({ children }) => {
   }, [mobileOpen]);
 
   return (
-    <div className="min-h-screen bg-background text-foreground">
-      <a href="#main-content"
-        onClick={(event) => { event.preventDefault(); mainContent.current?.focus(); }}
-        className="sr-only focus:not-sr-only focus:fixed focus:left-3 focus:top-3 focus:z-[100] focus:rounded-lg focus:bg-card focus:px-4 focus:py-3 focus:text-foreground focus:outline-2 focus:outline-primary">
+    <div className="flex min-h-screen bg-background text-foreground">
+      <a
+        href="#main-content"
+        onClick={(event) => {
+          event.preventDefault();
+          mainContent.current?.focus();
+        }}
+        className="sr-only focus:not-sr-only focus:fixed focus:left-3 focus:top-3 focus:z-[100] focus:rounded-lg focus:border focus:border-border focus:bg-card focus:px-4 focus:py-2.5 focus:text-sm focus:font-medium focus:text-foreground focus:shadow-soft-card focus:outline-2 focus:outline-primary"
+      >
         {t('layout.skipToContent')}
       </a>
-      <div className={cn(
-        'fixed inset-x-0 z-40 flex items-start justify-between px-3',
-        onHomePage ? 'top-0 bg-background py-3 lg:pointer-events-none lg:top-3 lg:bg-transparent lg:py-0' : 'pointer-events-none top-3',
-      )}>
-        <button
-          type="button"
-          onClick={(event) => {
-            event.currentTarget.focus();
-            setMobileOpen(true);
-          }}
-          className="pointer-events-auto inline-flex h-11 w-11 items-center justify-center rounded-xl border border-border/70 bg-card/85 text-secondary-text shadow-soft-card backdrop-blur-md transition-colors hover:bg-hover hover:text-foreground lg:hidden"
-          aria-label={t('layout.openNav')}
-          aria-haspopup="dialog"
-          aria-expanded={mobileOpen}
-        >
-          <Menu className="h-5 w-5" aria-hidden="true" />
-        </button>
-        <div className="pointer-events-auto ml-auto flex items-center gap-2">
-          <button type="button" onClick={(event) => { event.currentTarget.focus(); setLookupOpen(true); }}
-            className="inline-flex h-11 shrink-0 items-center justify-center gap-2 rounded-xl border border-border/70 bg-card/85 px-3 text-secondary-text shadow-soft-card backdrop-blur-md transition-colors hover:bg-hover hover:text-foreground focus-visible:outline-2 focus-visible:outline-primary"
-            aria-label={t('stockLookup.title')} aria-keyshortcuts="Control+K Meta+K" aria-haspopup="dialog" aria-expanded={lookupOpen}>
-            <Search className="size-4" aria-hidden="true" />
-            <span className="hidden text-sm lg:inline">{t('stockLookup.title')}</span>
-            <kbd aria-hidden="true" className="hidden rounded bg-hover px-1.5 py-0.5 text-xs xl:inline">{/Mac|iPad|iPhone/.test(navigator.platform) ? '⌘ K' : 'Ctrl K'}</kbd>
-          </button>
-          <DesktopUpdateIndicator />
-          <div className="flex items-center gap-2 lg:hidden">
-            <UiLanguageToggle />
-            <ThemeToggle />
+
+      <aside
+        className={cn(
+          'sticky top-0 z-40 hidden h-screen shrink-0 flex-col overflow-visible border-r border-[var(--shell-sidebar-border)] bg-card transition-[width] duration-200 lg:flex',
+          collapsed ? 'w-[68px] px-2 py-3' : 'w-[216px] px-3 py-3.5',
+        )}
+        aria-label={t('layout.desktopSidebar')}
+      >
+        <SidebarNav collapsed={collapsed} variant="rail" onNavigate={() => setMobileOpen(false)} />
+      </aside>
+
+      <div className="flex min-h-screen min-w-0 flex-1 flex-col">
+        <header className="sticky top-0 z-30 h-14 shrink-0 border-b border-border/80 bg-background/90 backdrop-blur-md">
+          <div className="mx-auto flex h-full w-full max-w-[1520px] items-center justify-between gap-3 px-3 sm:px-5 lg:px-6">
+            <div className="flex min-w-0 items-center gap-2.5">
+              <button
+                type="button"
+                onClick={(event) => {
+                  event.currentTarget.focus();
+                  setMobileOpen(true);
+                }}
+                className="inline-flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-lg border border-border bg-card text-secondary-text transition-colors hover:bg-hover hover:text-foreground focus-visible:outline-2 focus-visible:outline-primary lg:hidden"
+                aria-label={t('layout.openNav')}
+                aria-haspopup="dialog"
+                aria-expanded={mobileOpen}
+              >
+                <Menu className="h-4.5 w-4.5" aria-hidden="true" />
+              </button>
+
+              <button
+                type="button"
+                onClick={toggleCollapsed}
+                className="hidden h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-lg border border-border/80 bg-card text-secondary-text transition-colors hover:bg-hover hover:text-foreground focus-visible:outline-2 focus-visible:outline-primary lg:inline-flex"
+                aria-label={collapsed ? t('layout.expandSidebar') : t('layout.collapseSidebar')}
+                aria-pressed={collapsed}
+              >
+                {collapsed ? (
+                  <PanelLeftOpen className="h-4 w-4" aria-hidden="true" />
+                ) : (
+                  <PanelLeftClose className="h-4 w-4" aria-hidden="true" />
+                )}
+              </button>
+
+              {currentRoute ? (
+                <div className="hidden min-w-0 items-baseline gap-2.5 sm:flex">
+                  <span className="truncate text-sm font-semibold tracking-tight text-foreground">
+                    {t(currentRoute.title)}
+                  </span>
+                  <span className="hidden truncate text-xs text-muted-text xl:inline">
+                    {t(currentRoute.description)}
+                  </span>
+                </div>
+              ) : null}
+            </div>
+
+            <div className="flex shrink-0 items-center gap-2">
+              <button
+                type="button"
+                onClick={(event) => {
+                  event.currentTarget.focus();
+                  setLookupOpen(true);
+                }}
+                className="inline-flex h-9 shrink-0 cursor-pointer items-center justify-between gap-2.5 rounded-lg border border-border bg-card px-3 text-sm text-secondary-text shadow-xs transition-colors hover:border-primary/40 hover:bg-hover hover:text-foreground focus-visible:outline-2 focus-visible:outline-primary sm:min-w-[208px]"
+                aria-label={t('stockLookup.title')}
+                aria-keyshortcuts="Control+K Meta+K"
+                aria-haspopup="dialog"
+                aria-expanded={lookupOpen}
+              >
+                <span className="flex items-center gap-2">
+                  <Search className="size-3.5 text-muted-text" aria-hidden="true" />
+                  <span className="hidden text-xs font-medium sm:inline">{t('stockLookup.title')}</span>
+                </span>
+                <kbd
+                  aria-hidden="true"
+                  className="hidden rounded border border-border/80 bg-muted px-1.5 py-0.5 font-mono text-[11px] leading-none text-muted-text md:inline"
+                >
+                  {/Mac|iPad|iPhone/.test(navigator.platform) ? '⌘K' : 'Ctrl K'}
+                </kbd>
+              </button>
+              <DesktopUpdateIndicator />
+              <div className="flex items-center gap-1.5 lg:hidden">
+                <UiLanguageToggle />
+                <ThemeToggle />
+              </div>
+            </div>
           </div>
-        </div>
-      </div>
+        </header>
 
-      <div className="mx-auto flex min-h-screen w-full max-w-[1680px] px-3 py-3 sm:px-4 sm:py-4 lg:px-5">
-        <aside
-          className={cn(
-            'sticky top-3 z-40 hidden shrink-0 flex-col overflow-visible rounded-[1.5rem] border border-[var(--shell-sidebar-border)] bg-card/72 p-2.5 shadow-soft-card backdrop-blur-sm transition-[width] duration-200 lg:flex',
-            'max-h-[calc(100vh-1.5rem)] self-start sm:top-4 sm:max-h-[calc(100vh-2rem)]',
-            collapsed ? 'w-[64px]' : 'w-[136px]'
-          )}
-          aria-label={t('layout.desktopSidebar')}
+        <main
+          ref={mainContent}
+          id="main-content"
+          tabIndex={-1}
+          className="min-h-0 min-w-0 flex-1 focus:outline-none touch-pan-y"
         >
-          <SidebarNav collapsed={collapsed} variant="rail" onNavigate={() => setMobileOpen(false)} />
-        </aside>
-
-        <main ref={mainContent} id="main-content" tabIndex={-1}
-          className="min-h-0 min-w-0 flex-1 scroll-mt-16 pt-14 focus:outline-none lg:scroll-mt-0 lg:pl-3 lg:pt-0 touch-pan-y">
           {children ?? <Outlet />}
         </main>
       </div>

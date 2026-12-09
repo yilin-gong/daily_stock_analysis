@@ -13,21 +13,15 @@ const NotFoundPage: React.FC = () => {
   }, [t]);
 
   return (
-    <div className="min-h-screen flex flex-col items-center justify-center text-center px-4">
-      {/* 404 */}
-      <div className="relative mb-8">
-        <span 
-          className="text-8xl font-bold text-transparent bg-clip-text"
-          style={{
-            backgroundImage: 'linear-gradient(135deg, #00d4ff 0%, #a855f7 100%)',
-          }}
-        >
+    <div className="flex min-h-[70vh] flex-col items-center justify-center px-4 text-center">
+      <div className="mb-5">
+        <span className="font-mono text-7xl font-semibold tracking-tight tabular-nums text-primary sm:text-8xl">
           404
         </span>
       </div>
 
-      <h1 className="mb-2 text-2xl font-bold text-foreground">{t('notFound.title')}</h1>
-      <p className="mb-8 text-secondary-text">{t('notFound.description')}</p>
+      <h1 className="mb-2 text-2xl font-semibold tracking-tight text-foreground">{t('notFound.title')}</h1>
+      <p className="mb-7 max-w-md text-sm leading-6 text-secondary-text">{t('notFound.description')}</p>
 
       <Link to="/" className="btn-primary flex min-h-11 items-center gap-2">
         <Home className="size-4" aria-hidden="true" />

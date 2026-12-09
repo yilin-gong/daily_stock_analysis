@@ -17,11 +17,11 @@ interface StatCardProps {
 }
 
 const toneStyles = {
-  default: 'border-subtle',
-  primary: 'border-cyan/18',
-  success: 'border-success/18',
-  warning: 'border-warning/18',
-  danger: 'border-danger/18',
+  default: 'border-border',
+  primary: 'border-primary/30',
+  success: 'border-success/30',
+  warning: 'border-warning/30',
+  danger: 'border-danger/30',
 };
 
 export const StatCard: React.FC<StatCardProps> = ({
@@ -33,14 +33,14 @@ export const StatCard: React.FC<StatCardProps> = ({
   className = '',
 }) => {
   return (
-    <div className={cn('rounded-2xl border bg-card/75 p-4 shadow-soft-card', toneStyles[tone], className)}>
+    <div className={cn('rounded-2xl border bg-card p-4 shadow-soft-card', toneStyles[tone], className)}>
       <div className="flex items-start justify-between gap-3">
-        <div>
-          <p className="text-xs uppercase tracking-[0.22em] text-secondary-text">{label}</p>
-          <div className="mt-2 text-2xl font-semibold text-foreground">{value}</div>
-          {hint ? <div className="mt-2 text-sm text-secondary-text">{hint}</div> : null}
+        <div className="min-w-0">
+          <p className="text-[11px] font-semibold uppercase tracking-[0.12em] text-muted-text">{label}</p>
+          <div className="mt-1.5 text-2xl font-semibold tracking-tight tabular-nums text-foreground">{value}</div>
+          {hint ? <div className="mt-1.5 text-xs leading-5 text-secondary-text">{hint}</div> : null}
         </div>
-        {icon ? <div className="text-cyan">{icon}</div> : null}
+        {icon ? <div className="shrink-0 text-primary">{icon}</div> : null}
       </div>
     </div>
   );
