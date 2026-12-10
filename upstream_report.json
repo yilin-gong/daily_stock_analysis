@@ -1,0 +1,36 @@
+{
+  "upstream_repo": "ZhuLinsen/daily_stock_analysis",
+  "upstream_branch": "main",
+  "base_ref": "c170cf1fdf4e187b01f6a11aa92bde2d778de99f",
+  "head_sha": "3bf82d42e494e0a52aeadf400747746a4e947c97",
+  "head_date": "2026-12-09",
+  "total_commits": 1,
+  "skipped_known_count": 0,
+  "has_updates": true,
+  "actionable_count": 1,
+  "new_releases": [],
+  "recommended": [
+    {
+      "sha": "3bf82d42e494e0a52aeadf400747746a4e947c97",
+      "date": "2026-12-09",
+      "title": "fix: 区分资金流取数失败、当前源未启用与标的覆盖限制 (#2800)",
+      "url": "https://github.com/ZhuLinsen/daily_stock_analysis/commit/3bf82d42e494e0a52aeadf400747746a4e947c97",
+      "pr_number": 2800,
+      "tier": "recommended",
+      "reason": "美股/核心链路 Bug 修复或性能优化",
+      "conflict_level": "anchor",
+      "matched_overlay_files": [
+        "data_provider/base.py",
+        "src/analyzer.py"
+      ],
+      "matched_anchor_files": [
+        "src/services/screening_service.py"
+      ],
+      "notes": [
+        "触碰 Dockerfile/patch 锚点文件: src/services/screening_service.py"
+      ]
+    }
+  ],
+  "evaluate": [],
+  "skip": []
+}
