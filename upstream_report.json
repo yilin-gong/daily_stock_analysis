@@ -1,36 +1,103 @@
 {
   "upstream_repo": "ZhuLinsen/daily_stock_analysis",
   "upstream_branch": "main",
-  "base_ref": "c170cf1fdf4e187b01f6a11aa92bde2d778de99f",
-  "head_sha": "3bf82d42e494e0a52aeadf400747746a4e947c97",
-  "head_date": "2026-12-09",
-  "total_commits": 1,
+  "base_ref": "3bf82d42e494e0a52aeadf400747746a4e947c97",
+  "head_sha": "89c1c584c3cf06d37a2715cacfe222268346f418",
+  "head_date": "2026-12-12",
+  "total_commits": 6,
   "skipped_known_count": 0,
   "has_updates": true,
-  "actionable_count": 1,
+  "actionable_count": 2,
   "new_releases": [],
   "recommended": [
     {
-      "sha": "3bf82d42e494e0a52aeadf400747746a4e947c97",
-      "date": "2026-12-09",
-      "title": "fix: 区分资金流取数失败、当前源未启用与标的覆盖限制 (#2800)",
-      "url": "https://github.com/ZhuLinsen/daily_stock_analysis/commit/3bf82d42e494e0a52aeadf400747746a4e947c97",
-      "pr_number": 2800,
+      "sha": "994372b93931124dd5fa6460146f04f9a6519cd2",
+      "date": "2026-12-12",
+      "title": "fix: break conversation timestamp ties by message ID (#2817)",
+      "url": "https://github.com/ZhuLinsen/daily_stock_analysis/commit/994372b93931124dd5fa6460146f04f9a6519cd2",
+      "pr_number": 2817,
       "tier": "recommended",
       "reason": "美股/核心链路 Bug 修复或性能优化",
-      "conflict_level": "anchor",
+      "conflict_level": "overlay",
       "matched_overlay_files": [
-        "data_provider/base.py",
-        "src/analyzer.py"
+        "src/storage.py"
       ],
-      "matched_anchor_files": [
-        "src/services/screening_service.py"
-      ],
+      "matched_anchor_files": [],
       "notes": [
-        "触碰 Dockerfile/patch 锚点文件: src/services/screening_service.py"
+        "触碰 Railway overlay 文件: src/storage.py"
+      ]
+    },
+    {
+      "sha": "af1101465e27a8d61e0be791cf64984ccd300424",
+      "date": "2026-12-12",
+      "title": "fix: reject ETF series with split-like daily jumps (#2691)",
+      "url": "https://github.com/ZhuLinsen/daily_stock_analysis/commit/af1101465e27a8d61e0be791cf64984ccd300424",
+      "pr_number": 2691,
+      "tier": "recommended",
+      "reason": "美股/核心链路 Bug 修复或性能优化",
+      "conflict_level": "overlay",
+      "matched_overlay_files": [
+        "data_provider/base.py"
+      ],
+      "matched_anchor_files": [],
+      "notes": [
+        "触碰 Railway overlay 文件: data_provider/base.py"
       ]
     }
   ],
   "evaluate": [],
-  "skip": []
+  "skip": [
+    {
+      "sha": "89c1c584c3cf06d37a2715cacfe222268346f418",
+      "date": "2026-12-12",
+      "title": "fix: keep email reports legible in dark mode and compact PushPlus cards (#2814)",
+      "url": "https://github.com/ZhuLinsen/daily_stock_analysis/commit/89c1c584c3cf06d37a2715cacfe222268346f418",
+      "pr_number": 2814,
+      "tier": "skip",
+      "reason": "A股/澳股/中文机器人/桌面端专属改动",
+      "conflict_level": "low",
+      "matched_overlay_files": [],
+      "matched_anchor_files": [],
+      "notes": []
+    },
+    {
+      "sha": "a25764531e2b29a903b8bf5409f797a2d9fb0ed5",
+      "date": "2026-12-12",
+      "title": "test: run Docker entrypoint fixtures with the correct shell on Windows (#2818)",
+      "url": "https://github.com/ZhuLinsen/daily_stock_analysis/commit/a25764531e2b29a903b8bf5409f797a2d9fb0ed5",
+      "pr_number": 2818,
+      "tier": "skip",
+      "reason": "文档 / CI / 测试 / 维护性变更",
+      "conflict_level": "low",
+      "matched_overlay_files": [],
+      "matched_anchor_files": [],
+      "notes": []
+    },
+    {
+      "sha": "9f3cb16a5de68e321f00c345858e6bc6ae32c79b",
+      "date": "2026-12-12",
+      "title": "test: pass explicit methods to legacy MCP SDK requests (#2816)",
+      "url": "https://github.com/ZhuLinsen/daily_stock_analysis/commit/9f3cb16a5de68e321f00c345858e6bc6ae32c79b",
+      "pr_number": 2816,
+      "tier": "skip",
+      "reason": "文档 / CI / 测试 / 维护性变更",
+      "conflict_level": "low",
+      "matched_overlay_files": [],
+      "matched_anchor_files": [],
+      "notes": []
+    },
+    {
+      "sha": "97b4f708c03d46a2631260e73b3c73719d8fb779",
+      "date": "2026-12-12",
+      "title": "feat(mcp): support optional batch queries in resolve_stock (#2753)",
+      "url": "https://github.com/ZhuLinsen/daily_stock_analysis/commit/97b4f708c03d46a2631260e73b3c73719d8fb779",
+      "pr_number": 2753,
+      "tier": "skip",
+      "reason": "未命中美股核心路径或 Railway overlay 范围",
+      "conflict_level": "low",
+      "matched_overlay_files": [],
+      "matched_anchor_files": [],
+      "notes": []
+    }
+  ]
 }
