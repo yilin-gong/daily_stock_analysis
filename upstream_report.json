@@ -1,99 +1,168 @@
 {
   "upstream_repo": "ZhuLinsen/daily_stock_analysis",
   "upstream_branch": "main",
-  "base_ref": "3bf82d42e494e0a52aeadf400747746a4e947c97",
-  "head_sha": "89c1c584c3cf06d37a2715cacfe222268346f418",
-  "head_date": "2026-12-12",
-  "total_commits": 6,
+  "base_ref": "89c1c584c3cf06d37a2715cacfe222268346f418",
+  "head_sha": "3b223709098053c66e141f3aff04d565ef6b1986",
+  "head_date": "2026-12-13",
+  "total_commits": 8,
   "skipped_known_count": 0,
   "has_updates": true,
-  "actionable_count": 2,
+  "actionable_count": 6,
   "new_releases": [],
   "recommended": [
     {
-      "sha": "994372b93931124dd5fa6460146f04f9a6519cd2",
-      "date": "2026-12-12",
-      "title": "fix: break conversation timestamp ties by message ID (#2817)",
-      "url": "https://github.com/ZhuLinsen/daily_stock_analysis/commit/994372b93931124dd5fa6460146f04f9a6519cd2",
-      "pr_number": 2817,
+      "sha": "dd09efa9f0d3615eb4ea2cc8278614c14480f19a",
+      "date": "2026-12-13",
+      "title": "fix: preserve zero metrics and reject invalid stock history values (#2806)",
+      "url": "https://github.com/ZhuLinsen/daily_stock_analysis/commit/dd09efa9f0d3615eb4ea2cc8278614c14480f19a",
+      "pr_number": 2806,
       "tier": "recommended",
       "reason": "美股/核心链路 Bug 修复或性能优化",
       "conflict_level": "overlay",
       "matched_overlay_files": [
-        "src/storage.py"
+        "data_provider/alphavantage_fetcher.py",
+        "data_provider/base.py",
+        "data_provider/finnhub_fetcher.py",
+        "data_provider/yfinance_fetcher.py"
       ],
       "matched_anchor_files": [],
       "notes": [
-        "触碰 Railway overlay 文件: src/storage.py"
+        "触碰 Railway overlay 文件: data_provider/alphavantage_fetcher.py, data_provider/base.py, data_provider/finnhub_fetcher.py, data_provider/yfinance_fetcher.py"
       ]
     },
     {
-      "sha": "af1101465e27a8d61e0be791cf64984ccd300424",
-      "date": "2026-12-12",
-      "title": "fix: reject ETF series with split-like daily jumps (#2691)",
-      "url": "https://github.com/ZhuLinsen/daily_stock_analysis/commit/af1101465e27a8d61e0be791cf64984ccd300424",
-      "pr_number": 2691,
+      "sha": "997dd49226248efe8fc2f15fa66e95ef9fa77a58",
+      "date": "2026-12-13",
+      "title": "fix: keep chat actions accessible and show jump to bottom on scroll (#2807)",
+      "url": "https://github.com/ZhuLinsen/daily_stock_analysis/commit/997dd49226248efe8fc2f15fa66e95ef9fa77a58",
+      "pr_number": 2807,
       "tier": "recommended",
       "reason": "美股/核心链路 Bug 修复或性能优化",
-      "conflict_level": "overlay",
-      "matched_overlay_files": [
-        "data_provider/base.py"
-      ],
+      "conflict_level": "low",
+      "matched_overlay_files": [],
       "matched_anchor_files": [],
+      "notes": []
+    },
+    {
+      "sha": "f9d79e53e680857596810230a82411e21b76670a",
+      "date": "2026-12-13",
+      "title": "fix: require verified volume for 20-day breakout signals (#2819)",
+      "url": "https://github.com/ZhuLinsen/daily_stock_analysis/commit/f9d79e53e680857596810230a82411e21b76670a",
+      "pr_number": 2819,
+      "tier": "recommended",
+      "reason": "美股/核心链路 Bug 修复或性能优化",
+      "conflict_level": "anchor",
+      "matched_overlay_files": [],
+      "matched_anchor_files": [
+        "src/core/pipeline.py"
+      ],
       "notes": [
-        "触碰 Railway overlay 文件: data_provider/base.py"
+        "触碰 Dockerfile/patch 锚点文件: src/core/pipeline.py"
+      ]
+    },
+    {
+      "sha": "19c6ae8aa248da13fa05b8831baa16bb62d7d75e",
+      "date": "2026-12-13",
+      "title": "fix: distinguish empty news searches from failures and preserve fallback quote provenance (#2820)",
+      "url": "https://github.com/ZhuLinsen/daily_stock_analysis/commit/19c6ae8aa248da13fa05b8831baa16bb62d7d75e",
+      "pr_number": 2820,
+      "tier": "recommended",
+      "reason": "美股/核心链路 Bug 修复或性能优化",
+      "conflict_level": "anchor",
+      "matched_overlay_files": [
+        "src/agent/news_evidence.py",
+        "src/agent/tools/search_tools.py",
+        "src/search_service.py",
+        "src/services/analysis_context_builder.py"
+      ],
+      "matched_anchor_files": [
+        "src/core/pipeline.py"
+      ],
+      "notes": [
+        "触碰 Dockerfile/patch 锚点文件: src/core/pipeline.py"
       ]
     }
   ],
-  "evaluate": [],
+  "evaluate": [
+    {
+      "sha": "3b223709098053c66e141f3aff04d565ef6b1986",
+      "date": "2026-12-13",
+      "title": "feat: show confirmed candlestick patterns in stock analysis reports (#2832)",
+      "url": "https://github.com/ZhuLinsen/daily_stock_analysis/commit/3b223709098053c66e141f3aff04d565ef6b1986",
+      "pr_number": 2832,
+      "tier": "evaluate",
+      "reason": "通用新功能或重构（需结合本 fork 定制评估是否引入）",
+      "conflict_level": "anchor",
+      "matched_overlay_files": [
+        "api/v1/endpoints/analysis.py",
+        "api/v1/endpoints/history.py",
+        "api/v1/schemas/history.py",
+        "src/agent/tools/data_tools.py",
+        "src/analyzer.py",
+        "src/core/trading_calendar.py",
+        "src/notification.py",
+        "src/report_language.py",
+        "src/services/analysis_service.py",
+        "src/services/report_renderer.py",
+        "src/storage.py",
+        "templates/report_markdown.j2"
+      ],
+      "matched_anchor_files": [
+        "src/core/pipeline.py",
+        "src/services/history_service.py"
+      ],
+      "notes": [
+        "触碰 Dockerfile/patch 锚点文件: src/core/pipeline.py, src/services/history_service.py"
+      ]
+    },
+    {
+      "sha": "5c51b16f77669188150ce4770fb585b9add0e03d",
+      "date": "2026-12-13",
+      "title": "feat: enable US stock screening with sector-aware strategies (#2830)",
+      "url": "https://github.com/ZhuLinsen/daily_stock_analysis/commit/5c51b16f77669188150ce4770fb585b9add0e03d",
+      "pr_number": 2830,
+      "tier": "evaluate",
+      "reason": "通用新功能或重构（需结合本 fork 定制评估是否引入）",
+      "conflict_level": "anchor",
+      "matched_overlay_files": [
+        "THIRD_PARTY_NOTICES.md",
+        "api/v1/endpoints/screening.py",
+        "src/services/screening/filter.py",
+        "src/services/screening/models.py",
+        "src/services/screening/pipeline.py",
+        "src/services/screening/scorer.py",
+        "src/services/screening/strategy.py"
+      ],
+      "matched_anchor_files": [
+        "src/services/screening_service.py"
+      ],
+      "notes": [
+        "触碰 Dockerfile/patch 锚点文件: src/services/screening_service.py"
+      ]
+    }
+  ],
   "skip": [
     {
-      "sha": "89c1c584c3cf06d37a2715cacfe222268346f418",
-      "date": "2026-12-12",
-      "title": "fix: keep email reports legible in dark mode and compact PushPlus cards (#2814)",
-      "url": "https://github.com/ZhuLinsen/daily_stock_analysis/commit/89c1c584c3cf06d37a2715cacfe222268346f418",
-      "pr_number": 2814,
-      "tier": "skip",
-      "reason": "A股/澳股/中文机器人/桌面端专属改动",
-      "conflict_level": "low",
-      "matched_overlay_files": [],
-      "matched_anchor_files": [],
-      "notes": []
-    },
-    {
-      "sha": "a25764531e2b29a903b8bf5409f797a2d9fb0ed5",
-      "date": "2026-12-12",
-      "title": "test: run Docker entrypoint fixtures with the correct shell on Windows (#2818)",
-      "url": "https://github.com/ZhuLinsen/daily_stock_analysis/commit/a25764531e2b29a903b8bf5409f797a2d9fb0ed5",
-      "pr_number": 2818,
-      "tier": "skip",
-      "reason": "文档 / CI / 测试 / 维护性变更",
-      "conflict_level": "low",
-      "matched_overlay_files": [],
-      "matched_anchor_files": [],
-      "notes": []
-    },
-    {
-      "sha": "9f3cb16a5de68e321f00c345858e6bc6ae32c79b",
-      "date": "2026-12-12",
-      "title": "test: pass explicit methods to legacy MCP SDK requests (#2816)",
-      "url": "https://github.com/ZhuLinsen/daily_stock_analysis/commit/9f3cb16a5de68e321f00c345858e6bc6ae32c79b",
-      "pr_number": 2816,
-      "tier": "skip",
-      "reason": "文档 / CI / 测试 / 维护性变更",
-      "conflict_level": "low",
-      "matched_overlay_files": [],
-      "matched_anchor_files": [],
-      "notes": []
-    },
-    {
-      "sha": "97b4f708c03d46a2631260e73b3c73719d8fb779",
-      "date": "2026-12-12",
-      "title": "feat(mcp): support optional batch queries in resolve_stock (#2753)",
-      "url": "https://github.com/ZhuLinsen/daily_stock_analysis/commit/97b4f708c03d46a2631260e73b3c73719d8fb779",
-      "pr_number": 2753,
+      "sha": "8f68f043c49f2505ece0441802124afe276c35b5",
+      "date": "2026-12-13",
+      "title": "fix: retain complete ETF jump dates and moves in warnings (#2815)",
+      "url": "https://github.com/ZhuLinsen/daily_stock_analysis/commit/8f68f043c49f2505ece0441802124afe276c35b5",
+      "pr_number": 2815,
       "tier": "skip",
       "reason": "未命中美股核心路径或 Railway overlay 范围",
+      "conflict_level": "low",
+      "matched_overlay_files": [],
+      "matched_anchor_files": [],
+      "notes": []
+    },
+    {
+      "sha": "ca0962d8d6834221a09415e27f197e285d3bb4a1",
+      "date": "2026-12-13",
+      "title": "docs: remove TickPlus promotion from README homepages (#2836)",
+      "url": "https://github.com/ZhuLinsen/daily_stock_analysis/commit/ca0962d8d6834221a09415e27f197e285d3bb4a1",
+      "pr_number": 2836,
+      "tier": "skip",
+      "reason": "文档 / CI / 测试 / 维护性变更",
       "conflict_level": "low",
       "matched_overlay_files": [],
       "matched_anchor_files": [],
