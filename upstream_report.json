@@ -1,101 +1,63 @@
 {
   "upstream_repo": "ZhuLinsen/daily_stock_analysis",
   "upstream_branch": "main",
-  "base_ref": "3b223709098053c66e141f3aff04d565ef6b1986",
-  "head_sha": "c3baa0690c4043e7ce240bda608554fa1d10d58c",
-  "head_date": "2026-12-13",
-  "total_commits": 4,
+  "base_ref": "c3baa0690c4043e7ce240bda608554fa1d10d58c",
+  "head_sha": "22b11ea4cb38df184fceb374ee510eb18da0d208",
+  "head_date": "2026-12-16",
+  "total_commits": 3,
   "skipped_known_count": 0,
   "has_updates": true,
-  "actionable_count": 4,
+  "actionable_count": 3,
   "new_releases": [],
   "recommended": [
     {
-      "sha": "600bd8cf04690127784800a3d63c23ba204b3945",
-      "date": "2026-12-13",
-      "title": "fix: keep guardrail scores and actions consistent across reports and signals (#2757)",
-      "url": "https://github.com/ZhuLinsen/daily_stock_analysis/commit/600bd8cf04690127784800a3d63c23ba204b3945",
-      "pr_number": 2757,
+      "sha": "22b11ea4cb38df184fceb374ee510eb18da0d208",
+      "date": "2026-12-16",
+      "title": "fix: request a compact ranking schema for large candidate pools (#2810)",
+      "url": "https://github.com/ZhuLinsen/daily_stock_analysis/commit/22b11ea4cb38df184fceb374ee510eb18da0d208",
+      "pr_number": 2810,
+      "tier": "recommended",
+      "reason": "美股/核心链路 Bug 修复或性能优化",
+      "conflict_level": "low",
+      "matched_overlay_files": [],
+      "matched_anchor_files": [],
+      "notes": []
+    },
+    {
+      "sha": "d76a16478fce3c424e7ff9613370982d1e149f54",
+      "date": "2026-12-16",
+      "title": "fix: apply the 20% price limit to 689xxx STAR Market CDRs (#2841)",
+      "url": "https://github.com/ZhuLinsen/daily_stock_analysis/commit/d76a16478fce3c424e7ff9613370982d1e149f54",
+      "pr_number": 2841,
       "tier": "recommended",
       "reason": "美股/核心链路 Bug 修复或性能优化",
       "conflict_level": "overlay",
       "matched_overlay_files": [
-        "api/v1/endpoints/analysis.py",
-        "api/v1/endpoints/history.py",
-        "src/analyzer.py",
-        "src/schemas/decision_action.py",
-        "src/services/analysis_service.py",
-        "src/services/backtest_service.py",
-        "src/services/decision_signal_extractor.py",
-        "src/services/decision_signal_reassess_service.py",
-        "src/services/decision_signal_service.py"
+        "data_provider/base.py"
       ],
       "matched_anchor_files": [],
       "notes": [
-        "触碰 Railway overlay 文件: api/v1/endpoints/analysis.py, api/v1/endpoints/history.py, src/analyzer.py, src/schemas/decision_action.py"
+        "触碰 Railway overlay 文件: data_provider/base.py"
       ]
     },
     {
-      "sha": "1ab15cb6807b38b139e5cbf43174cdc1c871ac18",
-      "date": "2026-12-13",
-      "title": "fix: avoid infinite volume ratios for non-positive average volume (#2827)",
-      "url": "https://github.com/ZhuLinsen/daily_stock_analysis/commit/1ab15cb6807b38b139e5cbf43174cdc1c871ac18",
-      "pr_number": 2827,
+      "sha": "3f5e00129ead7c5cf58767dace32a21f3848e0e5",
+      "date": "2026-12-16",
+      "title": "fix: route 605xxx and 689xxx A-share codes to Shanghai in yfinance and tushare (#2840)",
+      "url": "https://github.com/ZhuLinsen/daily_stock_analysis/commit/3f5e00129ead7c5cf58767dace32a21f3848e0e5",
+      "pr_number": 2840,
       "tier": "recommended",
       "reason": "美股/核心链路 Bug 修复或性能优化",
       "conflict_level": "overlay",
       "matched_overlay_files": [
-        "data_provider/base.py",
-        "src/agent/tools/data_tools.py",
-        "src/storage.py"
+        "data_provider/yfinance_fetcher.py"
       ],
       "matched_anchor_files": [],
       "notes": [
-        "触碰 Railway overlay 文件: data_provider/base.py, src/agent/tools/data_tools.py, src/storage.py"
-      ]
-    },
-    {
-      "sha": "41e03eb8f6da1deb1cf98f6f3cb9252fe4109ba4",
-      "date": "2026-12-13",
-      "title": "fix: default home history to all reports with optional date filtering (#2821)",
-      "url": "https://github.com/ZhuLinsen/daily_stock_analysis/commit/41e03eb8f6da1deb1cf98f6f3cb9252fe4109ba4",
-      "pr_number": 2821,
-      "tier": "recommended",
-      "reason": "美股/核心链路 Bug 修复或性能优化",
-      "conflict_level": "anchor",
-      "matched_overlay_files": [
-        "api/v1/endpoints/history.py",
-        "api/v1/schemas/history.py",
-        "src/storage.py"
-      ],
-      "matched_anchor_files": [
-        "src/services/history_service.py"
-      ],
-      "notes": [
-        "触碰 Dockerfile/patch 锚点文件: src/services/history_service.py"
+        "触碰 Railway overlay 文件: data_provider/yfinance_fetcher.py"
       ]
     }
   ],
-  "evaluate": [
-    {
-      "sha": "c3baa0690c4043e7ce240bda608554fa1d10d58c",
-      "date": "2026-12-13",
-      "title": "feat: track agent tool data quality and bound retries (#2833)",
-      "url": "https://github.com/ZhuLinsen/daily_stock_analysis/commit/c3baa0690c4043e7ce240bda608554fa1d10d58c",
-      "pr_number": 2833,
-      "tier": "evaluate",
-      "reason": "通用新功能或重构（需结合本 fork 定制评估是否引入）",
-      "conflict_level": "overlay",
-      "matched_overlay_files": [
-        "src/agent/agents/base_agent.py",
-        "src/agent/orchestrator.py",
-        "src/agent/runner.py"
-      ],
-      "matched_anchor_files": [],
-      "notes": [
-        "触碰 Railway overlay 文件: src/agent/agents/base_agent.py, src/agent/orchestrator.py, src/agent/runner.py"
-      ]
-    }
-  ],
+  "evaluate": [],
   "skip": []
 }
