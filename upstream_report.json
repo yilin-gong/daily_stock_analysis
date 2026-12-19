@@ -1,63 +1,111 @@
 {
   "upstream_repo": "ZhuLinsen/daily_stock_analysis",
   "upstream_branch": "main",
-  "base_ref": "c3baa0690c4043e7ce240bda608554fa1d10d58c",
-  "head_sha": "22b11ea4cb38df184fceb374ee510eb18da0d208",
-  "head_date": "2026-12-16",
-  "total_commits": 3,
+  "base_ref": "22b11ea4cb38df184fceb374ee510eb18da0d208",
+  "head_sha": "bc82188b023a8f7080d2b6a9392ddd8aba913bd5",
+  "head_date": "2026-12-19",
+  "total_commits": 6,
   "skipped_known_count": 0,
   "has_updates": true,
   "actionable_count": 3,
   "new_releases": [],
   "recommended": [
     {
-      "sha": "22b11ea4cb38df184fceb374ee510eb18da0d208",
-      "date": "2026-12-16",
-      "title": "fix: request a compact ranking schema for large candidate pools (#2810)",
-      "url": "https://github.com/ZhuLinsen/daily_stock_analysis/commit/22b11ea4cb38df184fceb374ee510eb18da0d208",
-      "pr_number": 2810,
+      "sha": "c12979305b0ad2d98b622e6484cdc7ee86aae93a",
+      "date": "2026-12-18",
+      "title": "fix: pass FINNHUB_API_KEY in daily analysis workflow and redact key from FinnhubFetcher logs (#2843)",
+      "url": "https://github.com/ZhuLinsen/daily_stock_analysis/commit/c12979305b0ad2d98b622e6484cdc7ee86aae93a",
+      "pr_number": 2843,
       "tier": "recommended",
       "reason": "美股/核心链路 Bug 修复或性能优化",
+      "conflict_level": "overlay",
+      "matched_overlay_files": [
+        "data_provider/finnhub_fetcher.py"
+      ],
+      "matched_anchor_files": [],
+      "notes": [
+        "触碰 Railway overlay 文件: data_provider/finnhub_fetcher.py"
+      ]
+    }
+  ],
+  "evaluate": [
+    {
+      "sha": "17f4631ae19c71db76d9e58fea0e66457b6b8abd",
+      "date": "2026-12-18",
+      "title": "feat: add contract-aware commodity futures to cross-asset context (#2831)",
+      "url": "https://github.com/ZhuLinsen/daily_stock_analysis/commit/17f4631ae19c71db76d9e58fea0e66457b6b8abd",
+      "pr_number": 2831,
+      "tier": "evaluate",
+      "reason": "通用新功能或重构（需结合本 fork 定制评估是否引入）",
+      "conflict_level": "anchor",
+      "matched_overlay_files": [
+        "src/services/analysis_service.py",
+        "src/services/task_queue.py"
+      ],
+      "matched_anchor_files": [
+        "src/core/pipeline.py"
+      ],
+      "notes": [
+        "触碰 Dockerfile/patch 锚点文件: src/core/pipeline.py"
+      ]
+    },
+    {
+      "sha": "97ab1e8114507b29a741a446bc5954910f0a0da2",
+      "date": "2026-12-18",
+      "title": "feat(llm): adapt late-2026 models across native transports and presets (#2834)",
+      "url": "https://github.com/ZhuLinsen/daily_stock_analysis/commit/97ab1e8114507b29a741a446bc5954910f0a0da2",
+      "pr_number": 2834,
+      "tier": "evaluate",
+      "reason": "通用新功能或重构（需结合本 fork 定制评估是否引入）",
+      "conflict_level": "overlay",
+      "matched_overlay_files": [
+        "src/agent/llm_adapter.py"
+      ],
+      "matched_anchor_files": [],
+      "notes": [
+        "触碰 Railway overlay 文件: src/agent/llm_adapter.py"
+      ]
+    }
+  ],
+  "skip": [
+    {
+      "sha": "bc82188b023a8f7080d2b6a9392ddd8aba913bd5",
+      "date": "2026-12-19",
+      "title": "fix: report insufficient data when no requested moving average is available (#2849)",
+      "url": "https://github.com/ZhuLinsen/daily_stock_analysis/commit/bc82188b023a8f7080d2b6a9392ddd8aba913bd5",
+      "pr_number": 2849,
+      "tier": "skip",
+      "reason": "未命中美股核心路径或 Railway overlay 范围",
       "conflict_level": "low",
       "matched_overlay_files": [],
       "matched_anchor_files": [],
       "notes": []
     },
     {
-      "sha": "d76a16478fce3c424e7ff9613370982d1e149f54",
-      "date": "2026-12-16",
-      "title": "fix: apply the 20% price limit to 689xxx STAR Market CDRs (#2841)",
-      "url": "https://github.com/ZhuLinsen/daily_stock_analysis/commit/d76a16478fce3c424e7ff9613370982d1e149f54",
-      "pr_number": 2841,
-      "tier": "recommended",
-      "reason": "美股/核心链路 Bug 修复或性能优化",
-      "conflict_level": "overlay",
-      "matched_overlay_files": [
-        "data_provider/base.py"
-      ],
+      "sha": "3858dee56b644a3388375c445639162e8149cb86",
+      "date": "2026-12-19",
+      "title": "fix: ignore zero moving average periods (#2856)",
+      "url": "https://github.com/ZhuLinsen/daily_stock_analysis/commit/3858dee56b644a3388375c445639162e8149cb86",
+      "pr_number": 2856,
+      "tier": "skip",
+      "reason": "未命中美股核心路径或 Railway overlay 范围",
+      "conflict_level": "low",
+      "matched_overlay_files": [],
       "matched_anchor_files": [],
-      "notes": [
-        "触碰 Railway overlay 文件: data_provider/base.py"
-      ]
+      "notes": []
     },
     {
-      "sha": "3f5e00129ead7c5cf58767dace32a21f3848e0e5",
-      "date": "2026-12-16",
-      "title": "fix: route 605xxx and 689xxx A-share codes to Shanghai in yfinance and tushare (#2840)",
-      "url": "https://github.com/ZhuLinsen/daily_stock_analysis/commit/3f5e00129ead7c5cf58767dace32a21f3848e0e5",
-      "pr_number": 2840,
-      "tier": "recommended",
-      "reason": "美股/核心链路 Bug 修复或性能优化",
-      "conflict_level": "overlay",
-      "matched_overlay_files": [
-        "data_provider/yfinance_fetcher.py"
-      ],
+      "sha": "f8e408148bb4e91640ac6bcbc8002e33bacb033c",
+      "date": "2026-12-19",
+      "title": "fix: exclude flat and unclassified closes from down-day volume (#2847)",
+      "url": "https://github.com/ZhuLinsen/daily_stock_analysis/commit/f8e408148bb4e91640ac6bcbc8002e33bacb033c",
+      "pr_number": 2847,
+      "tier": "skip",
+      "reason": "未命中美股核心路径或 Railway overlay 范围",
+      "conflict_level": "low",
+      "matched_overlay_files": [],
       "matched_anchor_files": [],
-      "notes": [
-        "触碰 Railway overlay 文件: data_provider/yfinance_fetcher.py"
-      ]
+      "notes": []
     }
-  ],
-  "evaluate": [],
-  "skip": []
+  ]
 }
