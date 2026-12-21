@@ -1,79 +1,157 @@
 {
   "upstream_repo": "ZhuLinsen/daily_stock_analysis",
   "upstream_branch": "main",
-  "base_ref": "22b11ea4cb38df184fceb374ee510eb18da0d208",
-  "head_sha": "bc82188b023a8f7080d2b6a9392ddd8aba913bd5",
-  "head_date": "2026-12-19",
-  "total_commits": 6,
+  "base_ref": "bc82188b023a8f7080d2b6a9392ddd8aba913bd5",
+  "head_sha": "793ab637ea63d504260c4c7beae4385996dcc7c3",
+  "head_date": "2026-12-20",
+  "total_commits": 13,
   "skipped_known_count": 0,
   "has_updates": true,
-  "actionable_count": 3,
-  "new_releases": [],
+  "actionable_count": 7,
+  "new_releases": [
+    {
+      "tag_name": "v3.37.0",
+      "name": "v3.37.0",
+      "published_at": "2026-12-20",
+      "url": "https://github.com/ZhuLinsen/daily_stock_analysis/releases/tag/v3.37.0"
+    }
+  ],
   "recommended": [
     {
-      "sha": "c12979305b0ad2d98b622e6484cdc7ee86aae93a",
-      "date": "2026-12-18",
-      "title": "fix: pass FINNHUB_API_KEY in daily analysis workflow and redact key from FinnhubFetcher logs (#2843)",
-      "url": "https://github.com/ZhuLinsen/daily_stock_analysis/commit/c12979305b0ad2d98b622e6484cdc7ee86aae93a",
-      "pr_number": 2843,
+      "sha": "435be247a75fc9336f97f292ef82a87268884b43",
+      "date": "2026-12-20",
+      "title": "fix(web): persist selected portfolio account and cost method across navigation (#2838)",
+      "url": "https://github.com/ZhuLinsen/daily_stock_analysis/commit/435be247a75fc9336f97f292ef82a87268884b43",
+      "pr_number": 2838,
       "tier": "recommended",
       "reason": "美股/核心链路 Bug 修复或性能优化",
       "conflict_level": "overlay",
       "matched_overlay_files": [
-        "data_provider/finnhub_fetcher.py"
+        "api/v1/endpoints/portfolio.py",
+        "api/v1/schemas/portfolio.py",
+        "src/repositories/portfolio_repo.py",
+        "src/services/portfolio_service.py",
+        "src/storage.py"
       ],
       "matched_anchor_files": [],
       "notes": [
-        "触碰 Railway overlay 文件: data_provider/finnhub_fetcher.py"
+        "触碰 Railway overlay 文件: api/v1/endpoints/portfolio.py, api/v1/schemas/portfolio.py, src/repositories/portfolio_repo.py, src/services/portfolio_service.py"
       ]
     }
   ],
   "evaluate": [
     {
-      "sha": "17f4631ae19c71db76d9e58fea0e66457b6b8abd",
-      "date": "2026-12-18",
-      "title": "feat: add contract-aware commodity futures to cross-asset context (#2831)",
-      "url": "https://github.com/ZhuLinsen/daily_stock_analysis/commit/17f4631ae19c71db76d9e58fea0e66457b6b8abd",
-      "pr_number": 2831,
-      "tier": "evaluate",
-      "reason": "通用新功能或重构（需结合本 fork 定制评估是否引入）",
-      "conflict_level": "anchor",
-      "matched_overlay_files": [
-        "src/services/analysis_service.py",
-        "src/services/task_queue.py"
-      ],
-      "matched_anchor_files": [
-        "src/core/pipeline.py"
-      ],
-      "notes": [
-        "触碰 Dockerfile/patch 锚点文件: src/core/pipeline.py"
-      ]
-    },
-    {
-      "sha": "97ab1e8114507b29a741a446bc5954910f0a0da2",
-      "date": "2026-12-18",
-      "title": "feat(llm): adapt late-2026 models across native transports and presets (#2834)",
-      "url": "https://github.com/ZhuLinsen/daily_stock_analysis/commit/97ab1e8114507b29a741a446bc5954910f0a0da2",
-      "pr_number": 2834,
+      "sha": "c70cd39b5a5bba2960996da701f71ac6690888c1",
+      "date": "2026-12-20",
+      "title": "feat: A 股收盘情绪快照 LLM 叙述层（opt-in，Refs #1939） (#2743)",
+      "url": "https://github.com/ZhuLinsen/daily_stock_analysis/commit/c70cd39b5a5bba2960996da701f71ac6690888c1",
+      "pr_number": 2743,
       "tier": "evaluate",
       "reason": "通用新功能或重构（需结合本 fork 定制评估是否引入）",
       "conflict_level": "overlay",
       "matched_overlay_files": [
-        "src/agent/llm_adapter.py"
+        "src/config.py",
+        "src/core/config_registry.py",
+        "src/storage.py"
       ],
       "matched_anchor_files": [],
       "notes": [
-        "触碰 Railway overlay 文件: src/agent/llm_adapter.py"
+        "触碰 Railway overlay 文件: src/config.py, src/core/config_registry.py, src/storage.py"
+      ]
+    },
+    {
+      "sha": "1195936029e594b34dcc93beb320da2f8672971c",
+      "date": "2026-12-20",
+      "title": "refactor(config): group HiThink credentials with provider tokens (#2882)",
+      "url": "https://github.com/ZhuLinsen/daily_stock_analysis/commit/1195936029e594b34dcc93beb320da2f8672971c",
+      "pr_number": 2882,
+      "tier": "evaluate",
+      "reason": "通用新功能或重构（需结合本 fork 定制评估是否引入）",
+      "conflict_level": "overlay",
+      "matched_overlay_files": [
+        "src/config.py"
+      ],
+      "matched_anchor_files": [],
+      "notes": [
+        "触碰 Railway overlay 文件: src/config.py"
+      ]
+    },
+    {
+      "sha": "a25c477b425e094b17fc90448a386b1a45b02d8e",
+      "date": "2026-12-20",
+      "title": "chore(web): remove unused @remixicon/react and single-page motion dependency (#2871)",
+      "url": "https://github.com/ZhuLinsen/daily_stock_analysis/commit/a25c477b425e094b17fc90448a386b1a45b02d8e",
+      "pr_number": 2871,
+      "tier": "evaluate",
+      "reason": "通用新功能或重构（需结合本 fork 定制评估是否引入）",
+      "conflict_level": "low",
+      "matched_overlay_files": [],
+      "matched_anchor_files": [],
+      "notes": []
+    },
+    {
+      "sha": "4d45a61dfb5ce21a504afca23e9a2caff5dc63bc",
+      "date": "2026-12-20",
+      "title": "Feat/add optional Tonghuashun daily bars for A-shares (#2804)",
+      "url": "https://github.com/ZhuLinsen/daily_stock_analysis/commit/4d45a61dfb5ce21a504afca23e9a2caff5dc63bc",
+      "pr_number": 2804,
+      "tier": "evaluate",
+      "reason": "通用新功能或重构（需结合本 fork 定制评估是否引入）",
+      "conflict_level": "overlay",
+      "matched_overlay_files": [
+        "data_provider/base.py",
+        "src/config.py",
+        "src/core/config_registry.py",
+        "src/services/data_capability_service.py",
+        "src/storage.py"
+      ],
+      "matched_anchor_files": [],
+      "notes": [
+        "触碰 Railway overlay 文件: data_provider/base.py, src/config.py, src/core/config_registry.py, src/services/data_capability_service.py"
+      ]
+    },
+    {
+      "sha": "1944ff24dcb9371a8ac22c3f4bdf8c50d4be90ba",
+      "date": "2026-12-20",
+      "title": "feat: inject prior analysis memory into stock analysis prompt (#2857)",
+      "url": "https://github.com/ZhuLinsen/daily_stock_analysis/commit/1944ff24dcb9371a8ac22c3f4bdf8c50d4be90ba",
+      "pr_number": 2857,
+      "tier": "evaluate",
+      "reason": "通用新功能或重构（需结合本 fork 定制评估是否引入）",
+      "conflict_level": "anchor",
+      "matched_overlay_files": [
+        "src/analyzer.py",
+        "src/storage.py"
+      ],
+      "matched_anchor_files": [
+        "src/core/pipeline.py",
+        "src/services/history_service.py"
+      ],
+      "notes": [
+        "触碰 Dockerfile/patch 锚点文件: src/core/pipeline.py, src/services/history_service.py"
       ]
     }
   ],
   "skip": [
     {
-      "sha": "bc82188b023a8f7080d2b6a9392ddd8aba913bd5",
-      "date": "2026-12-19",
-      "title": "fix: report insufficient data when no requested moving average is available (#2849)",
-      "url": "https://github.com/ZhuLinsen/daily_stock_analysis/commit/bc82188b023a8f7080d2b6a9392ddd8aba913bd5",
-      "pr_number": 2849,
+      "sha": "793ab637ea63d504260c4c7beae4385996dcc7c3",
+      "date": "2026-12-20",
+      "title": "docs: prepare v3.37.0 release notes (#2885)",
+      "url": "https://github.com/ZhuLinsen/daily_stock_analysis/commit/793ab637ea63d504260c4c7beae4385996dcc7c3",
+      "pr_number": 2885,
+      "tier": "skip",
+      "reason": "文档 / CI / 测试 / 维护性变更",
+      "conflict_level": "low",
+      "matched_overlay_files": [],
+      "matched_anchor_files": [],
+      "notes": []
+    },
+    {
+      "sha": "b03713cf4ab625e236b6dea39e9370bd4c7b0a01",
+      "date": "2026-12-20",
+      "title": "ci: harden stale issue exemptions, add PR auto-labeler, and slim docs/assets (#2861)",
+      "url": "https://github.com/ZhuLinsen/daily_stock_analysis/commit/b03713cf4ab625e236b6dea39e9370bd4c7b0a01",
+      "pr_number": 2861,
       "tier": "skip",
       "reason": "未命中美股核心路径或 Railway overlay 范围",
       "conflict_level": "low",
@@ -82,24 +160,63 @@
       "notes": []
     },
     {
-      "sha": "3858dee56b644a3388375c445639162e8149cb86",
-      "date": "2026-12-19",
-      "title": "fix: ignore zero moving average periods (#2856)",
-      "url": "https://github.com/ZhuLinsen/daily_stock_analysis/commit/3858dee56b644a3388375c445639162e8149cb86",
-      "pr_number": 2856,
+      "sha": "ae0c18533f1c45a8f1ccdc7ad96cc3f9fd82d4ae",
+      "date": "2026-12-20",
+      "title": "fix(feishu): escape summary-only and footer markdown in Card 2.0 (#2870)",
+      "url": "https://github.com/ZhuLinsen/daily_stock_analysis/commit/ae0c18533f1c45a8f1ccdc7ad96cc3f9fd82d4ae",
+      "pr_number": 2870,
       "tier": "skip",
-      "reason": "未命中美股核心路径或 Railway overlay 范围",
+      "reason": "A股/澳股/中文机器人/桌面端专属改动",
       "conflict_level": "low",
       "matched_overlay_files": [],
       "matched_anchor_files": [],
       "notes": []
     },
     {
-      "sha": "f8e408148bb4e91640ac6bcbc8002e33bacb033c",
-      "date": "2026-12-19",
-      "title": "fix: exclude flat and unclassified closes from down-day volume (#2847)",
-      "url": "https://github.com/ZhuLinsen/daily_stock_analysis/commit/f8e408148bb4e91640ac6bcbc8002e33bacb033c",
-      "pr_number": 2847,
+      "sha": "c61c7e51fb88c50071ffbaadfd593d56f0f5d4c7",
+      "date": "2026-12-20",
+      "title": "docs: document a persistent Railway deployment using the published image (#2862)",
+      "url": "https://github.com/ZhuLinsen/daily_stock_analysis/commit/c61c7e51fb88c50071ffbaadfd593d56f0f5d4c7",
+      "pr_number": 2862,
+      "tier": "skip",
+      "reason": "文档 / CI / 测试 / 维护性变更",
+      "conflict_level": "low",
+      "matched_overlay_files": [],
+      "matched_anchor_files": [],
+      "notes": []
+    },
+    {
+      "sha": "2bb7c1d5e26211bc2abbdeeb5b3765f036ad1ac4",
+      "date": "2026-12-20",
+      "title": "test: keep commodity permission checks offline on a cold cache (#2864)",
+      "url": "https://github.com/ZhuLinsen/daily_stock_analysis/commit/2bb7c1d5e26211bc2abbdeeb5b3765f036ad1ac4",
+      "pr_number": 2864,
+      "tier": "skip",
+      "reason": "文档 / CI / 测试 / 维护性变更",
+      "conflict_level": "low",
+      "matched_overlay_files": [],
+      "matched_anchor_files": [],
+      "notes": []
+    },
+    {
+      "sha": "f1df6cb942cd59b81d7b56d47ce1761a2e391717",
+      "date": "2026-12-20",
+      "title": "ci: slim push triggers, narrow desktop packaging filters, refresh test durations, and share setup-backend action (#2868)",
+      "url": "https://github.com/ZhuLinsen/daily_stock_analysis/commit/f1df6cb942cd59b81d7b56d47ce1761a2e391717",
+      "pr_number": 2868,
+      "tier": "skip",
+      "reason": "文档 / CI / 测试 / 维护性变更",
+      "conflict_level": "low",
+      "matched_overlay_files": [],
+      "matched_anchor_files": [],
+      "notes": []
+    },
+    {
+      "sha": "a3bc7492657b6980cb8e1ecd2b8e5d439ef49d7b",
+      "date": "2026-12-20",
+      "title": "feat(mcp): expose built-in strategies as read-only MCP resources (#2877)",
+      "url": "https://github.com/ZhuLinsen/daily_stock_analysis/commit/a3bc7492657b6980cb8e1ecd2b8e5d439ef49d7b",
+      "pr_number": 2877,
       "tier": "skip",
       "reason": "未命中美股核心路径或 Railway overlay 范围",
       "conflict_level": "low",
