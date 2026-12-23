@@ -1,102 +1,91 @@
 {
   "upstream_repo": "ZhuLinsen/daily_stock_analysis",
   "upstream_branch": "main",
-  "base_ref": "793ab637ea63d504260c4c7beae4385996dcc7c3",
-  "head_sha": "374cca796740bf75b098c72f5caf2db373a041c6",
-  "head_date": "2026-12-21",
-  "total_commits": 5,
+  "base_ref": "374cca796740bf75b098c72f5caf2db373a041c6",
+  "head_sha": "d4d95facba18872163b5a1a9162d0fb04cead98a",
+  "head_date": "2026-12-22",
+  "total_commits": 4,
   "skipped_known_count": 0,
   "has_updates": true,
-  "actionable_count": 2,
+  "actionable_count": 4,
   "new_releases": [],
   "recommended": [
     {
-      "sha": "f8d3ca42706680dff115992b8f5b0a02df789bc4",
-      "date": "2026-12-21",
-      "title": "fix: 对齐美股盘中 5 分钟同期量比口径，修复未完成日线误判缩量上涨 (#2858)",
-      "url": "https://github.com/ZhuLinsen/daily_stock_analysis/commit/f8d3ca42706680dff115992b8f5b0a02df789bc4",
-      "pr_number": 2858,
+      "sha": "d4d95facba18872163b5a1a9162d0fb04cead98a",
+      "date": "2026-12-22",
+      "title": "fix(desktop): detect active listeners during port selection and retry port conflicts (#2844)",
+      "url": "https://github.com/ZhuLinsen/daily_stock_analysis/commit/d4d95facba18872163b5a1a9162d0fb04cead98a",
+      "pr_number": 2844,
       "tier": "recommended",
       "reason": "美股/核心链路 Bug 修复或性能优化",
-      "conflict_level": "anchor",
+      "conflict_level": "overlay",
       "matched_overlay_files": [
-        "data_provider/base.py",
-        "data_provider/finnhub_fetcher.py",
-        "data_provider/yfinance_fetcher.py",
-        "src/agent/orchestrator.py",
-        "src/agent/runner.py",
-        "src/agent/tools/data_tools.py",
-        "src/analyzer.py",
-        "src/core/trading_calendar.py",
-        "src/report_language.py",
-        "src/utils/data_processing.py"
+        "main.py"
       ],
-      "matched_anchor_files": [
-        "src/core/pipeline.py",
-        "src/services/history_service.py"
-      ],
+      "matched_anchor_files": [],
       "notes": [
-        "触碰 Dockerfile/patch 锚点文件: src/core/pipeline.py, src/services/history_service.py"
+        "触碰 Railway overlay 文件: main.py"
       ]
     },
     {
-      "sha": "3703817b0c7bb7ab814644612af1bbd8b7b00e14",
-      "date": "2026-12-21",
-      "title": "fix: bind English report follow-ups and scope Chinese negation to each request (#2859)",
-      "url": "https://github.com/ZhuLinsen/daily_stock_analysis/commit/3703817b0c7bb7ab814644612af1bbd8b7b00e14",
-      "pr_number": 2859,
+      "sha": "f6dadb4bc3903f7ef0307d0186d465207940b4cf",
+      "date": "2026-12-22",
+      "title": "fix: keep RSI steady on flat prices and replace the RSI library whose repository returns 404 (#2903)",
+      "url": "https://github.com/ZhuLinsen/daily_stock_analysis/commit/f6dadb4bc3903f7ef0307d0186d465207940b4cf",
+      "pr_number": 2903,
       "tier": "recommended",
       "reason": "美股/核心链路 Bug 修复或性能优化",
-      "conflict_level": "anchor",
-      "matched_overlay_files": [],
-      "matched_anchor_files": [
-        "src/agent/chat_object_decision.py"
+      "conflict_level": "overlay",
+      "matched_overlay_files": [
+        "src/services/alert_indicators.py"
       ],
+      "matched_anchor_files": [],
       "notes": [
-        "触碰 Dockerfile/patch 锚点文件: src/agent/chat_object_decision.py"
+        "触碰 Railway overlay 文件: src/services/alert_indicators.py"
+      ]
+    },
+    {
+      "sha": "98fa02da694cbf3ad93f303c33f5b79837cd7eaf",
+      "date": "2026-12-22",
+      "title": "fix(events): reject bool and non-finite (NaN/Inf) values in _read_quote_float (#2905)",
+      "url": "https://github.com/ZhuLinsen/daily_stock_analysis/commit/98fa02da694cbf3ad93f303c33f5b79837cd7eaf",
+      "pr_number": 2905,
+      "tier": "recommended",
+      "reason": "美股/核心链路 Bug 修复或性能优化",
+      "conflict_level": "overlay",
+      "matched_overlay_files": [
+        "src/agent/events.py"
+      ],
+      "matched_anchor_files": [],
+      "notes": [
+        "触碰 Railway overlay 文件: src/agent/events.py"
       ]
     }
   ],
-  "evaluate": [],
-  "skip": [
+  "evaluate": [
     {
-      "sha": "374cca796740bf75b098c72f5caf2db373a041c6",
-      "date": "2026-12-21",
-      "title": "fix: keep private webhook details out of AstrBot error logs (#2890)",
-      "url": "https://github.com/ZhuLinsen/daily_stock_analysis/commit/374cca796740bf75b098c72f5caf2db373a041c6",
-      "pr_number": 2890,
-      "tier": "skip",
-      "reason": "未命中美股核心路径或 Railway overlay 范围",
-      "conflict_level": "low",
-      "matched_overlay_files": [],
-      "matched_anchor_files": [],
-      "notes": []
-    },
-    {
-      "sha": "0c39b4117c5b1a33b2ba6af1994b681ed3c1caca",
-      "date": "2026-12-21",
-      "title": "fix: support keyed Baostock login and preserve VIP routing (#2889)",
-      "url": "https://github.com/ZhuLinsen/daily_stock_analysis/commit/0c39b4117c5b1a33b2ba6af1994b681ed3c1caca",
-      "pr_number": 2889,
-      "tier": "skip",
-      "reason": "A股/澳股/中文机器人/桌面端专属改动",
-      "conflict_level": "low",
-      "matched_overlay_files": [],
-      "matched_anchor_files": [],
-      "notes": []
-    },
-    {
-      "sha": "07f4cdbce46c01f3e933efff03c37e951761d1ef",
-      "date": "2026-12-21",
-      "title": "feat: improve OpenClaw skill with asynchronous analysis and task recovery (#2888)",
-      "url": "https://github.com/ZhuLinsen/daily_stock_analysis/commit/07f4cdbce46c01f3e933efff03c37e951761d1ef",
-      "pr_number": 2888,
-      "tier": "skip",
-      "reason": "未命中美股核心路径或 Railway overlay 范围",
-      "conflict_level": "low",
-      "matched_overlay_files": [],
-      "matched_anchor_files": [],
-      "notes": []
+      "sha": "5909eb3cf5aa6a080221ef591e9ae18e688f14c3",
+      "date": "2026-12-22",
+      "title": "feat: inject prior analysis memory into agent analysis paths (#2886)",
+      "url": "https://github.com/ZhuLinsen/daily_stock_analysis/commit/5909eb3cf5aa6a080221ef591e9ae18e688f14c3",
+      "pr_number": 2886,
+      "tier": "evaluate",
+      "reason": "通用新功能或重构（需结合本 fork 定制评估是否引入）",
+      "conflict_level": "anchor",
+      "matched_overlay_files": [
+        "src/agent/agents/base_agent.py",
+        "src/agent/executor.py",
+        "src/agent/orchestrator.py",
+        "src/analysis_context_pack_overview.py"
+      ],
+      "matched_anchor_files": [
+        "api/v1/endpoints/agent.py",
+        "src/core/pipeline.py"
+      ],
+      "notes": [
+        "触碰 Dockerfile/patch 锚点文件: api/v1/endpoints/agent.py, src/core/pipeline.py"
+      ]
     }
-  ]
+  ],
+  "skip": []
 }
