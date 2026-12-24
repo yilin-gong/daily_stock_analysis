@@ -1,89 +1,114 @@
 {
   "upstream_repo": "ZhuLinsen/daily_stock_analysis",
   "upstream_branch": "main",
-  "base_ref": "374cca796740bf75b098c72f5caf2db373a041c6",
-  "head_sha": "d4d95facba18872163b5a1a9162d0fb04cead98a",
-  "head_date": "2026-12-22",
-  "total_commits": 4,
+  "base_ref": "d4d95facba18872163b5a1a9162d0fb04cead98a",
+  "head_sha": "16cccf0afc2e406d9e37b6586ad78693b296519b",
+  "head_date": "2026-12-23",
+  "total_commits": 5,
   "skipped_known_count": 0,
   "has_updates": true,
-  "actionable_count": 4,
+  "actionable_count": 5,
   "new_releases": [],
   "recommended": [
     {
-      "sha": "d4d95facba18872163b5a1a9162d0fb04cead98a",
-      "date": "2026-12-22",
-      "title": "fix(desktop): detect active listeners during port selection and retry port conflicts (#2844)",
-      "url": "https://github.com/ZhuLinsen/daily_stock_analysis/commit/d4d95facba18872163b5a1a9162d0fb04cead98a",
-      "pr_number": 2844,
+      "sha": "16cccf0afc2e406d9e37b6586ad78693b296519b",
+      "date": "2026-12-23",
+      "title": "fix(scheduler): initialize file and stdout logging in spawned analysis workers (#2805)",
+      "url": "https://github.com/ZhuLinsen/daily_stock_analysis/commit/16cccf0afc2e406d9e37b6586ad78693b296519b",
+      "pr_number": 2805,
       "tier": "recommended",
       "reason": "美股/核心链路 Bug 修复或性能优化",
-      "conflict_level": "overlay",
+      "conflict_level": "anchor",
       "matched_overlay_files": [
-        "main.py"
+        "src/services/runtime_scheduler.py"
       ],
-      "matched_anchor_files": [],
+      "matched_anchor_files": [
+        "src/core/pipeline.py"
+      ],
       "notes": [
-        "触碰 Railway overlay 文件: main.py"
+        "触碰 Dockerfile/patch 锚点文件: src/core/pipeline.py"
       ]
     },
     {
-      "sha": "f6dadb4bc3903f7ef0307d0186d465207940b4cf",
-      "date": "2026-12-22",
-      "title": "fix: keep RSI steady on flat prices and replace the RSI library whose repository returns 404 (#2903)",
-      "url": "https://github.com/ZhuLinsen/daily_stock_analysis/commit/f6dadb4bc3903f7ef0307d0186d465207940b4cf",
-      "pr_number": 2903,
+      "sha": "76281891256047ac0640252b9de745e735f280f2",
+      "date": "2026-12-23",
+      "title": "fix: 区分筹码来源失败原因并复用同日预取结果 (#2918)",
+      "url": "https://github.com/ZhuLinsen/daily_stock_analysis/commit/76281891256047ac0640252b9de745e735f280f2",
+      "pr_number": 2918,
       "tier": "recommended",
       "reason": "美股/核心链路 Bug 修复或性能优化",
-      "conflict_level": "overlay",
+      "conflict_level": "anchor",
       "matched_overlay_files": [
-        "src/services/alert_indicators.py"
+        "data_provider/base.py",
+        "data_provider/realtime_types.py",
+        "src/agent/tools/data_tools.py",
+        "src/services/run_diagnostics.py"
       ],
-      "matched_anchor_files": [],
+      "matched_anchor_files": [
+        "src/core/pipeline.py"
+      ],
       "notes": [
-        "触碰 Railway overlay 文件: src/services/alert_indicators.py"
+        "触碰 Dockerfile/patch 锚点文件: src/core/pipeline.py"
       ]
     },
     {
-      "sha": "98fa02da694cbf3ad93f303c33f5b79837cd7eaf",
-      "date": "2026-12-22",
-      "title": "fix(events): reject bool and non-finite (NaN/Inf) values in _read_quote_float (#2905)",
-      "url": "https://github.com/ZhuLinsen/daily_stock_analysis/commit/98fa02da694cbf3ad93f303c33f5b79837cd7eaf",
-      "pr_number": 2905,
+      "sha": "ae5e775a011c2173be3ce8b3d44d8ff59e590d38",
+      "date": "2026-12-23",
+      "title": "fix: preserve recovering chip provider probes until dispatch (#2907)",
+      "url": "https://github.com/ZhuLinsen/daily_stock_analysis/commit/ae5e775a011c2173be3ce8b3d44d8ff59e590d38",
+      "pr_number": 2907,
       "tier": "recommended",
       "reason": "美股/核心链路 Bug 修复或性能优化",
       "conflict_level": "overlay",
       "matched_overlay_files": [
-        "src/agent/events.py"
+        "data_provider/base.py",
+        "data_provider/realtime_types.py"
       ],
       "matched_anchor_files": [],
       "notes": [
-        "触碰 Railway overlay 文件: src/agent/events.py"
+        "触碰 Railway overlay 文件: data_provider/base.py, data_provider/realtime_types.py"
       ]
     }
   ],
   "evaluate": [
     {
-      "sha": "5909eb3cf5aa6a080221ef591e9ae18e688f14c3",
-      "date": "2026-12-22",
-      "title": "feat: inject prior analysis memory into agent analysis paths (#2886)",
-      "url": "https://github.com/ZhuLinsen/daily_stock_analysis/commit/5909eb3cf5aa6a080221ef591e9ae18e688f14c3",
-      "pr_number": 2886,
+      "sha": "d4e0c8249ca440a1031ec227d58b757ae9b5b423",
+      "date": "2026-12-23",
+      "title": "feat(web): link backtest rows to the exact evaluated historical report (#2879)",
+      "url": "https://github.com/ZhuLinsen/daily_stock_analysis/commit/d4e0c8249ca440a1031ec227d58b757ae9b5b423",
+      "pr_number": 2879,
+      "tier": "evaluate",
+      "reason": "通用新功能或重构（需结合本 fork 定制评估是否引入）",
+      "conflict_level": "overlay",
+      "matched_overlay_files": [
+        "api/v1/schemas/backtest.py",
+        "src/repositories/backtest_repo.py",
+        "src/services/backtest_service.py"
+      ],
+      "matched_anchor_files": [],
+      "notes": [
+        "触碰 Railway overlay 文件: api/v1/schemas/backtest.py, src/repositories/backtest_repo.py, src/services/backtest_service.py"
+      ]
+    },
+    {
+      "sha": "4a1263372d2620021eccd651cadfa5c50d033dc5",
+      "date": "2026-12-23",
+      "title": "feat: add direct Bedrock Runtime and Mantle inference (#2851)",
+      "url": "https://github.com/ZhuLinsen/daily_stock_analysis/commit/4a1263372d2620021eccd651cadfa5c50d033dc5",
+      "pr_number": 2851,
       "tier": "evaluate",
       "reason": "通用新功能或重构（需结合本 fork 定制评估是否引入）",
       "conflict_level": "anchor",
       "matched_overlay_files": [
-        "src/agent/agents/base_agent.py",
-        "src/agent/executor.py",
-        "src/agent/orchestrator.py",
-        "src/analysis_context_pack_overview.py"
+        "src/agent/litellm_route_resolution.py",
+        "src/config.py"
       ],
       "matched_anchor_files": [
-        "api/v1/endpoints/agent.py",
-        "src/core/pipeline.py"
+        "src/services/generation_backend_status_service.py",
+        "src/services/system_config_service.py"
       ],
       "notes": [
-        "触碰 Dockerfile/patch 锚点文件: api/v1/endpoints/agent.py, src/core/pipeline.py"
+        "触碰 Dockerfile/patch 锚点文件: src/services/generation_backend_status_service.py, src/services/system_config_service.py"
       ]
     }
   ],
