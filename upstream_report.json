@@ -1,76 +1,60 @@
 {
   "upstream_repo": "ZhuLinsen/daily_stock_analysis",
   "upstream_branch": "main",
-  "base_ref": "16cccf0afc2e406d9e37b6586ad78693b296519b",
-  "head_sha": "f601825828c7b0b86213c0ffe1c2695659b4b3e0",
+  "base_ref": "f601825828c7b0b86213c0ffe1c2695659b4b3e0",
+  "head_sha": "80f05822397445f4fffb12cea18c8a6f7b871705",
   "head_date": "2026-12-26",
-  "total_commits": 14,
+  "total_commits": 7,
   "skipped_known_count": 0,
   "has_updates": true,
-  "actionable_count": 11,
+  "actionable_count": 4,
   "new_releases": [],
   "recommended": [
     {
-      "sha": "c7552e3560cf99959450fe74b41059ea4fba5841",
+      "sha": "80f05822397445f4fffb12cea18c8a6f7b871705",
       "date": "2026-12-26",
-      "title": "fix(agent): 补齐 MA250 与自定义均线历史，排除缺值窗口 (#2908)",
-      "url": "https://github.com/ZhuLinsen/daily_stock_analysis/commit/c7552e3560cf99959450fe74b41059ea4fba5841",
-      "pr_number": 2908,
-      "tier": "recommended",
-      "reason": "美股/核心链路 Bug 修复或性能优化",
-      "conflict_level": "overlay",
-      "matched_overlay_files": [
-        "data_provider/alphavantage_fetcher.py",
-        "data_provider/base.py",
-        "data_provider/yfinance_fetcher.py",
-        "src/storage.py"
-      ],
-      "matched_anchor_files": [],
-      "notes": [
-        "触碰 Railway overlay 文件: data_provider/alphavantage_fetcher.py, data_provider/base.py, data_provider/yfinance_fetcher.py, src/storage.py"
-      ]
-    },
-    {
-      "sha": "15ad11bbaab5f3b19747601bcfe8d7ece75f85aa",
-      "date": "2026-12-25",
-      "title": "fix(agent): distinguish tool handler KeyError from unknown tools (#2926)",
-      "url": "https://github.com/ZhuLinsen/daily_stock_analysis/commit/15ad11bbaab5f3b19747601bcfe8d7ece75f85aa",
-      "pr_number": 2926,
-      "tier": "recommended",
-      "reason": "美股/核心链路 Bug 修复或性能优化",
-      "conflict_level": "low",
-      "matched_overlay_files": [],
-      "matched_anchor_files": [],
-      "notes": []
-    },
-    {
-      "sha": "471754d1023b96f7cb08e6146c7b7f04355fd820",
-      "date": "2026-12-25",
-      "title": "fix(backtest): resolve same-bar exit order using opening price (#2920)",
-      "url": "https://github.com/ZhuLinsen/daily_stock_analysis/commit/471754d1023b96f7cb08e6146c7b7f04355fd820",
-      "pr_number": 2920,
-      "tier": "recommended",
-      "reason": "美股/核心链路 Bug 修复或性能优化",
-      "conflict_level": "overlay",
-      "matched_overlay_files": [
-        "src/core/backtest_engine.py"
-      ],
-      "matched_anchor_files": [],
-      "notes": [
-        "触碰 Railway overlay 文件: src/core/backtest_engine.py"
-      ]
-    },
-    {
-      "sha": "4be44995fb6d8c5f780153acdb9d2d5997d1c693",
-      "date": "2026-12-25",
-      "title": "fix(data): align TickFlow prefetch dates with daily data requests (#2929)",
-      "url": "https://github.com/ZhuLinsen/daily_stock_analysis/commit/4be44995fb6d8c5f780153acdb9d2d5997d1c693",
-      "pr_number": 2929,
+      "title": "fix(report): 合并报告诊断，优化新闻分析与摘要兜底 (#2944)",
+      "url": "https://github.com/ZhuLinsen/daily_stock_analysis/commit/80f05822397445f4fffb12cea18c8a6f7b871705",
+      "pr_number": 2944,
       "tier": "recommended",
       "reason": "美股/核心链路 Bug 修复或性能优化",
       "conflict_level": "anchor",
       "matched_overlay_files": [
-        "data_provider/base.py"
+        "src/agent/agents/base_agent.py",
+        "src/agent/news_evidence.py",
+        "src/agent/runner.py",
+        "src/agent/tools/search_tools.py",
+        "src/analyzer.py",
+        "src/search_service.py",
+        "src/services/empty_news.py",
+        "src/services/run_diagnostics.py"
+      ],
+      "matched_anchor_files": [
+        "src/core/pipeline.py",
+        "src/services/history_service.py"
+      ],
+      "notes": [
+        "触碰 Dockerfile/patch 锚点文件: src/core/pipeline.py, src/services/history_service.py"
+      ]
+    },
+    {
+      "sha": "e76e53c2cbbee76df38d757881b774c730fea79d",
+      "date": "2026-12-26",
+      "title": "fix(data): 优化筹码诊断，增加可选的本地估算和增量缓存 (#2946)",
+      "url": "https://github.com/ZhuLinsen/daily_stock_analysis/commit/e76e53c2cbbee76df38d757881b774c730fea79d",
+      "pr_number": 2946,
+      "tier": "recommended",
+      "reason": "美股/核心链路 Bug 修复或性能优化",
+      "conflict_level": "anchor",
+      "matched_overlay_files": [
+        "data_provider/base.py",
+        "data_provider/realtime_types.py",
+        "src/agent/tools/data_tools.py",
+        "src/analyzer.py",
+        "src/config.py",
+        "src/core/config_registry.py",
+        "src/services/analysis_context_builder.py",
+        "src/services/run_diagnostics.py"
       ],
       "matched_anchor_files": [
         "src/core/pipeline.py"
@@ -80,166 +64,91 @@
       ]
     },
     {
-      "sha": "63310577a76b83fbbeebfae4a0946dc1a46cd855",
-      "date": "2026-12-25",
-      "title": "fix(alert): isolate per-rule cooldown failures in alert worker (#2928)",
-      "url": "https://github.com/ZhuLinsen/daily_stock_analysis/commit/63310577a76b83fbbeebfae4a0946dc1a46cd855",
-      "pr_number": 2928,
-      "tier": "recommended",
-      "reason": "美股/核心链路 Bug 修复或性能优化",
-      "conflict_level": "overlay",
-      "matched_overlay_files": [
-        "src/services/alert_worker.py"
-      ],
-      "matched_anchor_files": [],
-      "notes": [
-        "触碰 Railway overlay 文件: src/services/alert_worker.py"
-      ]
-    },
-    {
-      "sha": "300ef7c1096f0a87bc1a0be02fc2e3555390d38c",
-      "date": "2026-12-25",
-      "title": "fix(alert): reject non-finite and boolean numeric thresholds (#2927)",
-      "url": "https://github.com/ZhuLinsen/daily_stock_analysis/commit/300ef7c1096f0a87bc1a0be02fc2e3555390d38c",
-      "pr_number": 2927,
-      "tier": "recommended",
-      "reason": "美股/核心链路 Bug 修复或性能优化",
-      "conflict_level": "overlay",
-      "matched_overlay_files": [
-        "src/agent/events.py",
-        "src/services/alert_indicators.py",
-        "src/services/alert_service.py"
-      ],
-      "matched_anchor_files": [],
-      "notes": [
-        "触碰 Railway overlay 文件: src/agent/events.py, src/services/alert_indicators.py, src/services/alert_service.py"
-      ]
-    },
-    {
-      "sha": "5cdd35ac4f76d55845d2a74c7abea53600b6d594",
-      "date": "2026-12-25",
-      "title": "fix: keep index analysis targets aligned after skipping empty codes (#2923)",
-      "url": "https://github.com/ZhuLinsen/daily_stock_analysis/commit/5cdd35ac4f76d55845d2a74c7abea53600b6d594",
-      "pr_number": 2923,
-      "tier": "recommended",
-      "reason": "美股/核心链路 Bug 修复或性能优化",
-      "conflict_level": "overlay",
-      "matched_overlay_files": [
-        "src/services/task_queue.py"
-      ],
-      "matched_anchor_files": [],
-      "notes": [
-        "触碰 Railway overlay 文件: src/services/task_queue.py"
-      ]
-    },
-    {
-      "sha": "e9996ee37a152e075e4c9efaff1aad24cff3efeb",
-      "date": "2026-12-25",
-      "title": "fix(web): separate crowded price-level chart labels (#2896)",
-      "url": "https://github.com/ZhuLinsen/daily_stock_analysis/commit/e9996ee37a152e075e4c9efaff1aad24cff3efeb",
-      "pr_number": 2896,
-      "tier": "recommended",
-      "reason": "美股/核心链路 Bug 修复或性能优化",
-      "conflict_level": "low",
-      "matched_overlay_files": [],
-      "matched_anchor_files": [],
-      "notes": []
-    },
-    {
-      "sha": "0d3c28f009bff311d77cb1ae92329cd34879d462",
-      "date": "2026-12-25",
-      "title": "fix: handle floating-point precision at portfolio stop-loss thresholds (#2909)",
-      "url": "https://github.com/ZhuLinsen/daily_stock_analysis/commit/0d3c28f009bff311d77cb1ae92329cd34879d462",
-      "pr_number": 2909,
-      "tier": "recommended",
-      "reason": "美股/核心链路 Bug 修复或性能优化",
-      "conflict_level": "overlay",
-      "matched_overlay_files": [
-        "src/services/portfolio_alerts.py",
-        "src/services/portfolio_risk_service.py",
-        "src/services/portfolio_service.py"
-      ],
-      "matched_anchor_files": [],
-      "notes": [
-        "触碰 Railway overlay 文件: src/services/portfolio_alerts.py, src/services/portfolio_risk_service.py, src/services/portfolio_service.py"
-      ]
-    }
-  ],
-  "evaluate": [
-    {
-      "sha": "bc3230f5ea821b8868cb9fe93debc22a9fe9437c",
+      "sha": "8dcd2622a26deca3b5b3542516d6cebe8c0722cb",
       "date": "2026-12-26",
-      "title": "feat(web): show latest-vs-previous delta in history trend drawer (#2869)",
-      "url": "https://github.com/ZhuLinsen/daily_stock_analysis/commit/bc3230f5ea821b8868cb9fe93debc22a9fe9437c",
-      "pr_number": 2869,
-      "tier": "evaluate",
-      "reason": "通用新功能或重构（需结合本 fork 定制评估是否引入）",
+      "title": "fix(data): 核对筹码交易日，保留备用来源与日期 (#2943)",
+      "url": "https://github.com/ZhuLinsen/daily_stock_analysis/commit/8dcd2622a26deca3b5b3542516d6cebe8c0722cb",
+      "pr_number": 2943,
+      "tier": "recommended",
+      "reason": "美股/核心链路 Bug 修复或性能优化",
       "conflict_level": "anchor",
       "matched_overlay_files": [
-        "api/v1/endpoints/history.py",
+        "data_provider/base.py",
+        "data_provider/realtime_types.py",
+        "src/services/run_diagnostics.py"
+      ],
+      "matched_anchor_files": [
+        "src/core/pipeline.py"
+      ],
+      "notes": [
+        "触碰 Dockerfile/patch 锚点文件: src/core/pipeline.py"
+      ]
+    },
+    {
+      "sha": "b744b8cfdebf192285c88de1590980f7d834ec52",
+      "date": "2026-12-26",
+      "title": "fix: 区分日线成交量缺失与真实零成交，统一缓存和指标口径 (#2935)",
+      "url": "https://github.com/ZhuLinsen/daily_stock_analysis/commit/b744b8cfdebf192285c88de1590980f7d834ec52",
+      "pr_number": 2935,
+      "tier": "recommended",
+      "reason": "美股/核心链路 Bug 修复或性能优化",
+      "conflict_level": "anchor",
+      "matched_overlay_files": [
+        "data_provider/base.py",
+        "data_provider/yfinance_fetcher.py",
+        "src/agent/events.py",
+        "src/agent/tools/data_tools.py",
+        "src/services/alert_service.py",
         "src/storage.py"
       ],
       "matched_anchor_files": [
-        "src/services/history_service.py"
+        "src/core/pipeline.py"
       ],
       "notes": [
-        "触碰 Dockerfile/patch 锚点文件: src/services/history_service.py"
-      ]
-    },
-    {
-      "sha": "27bf058d42dd42eb69e1937645ead96fd58538d9",
-      "date": "2026-12-26",
-      "title": "feat: add deterministic valuation metrics (#2934)",
-      "url": "https://github.com/ZhuLinsen/daily_stock_analysis/commit/27bf058d42dd42eb69e1937645ead96fd58538d9",
-      "pr_number": 2934,
-      "tier": "evaluate",
-      "reason": "通用新功能或重构（需结合本 fork 定制评估是否引入）",
-      "conflict_level": "overlay",
-      "matched_overlay_files": [
-        "src/agent/tools/data_tools.py",
-        "src/analyzer.py"
-      ],
-      "matched_anchor_files": [],
-      "notes": [
-        "触碰 Railway overlay 文件: src/agent/tools/data_tools.py, src/analyzer.py"
+        "触碰 Dockerfile/patch 锚点文件: src/core/pipeline.py"
       ]
     }
   ],
+  "evaluate": [],
   "skip": [
     {
-      "sha": "f601825828c7b0b86213c0ffe1c2695659b4b3e0",
+      "sha": "08b06b5e85a5daaed53d52d28d3cbe7349a35eac",
       "date": "2026-12-26",
-      "title": "fix(ci): restore automatic human review checks under GitHub's default event policy (#2940)",
-      "url": "https://github.com/ZhuLinsen/daily_stock_analysis/commit/f601825828c7b0b86213c0ffe1c2695659b4b3e0",
-      "pr_number": 2940,
+      "title": "fix: 修复手机邮件和 PushPlus 点位卡片重叠、仓位溢出及多渠道备注错排 (#2892)",
+      "url": "https://github.com/ZhuLinsen/daily_stock_analysis/commit/08b06b5e85a5daaed53d52d28d3cbe7349a35eac",
+      "pr_number": 2892,
       "tier": "skip",
-      "reason": "仅涉及文档、桌面端、官网或测试文件",
+      "reason": "A股/澳股/中文机器人/桌面端专属改动",
       "conflict_level": "low",
       "matched_overlay_files": [],
       "matched_anchor_files": [],
       "notes": []
     },
     {
-      "sha": "15b18a2839149031e4b7aaad8d3f6b76fa643144",
+      "sha": "6d51feaf8c3352675cf8eefbce51529c08046c1f",
       "date": "2026-12-26",
-      "title": "ci: require human review declarations on contributor pull requests (#2930)",
-      "url": "https://github.com/ZhuLinsen/daily_stock_analysis/commit/15b18a2839149031e4b7aaad8d3f6b76fa643144",
-      "pr_number": 2930,
+      "title": "fix: 飞书和 Lark 长报告先转换整表再分页，校验卡片请求体大小 (#2829)",
+      "url": "https://github.com/ZhuLinsen/daily_stock_analysis/commit/6d51feaf8c3352675cf8eefbce51529c08046c1f",
+      "pr_number": 2829,
       "tier": "skip",
-      "reason": "文档 / CI / 测试 / 维护性变更",
-      "conflict_level": "low",
-      "matched_overlay_files": [],
+      "reason": "A股/澳股/中文机器人/桌面端专属改动",
+      "conflict_level": "overlay",
+      "matched_overlay_files": [
+        "src/notification.py"
+      ],
       "matched_anchor_files": [],
-      "notes": []
+      "notes": [
+        "触碰 Railway overlay 文件: src/notification.py"
+      ]
     },
     {
-      "sha": "5c1671db5c57be4a26f801468235897330555ef4",
-      "date": "2026-12-25",
-      "title": "fix: include base_threshold in strong-trend bias relief band (#2922)",
-      "url": "https://github.com/ZhuLinsen/daily_stock_analysis/commit/5c1671db5c57be4a26f801468235897330555ef4",
-      "pr_number": 2922,
+      "sha": "a6703a89832ca944920158a2de63ec1f2cec1bf5",
+      "date": "2026-12-26",
+      "title": "fix(notification): enforce HTTPS endpoint for PushPlus delivery (#2936)",
+      "url": "https://github.com/ZhuLinsen/daily_stock_analysis/commit/a6703a89832ca944920158a2de63ec1f2cec1bf5",
+      "pr_number": 2936,
       "tier": "skip",
-      "reason": "未命中美股核心路径或 Railway overlay 范围",
+      "reason": "A股/澳股/中文机器人/桌面端专属改动",
       "conflict_level": "low",
       "matched_overlay_files": [],
       "matched_anchor_files": [],
