@@ -1,23 +1,105 @@
 {
   "upstream_repo": "ZhuLinsen/daily_stock_analysis",
   "upstream_branch": "main",
-  "base_ref": "8f94b807d926e3dad33c87e2d8608a53c8243ac1",
-  "head_sha": "f697714e94d5c9715a06282d2960ef4da29dd4ae",
-  "head_date": "2026-12-28",
-  "total_commits": 4,
+  "base_ref": "f697714e94d5c9715a06282d2960ef4da29dd4ae",
+  "head_sha": "beab92d382ed545e04ca67110c50dc8254154546",
+  "head_date": "2027-01-01",
+  "total_commits": 10,
   "skipped_known_count": 0,
   "has_updates": true,
-  "actionable_count": 0,
+  "actionable_count": 5,
   "new_releases": [],
-  "recommended": [],
+  "recommended": [
+    {
+      "sha": "beab92d382ed545e04ca67110c50dc8254154546",
+      "date": "2027-01-01",
+      "title": "fix(chat): validate catalog tickers before matching English name and code pairs (#2972)",
+      "url": "https://github.com/ZhuLinsen/daily_stock_analysis/commit/beab92d382ed545e04ca67110c50dc8254154546",
+      "pr_number": 2972,
+      "tier": "recommended",
+      "reason": "美股/核心链路 Bug 修复或性能优化",
+      "conflict_level": "anchor",
+      "matched_overlay_files": [],
+      "matched_anchor_files": [
+        "src/agent/chat_object_decision.py"
+      ],
+      "notes": [
+        "触碰 Dockerfile/patch 锚点文件: src/agent/chat_object_decision.py"
+      ]
+    },
+    {
+      "sha": "2a797f90dd1335eee88a6750f7cd22f6b40f9974",
+      "date": "2027-01-01",
+      "title": "fix(config): reject non-finite environment float values (#2956)",
+      "url": "https://github.com/ZhuLinsen/daily_stock_analysis/commit/2a797f90dd1335eee88a6750f7cd22f6b40f9974",
+      "pr_number": 2956,
+      "tier": "recommended",
+      "reason": "美股/核心链路 Bug 修复或性能优化",
+      "conflict_level": "overlay",
+      "matched_overlay_files": [
+        "src/config.py"
+      ],
+      "matched_anchor_files": [],
+      "notes": [
+        "触碰 Railway overlay 文件: src/config.py"
+      ]
+    },
+    {
+      "sha": "a59485f3f44385d4983c48066b3438846b375108",
+      "date": "2027-01-01",
+      "title": "fix(agent): use full 20-day history for volume baseline (#2919)",
+      "url": "https://github.com/ZhuLinsen/daily_stock_analysis/commit/a59485f3f44385d4983c48066b3438846b375108",
+      "pr_number": 2919,
+      "tier": "recommended",
+      "reason": "美股/核心链路 Bug 修复或性能优化",
+      "conflict_level": "low",
+      "matched_overlay_files": [],
+      "matched_anchor_files": [],
+      "notes": []
+    },
+    {
+      "sha": "24aeb02cb9a3dbf7495b6513761ade595d26d053",
+      "date": "2027-01-01",
+      "title": "fix(chat): match unique full stock aliases before shorter names (#2960)",
+      "url": "https://github.com/ZhuLinsen/daily_stock_analysis/commit/24aeb02cb9a3dbf7495b6513761ade595d26d053",
+      "pr_number": 2960,
+      "tier": "recommended",
+      "reason": "美股/核心链路 Bug 修复或性能优化",
+      "conflict_level": "anchor",
+      "matched_overlay_files": [],
+      "matched_anchor_files": [
+        "src/agent/chat_object_decision.py"
+      ],
+      "notes": [
+        "触碰 Dockerfile/patch 锚点文件: src/agent/chat_object_decision.py"
+      ]
+    },
+    {
+      "sha": "cf0a1bceefc16cb67c2aa33bb269011147d3e145",
+      "date": "2027-01-01",
+      "title": "fix(chat): preserve catalog tickers that resemble market-prefixed inputs (#2958)",
+      "url": "https://github.com/ZhuLinsen/daily_stock_analysis/commit/cf0a1bceefc16cb67c2aa33bb269011147d3e145",
+      "pr_number": 2958,
+      "tier": "recommended",
+      "reason": "美股/核心链路 Bug 修复或性能优化",
+      "conflict_level": "anchor",
+      "matched_overlay_files": [],
+      "matched_anchor_files": [
+        "src/agent/chat_object_decision.py"
+      ],
+      "notes": [
+        "触碰 Dockerfile/patch 锚点文件: src/agent/chat_object_decision.py"
+      ]
+    }
+  ],
   "evaluate": [],
   "skip": [
     {
-      "sha": "f697714e94d5c9715a06282d2960ef4da29dd4ae",
-      "date": "2026-12-28",
-      "title": "docs: move x6.ai setup back into README Secrets table (#2955)",
-      "url": "https://github.com/ZhuLinsen/daily_stock_analysis/commit/f697714e94d5c9715a06282d2960ef4da29dd4ae",
-      "pr_number": 2955,
+      "sha": "9ebac93b9bd1d085e468f42d58c24002d8ca7242",
+      "date": "2027-01-01",
+      "title": "test(tushare): exercise the fallback beyond the XSHG calendar boundary (#2971)",
+      "url": "https://github.com/ZhuLinsen/daily_stock_analysis/commit/9ebac93b9bd1d085e468f42d58c24002d8ca7242",
+      "pr_number": 2971,
       "tier": "skip",
       "reason": "文档 / CI / 测试 / 维护性变更",
       "conflict_level": "low",
@@ -26,11 +108,11 @@
       "notes": []
     },
     {
-      "sha": "1ebe2959716f6d8fa70404596a36e7ad9b82b232",
-      "date": "2026-12-28",
-      "title": "fix: normalize flat-day weights in recent chip estimates (#2951)",
-      "url": "https://github.com/ZhuLinsen/daily_stock_analysis/commit/1ebe2959716f6d8fa70404596a36e7ad9b82b232",
-      "pr_number": 2951,
+      "sha": "4147cfc9834d7d76d4091251d827bc757ce4e852",
+      "date": "2027-01-01",
+      "title": "fix: treat Anthropic model_context_window_exceeded as a truncated response (#2952)",
+      "url": "https://github.com/ZhuLinsen/daily_stock_analysis/commit/4147cfc9834d7d76d4091251d827bc757ce4e852",
+      "pr_number": 2952,
       "tier": "skip",
       "reason": "未命中美股核心路径或 Railway overlay 范围",
       "conflict_level": "low",
@@ -39,24 +121,37 @@
       "notes": []
     },
     {
-      "sha": "3ae8fa1ac42e21a8fa5d2ed4e028dce3f5e923bb",
-      "date": "2026-12-28",
-      "title": "docs: 更新中英文 README 和官网的 Actions 与桌面版配置视频 (#2947)",
-      "url": "https://github.com/ZhuLinsen/daily_stock_analysis/commit/3ae8fa1ac42e21a8fa5d2ed4e028dce3f5e923bb",
-      "pr_number": 2947,
+      "sha": "c57fa30c52bfa2acd18ee665c4be31af64c6986b",
+      "date": "2027-01-01",
+      "title": "fix(chat): recognize complete .TWO stock codes (#2962)",
+      "url": "https://github.com/ZhuLinsen/daily_stock_analysis/commit/c57fa30c52bfa2acd18ee665c4be31af64c6986b",
+      "pr_number": 2962,
       "tier": "skip",
-      "reason": "文档 / CI / 测试 / 维护性变更",
+      "reason": "未命中美股核心路径或 Railway overlay 范围",
       "conflict_level": "low",
       "matched_overlay_files": [],
       "matched_anchor_files": [],
       "notes": []
     },
     {
-      "sha": "1cac19f557524b9d0111312dd545450bae00db6c",
-      "date": "2026-12-28",
-      "title": "ci: convert PRs missing a human review declaration to drafts (#2945)",
-      "url": "https://github.com/ZhuLinsen/daily_stock_analysis/commit/1cac19f557524b9d0111312dd545450bae00db6c",
-      "pr_number": 2945,
+      "sha": "a177df4db9a9142e4d096d1c88219b042d3ec1d5",
+      "date": "2027-01-01",
+      "title": "fix: require exchange-calendars 4.13.5 or later for 2027 XSHG holidays (#2970)",
+      "url": "https://github.com/ZhuLinsen/daily_stock_analysis/commit/a177df4db9a9142e4d096d1c88219b042d3ec1d5",
+      "pr_number": 2970,
+      "tier": "skip",
+      "reason": "未命中美股核心路径或 Railway overlay 范围",
+      "conflict_level": "low",
+      "matched_overlay_files": [],
+      "matched_anchor_files": [],
+      "notes": []
+    },
+    {
+      "sha": "b8a0e85e3621d2f84731df39586a8ec1e4bb1584",
+      "date": "2027-01-01",
+      "title": "ci: close PRs missing human review after a live recheck (#2969)",
+      "url": "https://github.com/ZhuLinsen/daily_stock_analysis/commit/b8a0e85e3621d2f84731df39586a8ec1e4bb1584",
+      "pr_number": 2969,
       "tier": "skip",
       "reason": "文档 / CI / 测试 / 维护性变更",
       "conflict_level": "low",

@@ -3,8 +3,8 @@
   "upstream_branch": "main",
   "fork_base_tag": "v3.35.0",
   "target_fork_branch": "railway/v3.35.0",
-  "last_checked_sha": "f697714e94d5c9715a06282d2960ef4da29dd4ae",
-  "last_checked_at": "2026-12-29",
+  "last_checked_sha": "beab92d382ed545e04ca67110c50dc8254154546",
+  "last_checked_at": "2027-01-01",
   "last_seen_release": "v3.37.0",
   "ported_prs": [
     2627,
